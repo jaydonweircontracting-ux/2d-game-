@@ -31,6 +31,7 @@ import {
   elementPresenceAt,
   geoRegionAt,
   depositAmountAt,
+  hash2,
   SEA_LEVEL,
 } from './world';
 import type { Terrain, Biome, Ore, RockLayer, TreeSpecies, Habitat, WaterDepth, ElementDef, GeoRegion } from './world';
@@ -53,55 +54,35 @@ import {
   starAt,
 } from './time';
 import type { Phase } from './time';
+import {
+  makeSprites,
+  GRASS_SHADES,
+  SNOW_SHADES,
+  FLAT_COLORS,
+  CANOPY,
+  AUTUMN_OAK,
+  DEAD_BROWN,
+  shade,
+} from './sprites';
+import type { Sprite, SpriteSet } from './sprites';
+import { GroundCache } from './ground';
 
 // Seasons: 0 spring, 1 summer, 2 autumn, 3 winter. The palette
 // shifts with the season; the world data never changes.
 const SEASON_NAMES = ['Spring', 'Summer', 'Autumn', 'Winter'];
 let season = 1;
 
-const GRASS_SHADES: string[][] = [
-  ['#5da33f', '#6fb84e', '#4c8f33'], // spring — fresh green
-  ['#4e8f36', '#63a844', '#79b657'], // summer — deep green
-  ['#a8873a', '#b89a4a', '#c2a95a'], // autumn — dry gold
-  ['#a8b89a', '#b9c4a8', '#98a88a'], // winter — pale frost
-];
+// The sprite set and ground cache for the current season —
+// rebuilt whenever the season changes.
+let sprites: SpriteSet = makeSprites(season as 0 | 1 | 2 | 3);
+const ground = new GroundCache();
 
-const SNOW_SHADES = ['#eef2f5', '#e6ecf1', '#dde6ec'];
-
-const FLAT_COLORS: Record<Terrain, string> = {
-  grass: '#63a844',
-  tree: '#2f6b2a',
-  water: '#1c4e8a', // deep water
-  shallow: '#3a7ab5', // shallow water / rivers
-  sand: '#d9c27a',
-  dirt: '#8a6a44',
-  rock: '#8d8d94',
-  snow: '#eef2f5',
-  wetland: '#5d8a4a',
-};
-
-// Canopy colours per species per season (autumn oak/birch vary
-// per tree by hash — picked in drawTree).
-const CANOPY: Record<TreeSpecies, [string, string, string, string]> = {
-  oak: ['#3a7a33', '#2f6b2a', '#c2702e', '#6b7a5a'],
-  birch: ['#8fbf5a', '#7fb84a', '#d8b13a', '#7a8a6a'],
-  pine: ['#27592e', '#1f5233', '#245029', '#2c4a38'],
-  spruce: ['#2c5e36', '#27592e', '#2a5530', '#33493e'],
-  palm: ['#4a8a35', '#3f7a2a', '#4a7a2a', '#4a6a3a'],
-  willow: ['#9ab854', '#8fae4a', '#c2a13a', '#7a8a5a'],
-};
-const AUTUMN_OAK = ['#c2702e', '#b8542e', '#d8a03a'];
-
-function hexRgb(hex: string): [number, number, number] {
-  return [parseInt(hex.slice(1, 3), 16), parseInt(hex.slice(3, 5), 16), parseInt(hex.slice(5, 7), 16)];
-}
-
-/** Elevation shading: higher ground reads lighter, valleys
- * darker. Kept inside [0.86, 1.14] so the base palette still
- * reads through. */
-function shade(hex: string, f: number): string {
-  const [r, g, b] = hexRgb(hex);
-  return `rgb(${Math.min(255, Math.round(r * f))},${Math.min(255, Math.round(g * f))},${Math.min(255, Math.round(b * f))})`;
+/** Change season and rebuild the art that depends on it. */
+function setSeasonValue(n: number): void {
+  season = ((Math.floor(n) % 4) + 4) % 4;
+  sprites = makeSprites(season as 0 | 1 | 2 | 3);
+  ground.clear();
+  showSeed();
 }
 
 function seedFromUrl(): number | null {
@@ -116,6 +97,29 @@ let world = new World(seedFromUrl() ?? Math.floor(Math.random() * 2147483647));
 // water and deposits, ticked one game-day at a time.
 let sim = new Sim(world.seed);
 let camera = world.startCenter();
+
+// — Zoom: 0.5x (whole landscape) to 3x (ground detail). The
+// world is drawn at TILE * zoom screen pixels per tile; the
+// chunk canvases blit with smoothing off, so zooming in shows
+// chunky pixel art instead of a blur. —
+let zoom = 1;
+const ZOOM_MIN = 0.5;
+const ZOOM_MAX = 3;
+
+/** Set the zoom, keeping the world point under the focus
+ * (screen px) stable. */
+function setZoom(z: number, focusX = viewW / 2, focusY = viewH / 2): void {
+  const nz = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, z));
+  if (nz === zoom) return;
+  const wx = camera.x + (focusX - viewW / 2) / (TILE * zoom);
+  const wy = camera.y + (focusY - viewH / 2) / (TILE * zoom);
+  zoom = nz;
+  camera.x = wx - (focusX - viewW / 2) / (TILE * zoom);
+  camera.y = wy - (focusY - viewH / 2) / (TILE * zoom);
+}
+
+// Animation clock (seconds) — water glints drift with it.
+let animTime = 0;
 
 // — Time: a 24-hour clock. Day 1 starts at noon so the world
 // boots in full daylight. Time advances while the game runs;
@@ -137,8 +141,7 @@ function updateClock(dt: number): void {
     day++;
     // A new season every 30 days.
     if (day > 1 && (day - 1) % DAYS_PER_SEASON === 0) {
-      season = (season + 1) % 4;
-      showSeed();
+      setSeasonValue(season + 1);
     }
   }
 }
@@ -163,6 +166,8 @@ const mapCtx = mapCanvas.getContext('2d')!;
 const mapLegend = document.getElementById('map-legend') as HTMLDivElement;
 const mapInfo = document.getElementById('map-info') as HTMLParagraphElement;
 const elementsBtn = document.getElementById('elements-btn') as HTMLButtonElement;
+const globeBtn = document.getElementById('globe-btn') as HTMLButtonElement;
+const mapTitle = document.getElementById('map-title') as HTMLHeadingElement;
 const seedLabel = document.getElementById('seed-label') as HTMLDivElement;
 const seasonBtn = document.getElementById('season-btn') as HTMLButtonElement;
 const clockLabel = document.getElementById('clock-label') as HTMLDivElement;
@@ -174,6 +179,8 @@ function cycleTimeSpeed(): void {
   timeBtn.textContent = speed === 0 ? '⏸ Paused' : `⏱ ${speed}×`;
 }
 timeBtn?.addEventListener('click', cycleTimeSpeed);
+document.getElementById('zoom-in')?.addEventListener('click', () => setZoom(zoom * 1.25));
+document.getElementById('zoom-out')?.addEventListener('click', () => setZoom(zoom / 1.25));
 
 // The Elements overlay on the world map: deposits as coloured
 // dots (colour = periodic-table category). Off by default.
@@ -211,21 +218,57 @@ window.addEventListener('keydown', (e) => {
 });
 window.addEventListener('keyup', (e) => keys.delete(e.key.toLowerCase()));
 
+const pointers = new Map<number, { x: number; y: number }>();
+let pinchDist = 0;
 let dragging = false;
 let dragLast = { x: 0, y: 0 };
 gameCanvas.addEventListener('pointerdown', (e) => {
-  dragging = true;
-  dragLast = { x: e.clientX, y: e.clientY };
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
   gameCanvas.setPointerCapture(e.pointerId);
+  if (pointers.size === 2) {
+    // Pinch starts: stop the drag, measure the span.
+    dragging = false;
+    const [a, b] = [...pointers.values()];
+    pinchDist = Math.hypot(a.x - b.x, a.y - b.y);
+  } else if (pointers.size === 1) {
+    dragging = true;
+    dragLast = { x: e.clientX, y: e.clientY };
+  }
 });
 gameCanvas.addEventListener('pointermove', (e) => {
+  const prev = pointers.get(e.pointerId);
+  if (!prev) return;
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (pointers.size === 2) {
+    const [a, b] = [...pointers.values()];
+    const dist = Math.hypot(a.x - b.x, a.y - b.y);
+    if (pinchDist > 0 && dist > 0) {
+      setZoom(zoom * (dist / pinchDist), (a.x + b.x) / 2, (a.y + b.y) / 2);
+    }
+    pinchDist = dist;
+    return;
+  }
   if (!dragging) return;
-  camera.x -= (e.clientX - dragLast.x) / TILE;
-  camera.y -= (e.clientY - dragLast.y) / TILE;
+  camera.x -= (e.clientX - dragLast.x) / (TILE * zoom);
+  camera.y -= (e.clientY - dragLast.y) / (TILE * zoom);
   dragLast = { x: e.clientX, y: e.clientY };
 });
-gameCanvas.addEventListener('pointerup', () => (dragging = false));
-gameCanvas.addEventListener('pointercancel', () => (dragging = false));
+function endPointer(e: PointerEvent): void {
+  pointers.delete(e.pointerId);
+  if (pointers.size < 2) pinchDist = 0;
+  if (pointers.size === 0) dragging = false;
+}
+gameCanvas.addEventListener('pointerup', endPointer);
+gameCanvas.addEventListener('pointercancel', endPointer);
+// Wheel zooms toward the cursor (desktop).
+gameCanvas.addEventListener(
+  'wheel',
+  (e) => {
+    e.preventDefault();
+    setZoom(zoom * Math.exp(-e.deltaY * 0.0012), e.clientX, e.clientY);
+  },
+  { passive: false },
+);
 
 function stepKeys(dt: number): void {
   const speed = 26 * dt; // tiles per second
@@ -235,293 +278,73 @@ function stepKeys(dt: number): void {
   if (keys.has('s') || keys.has('arrowdown')) camera.y += speed;
 }
 
-// — Main view: the visible tiles, drawn with elevation shading,
-// species trees and ground decoration on top. —
+// — Main view: pre-rendered chunk ground, sprite plants, sky. —
+//
+// The ground no longer draws per tile. Each 16x16 chunk is baked
+// once into a 512x512 offscreen canvas (src/ground.ts) with
+// sub-tile detail — elevation contours, winding rivers, sand
+// rims, dirt patches, dithered grass — so the world reads as one
+// continuous landscape at every zoom. Plants (trees, tufts,
+// bushes, flowers) are drawn live from pixel-art sprites
+// (src/sprites.ts) so sim growth stages stay visible, sorted by
+// screen y so nearer plants draw over farther ones.
 
-function terrainColor(t: Terrain, x: number, y: number): string {
-  if (t === 'grass') {
-    const shades = GRASS_SHADES[season];
-    const base = shades[Math.floor(grassShade(x, y, world.seed) * 3) % 3];
-    return shade(base, 0.86 + world.elevation(x, y) * 0.28);
-  }
-  if (t === 'snow') {
-    const base = SNOW_SHADES[Math.floor(grassShade(x, y, world.seed) * 3) % 3];
-    return shade(base, 0.86 + world.elevation(x, y) * 0.28);
-  }
-  if (t === 'wetland') {
-    return shade(season === 2 ? '#8a7a3a' : season === 3 ? '#7a8a72' : '#5d8a4a', 0.86 + world.elevation(x, y) * 0.28);
-  }
-  if (t === 'dirt' || t === 'sand' || t === 'rock') {
-    return shade(FLAT_COLORS[t], 0.86 + world.elevation(x, y) * 0.28);
-  }
-  return FLAT_COLORS[t];
+interface DrawPlant {
+  baseX: number; // screen px of the anchor (trunk base / plant base)
+  baseY: number;
+  sprite: Sprite;
+  scale: number;
+  shadowRx: number; // 0 = no shadow (sprouts, dead plants, ground plants)
 }
 
-// Per-tile mottle: two deterministic speckles that break the flat
-// square edge so the ground reads as texture, not a grid.
-function mottle(px: number, py: number, tx: number, ty: number, baseHex: string, snow = false): void {
-  const h = grassShade(tx, ty, world.seed);
-  const h2 = grassShade(tx + 13, ty + 29, world.seed);
-  if (snow) {
-    // Pale blue-white flecks, never dark dirt on snow.
-    gameCtx.fillStyle = 'rgba(190, 205, 220, 0.55)';
-    if (h < 0.7) gameCtx.fillRect(px + 4 + Math.floor(h * 22), py + 5 + Math.floor(h2 * 20), 2, 2);
-    gameCtx.fillStyle = 'rgba(255, 255, 255, 0.7)';
-    if (h2 < 0.5) gameCtx.fillRect(px + 6 + Math.floor(h2 * 20), py + 8 + Math.floor(h * 18), 2, 2);
-    return;
+/** Resolve the sprite for a plant at a tile, given its kind,
+ * species and growth stage. */
+function plantSprite(
+  kind: 'tree' | 'tuft' | 'bush' | 'flower' | 'cactus' | 'crop',
+  species: TreeSpecies | null,
+  stage: PlantStage,
+  tx: number,
+  ty: number,
+): { sprite: Sprite; scale: number; shadowRx: number } | null {
+  const jitter = 0.9 + hash2(tx, ty, world.seed ^ 0x7ee8) * 0.25;
+  if (kind === 'tree' && species) {
+    if (stage === 'seed') return { sprite: sprites.trees[species].seed, scale: jitter, shadowRx: 0 };
+    if (stage === 'dead') return { sprite: sprites.trees[species].dead, scale: jitter, shadowRx: 0 };
+    const variant = Math.floor(hash2(tx, ty, world.seed ^ 0x7ee7) * 3) % 3;
+    const sprite = sprites.trees[species].mature[variant];
+    const scale = jitter * (stage === 'growing' ? 0.55 : 1);
+    return { sprite, scale, shadowRx: sprite.w * scale * 0.34 };
   }
-  if (h < 0.6) {
-    gameCtx.fillStyle = shade(baseHex, 0.82);
-    gameCtx.fillRect(px + 4 + Math.floor(h * 24), py + 5 + Math.floor(h2 * 22), 2, 2);
+  // Ground plants.
+  if (stage === 'seed') return { sprite: sprites.trees.oak.seed, scale: jitter, shadowRx: 0 };
+  if (stage === 'dead') return { sprite: sprites.deadStalk, scale: jitter, shadowRx: 0 };
+  const growScale = stage === 'growing' ? 0.6 : 1;
+  switch (kind) {
+    case 'crop':
+      return { sprite: stage === 'growing' ? sprites.cropGrowing : sprites.crop, scale: jitter * growScale, shadowRx: 0 };
+    case 'cactus':
+      return { sprite: sprites.cactus, scale: jitter, shadowRx: 0 };
+    case 'tuft':
+      return { sprite: sprites.tuft[Math.floor(hash2(tx, ty, world.seed) * 3) % 3], scale: jitter, shadowRx: 0 };
+    case 'bush':
+      return { sprite: sprites.bush[Math.floor(hash2(tx, ty, world.seed) * 2) % 2], scale: jitter, shadowRx: 0 };
+    case 'flower':
+      return { sprite: sprites.flower[Math.floor(hash2(tx, ty, world.seed) * 4) % 4], scale: jitter, shadowRx: 0 };
   }
-  if (h2 < 0.4) {
-    gameCtx.fillStyle = shade(baseHex, 1.12);
-    gameCtx.fillRect(px + 6 + Math.floor(h2 * 22), py + 8 + Math.floor(h * 20), 2, 2);
-  }
+  return null;
 }
 
-// Wave glints on water: short pale dashes, hash-placed.
-function waves(px: number, py: number, tx: number, ty: number): void {
-  const h = grassShade(tx, ty, world.seed);
-  gameCtx.fillStyle = 'rgba(255, 255, 255, 0.28)';
-  gameCtx.fillRect(px + 6 + Math.floor(h * 14), py + 10 + Math.floor(h * 12), 9, 2);
-  if (h > 0.5) gameCtx.fillRect(px + 4 + Math.floor(h * 10), py + 20, 7, 2);
-}
-
-/** A tree at a growth stage: seed is a sprout, growing is a
- * small tree (same drawing, scaled down), mature is the full
- * tree, dead is a bare trunk with no canopy. */
-function drawTree(px: number, py: number, species: TreeSpecies, tx: number, ty: number, stage: PlantStage = 'mature'): void {
-  const cx = px + TILE / 2;
-  const cy = py + TILE / 2;
-  if (stage === 'seed') {
-    // A sprout: two tiny leaves.
-    gameCtx.strokeStyle = season === 3 ? '#7a8a7a' : '#4e9a3a';
-    gameCtx.lineWidth = 2;
-    gameCtx.beginPath();
-    gameCtx.moveTo(cx, cy + 8);
-    gameCtx.lineTo(cx, cy + 2);
-    gameCtx.moveTo(cx, cy + 3);
-    gameCtx.lineTo(cx - 4, cy - 1);
-    gameCtx.moveTo(cx, cy + 3);
-    gameCtx.lineTo(cx + 4, cy - 1);
-    gameCtx.stroke();
-    return;
-  }
-  if (stage === 'dead') {
-    // Bare trunk: no canopy, a couple of dry branches.
-    gameCtx.strokeStyle = '#5a4028';
-    gameCtx.lineWidth = 3;
-    gameCtx.beginPath();
-    gameCtx.moveTo(cx, cy + 12);
-    gameCtx.lineTo(cx, cy - 10);
-    gameCtx.moveTo(cx, cy - 2);
-    gameCtx.lineTo(cx - 6, cy - 9);
-    gameCtx.moveTo(cx, cy - 5);
-    gameCtx.lineTo(cx + 6, cy - 11);
-    gameCtx.stroke();
-    return;
-  }
-  // Growing trees draw exactly like mature ones, smaller.
-  const scale = stage === 'growing' ? 0.55 : 1;
-  gameCtx.save();
-  if (scale !== 1) {
-    gameCtx.translate(cx, cy + 12);
-    gameCtx.scale(scale, scale);
-    gameCtx.translate(-cx, -(cy + 12));
-  }
-  let canopy = CANOPY[species][season];
-  if (season === 2 && species === 'oak') {
-    canopy = AUTUMN_OAK[Math.floor(grassShade(tx, ty, world.seed) * 3) % 3];
-  }
-  if (species === 'pine' || species === 'spruce') {
-    // Conifer: stacked triangles, dark green.
-    gameCtx.fillStyle = '#5a3d24';
-    gameCtx.fillRect(cx - 2, cy + 8, 4, 6);
-    gameCtx.fillStyle = canopy;
-    for (let i = 0; i < 3; i++) {
-      const w = 13 - i * 3;
-      const yTop = cy - 12 + i * 6;
-      gameCtx.beginPath();
-      gameCtx.moveTo(cx, yTop);
-      gameCtx.lineTo(cx - w, yTop + 11);
-      gameCtx.lineTo(cx + w, yTop + 11);
-      gameCtx.closePath();
-      gameCtx.fill();
-    }
-  } else if (species === 'palm') {
-    // Palm: thin trunk, radiating fronds.
-    gameCtx.strokeStyle = '#6b4a2b';
-    gameCtx.lineWidth = 3;
-    gameCtx.beginPath();
-    gameCtx.moveTo(cx, cy + 12);
-    gameCtx.quadraticCurveTo(cx + 3, cy, cx + 6, cy - 6);
-    gameCtx.stroke();
-    gameCtx.strokeStyle = canopy;
-    gameCtx.lineWidth = 2;
-    for (let i = 0; i < 5; i++) {
-      const a = (Math.PI * (0.15 + i * 0.175));
-      gameCtx.beginPath();
-      gameCtx.moveTo(cx + 6, cy - 6);
-      gameCtx.lineTo(cx + 6 + Math.cos(a) * 13, cy - 6 - Math.sin(a) * 9);
-      gameCtx.stroke();
-    }
-  } else if (species === 'willow') {
-    // Willow: trunk, wide drooping canopy.
-    gameCtx.fillStyle = '#5a3d24';
-    gameCtx.fillRect(cx - 2, cy + 2, 4, 10);
-    gameCtx.fillStyle = canopy;
-    gameCtx.beginPath();
-    gameCtx.ellipse(cx, cy - 2, 14, 9, 0, 0, Math.PI * 2);
-    gameCtx.fill();
-    gameCtx.fillStyle = season === 2 ? '#b89a3a' : season === 3 ? '#8a9a7a' : '#a8c45e';
-    for (let i = -2; i <= 2; i++) {
-      gameCtx.fillRect(cx + i * 5 - 1, cy + 2, 2, 7);
-    }
-  } else {
-    // Oak / birch: round canopy, pale trunk on birch. Radius varies
-    // per tree so the forest is not a row of identical lollipops.
-    const r = 11 + Math.floor(grassShade(tx, ty, world.seed) * 4);
-    gameCtx.fillStyle = species === 'birch' ? '#e8e4da' : '#6b4a2b';
-    gameCtx.fillRect(cx - 2, cy + 4, 4, 8);
-    gameCtx.fillStyle = shade(canopy, 0.85);
-    gameCtx.beginPath();
-    gameCtx.arc(cx, cy - 2, r + 1, 0, Math.PI * 2);
-    gameCtx.fill();
-    gameCtx.fillStyle = canopy;
-    gameCtx.beginPath();
-    gameCtx.arc(cx, cy - 2, r, 0, Math.PI * 2);
-    gameCtx.fill();
-    gameCtx.fillStyle = season === 3 ? '#dfe8ee' : season === 1 ? '#4e8f36' : canopy;
-    gameCtx.beginPath();
-    gameCtx.arc(cx - 4, cy - 5, 7, 0, Math.PI * 2);
-    gameCtx.fill();
-  }
-  if (season === 3 && species !== 'palm') {
-    // Snow cap on the canopy.
-    gameCtx.fillStyle = 'rgba(238, 242, 245, 0.9)';
-    gameCtx.beginPath();
-    gameCtx.arc(cx, cy - 9, 7, Math.PI, 0);
-    gameCtx.fill();
-  }
-  gameCtx.restore();
-}
-
-/** Ground plants at a growth stage: seed is a sprout, growing is
- * small, mature is the full drawing, dead is dry and brown.
- * Crops are wild grain — green shoots growing, golden stalks
- * when mature. */
-function drawDecoration(px: number, py: number, kind: 'tuft' | 'bush' | 'flower' | 'cactus' | 'crop', tx: number, ty: number, stage: PlantStage = 'mature'): void {
-  const cx = px + TILE / 2;
-  const cy = py + TILE / 2;
-  const h = grassShade(tx, ty, world.seed);
-  if (stage === 'seed') {
-    gameCtx.strokeStyle = season === 3 ? '#7a8a7a' : '#4e9a3a';
-    gameCtx.lineWidth = 2;
-    gameCtx.beginPath();
-    gameCtx.moveTo(cx, cy + 6);
-    gameCtx.lineTo(cx, cy + 1);
-    gameCtx.moveTo(cx, cy + 2);
-    gameCtx.lineTo(cx - 3, cy - 1);
-    gameCtx.moveTo(cx, cy + 2);
-    gameCtx.lineTo(cx + 3, cy - 1);
-    gameCtx.stroke();
-    return;
-  }
-  if (stage === 'dead') {
-    // Dry stalks, brown.
-    gameCtx.strokeStyle = '#8a6a3a';
-    gameCtx.lineWidth = 2;
-    for (let i = -1; i <= 1; i++) {
-      gameCtx.beginPath();
-      gameCtx.moveTo(cx + i * 5, cy + 6);
-      gameCtx.lineTo(cx + i * 5 + (i === 0 ? 0 : i * 2), cy - 4);
-      gameCtx.stroke();
-    }
-    return;
-  }
-  const scale = stage === 'growing' ? 0.55 : 1;
-  gameCtx.save();
-  if (scale !== 1) {
-    gameCtx.translate(cx, cy + 6);
-    gameCtx.scale(scale, scale);
-    gameCtx.translate(-cx, -(cy + 6));
-  }
-  if (kind === 'crop') {
-    // Wild grain: green shoots while growing, golden when mature.
-    const col = stage === 'mature' ? '#d8b13a' : '#5da33f';
-    gameCtx.strokeStyle = col;
-    gameCtx.lineWidth = 2;
-    for (let i = -1; i <= 1; i++) {
-      gameCtx.beginPath();
-      gameCtx.moveTo(cx + i * 6, cy + 8);
-      gameCtx.lineTo(cx + i * 6, cy - 8);
-      gameCtx.stroke();
-      if (stage === 'mature') {
-        gameCtx.fillStyle = '#e8c84a';
-        gameCtx.beginPath();
-        gameCtx.arc(cx + i * 6, cy - 9, 2, 0, Math.PI * 2);
-        gameCtx.fill();
-      }
-    }
-  } else if (kind === 'tuft') {
-    gameCtx.strokeStyle = season === 2 ? '#8a7a3a' : season === 3 ? '#8a9a80' : '#3f7a2e';
-    gameCtx.lineWidth = 2;
-    for (let i = -1; i <= 1; i++) {
-      gameCtx.beginPath();
-      gameCtx.moveTo(cx + i * 5, cy + 6);
-      gameCtx.lineTo(cx + i * 5 + (h > 0.5 ? 2 : -2), cy - 3);
-      gameCtx.stroke();
-    }
-  } else if (kind === 'bush') {
-    gameCtx.fillStyle = season === 2 ? '#7a5a2a' : '#2a5a26';
-    gameCtx.beginPath();
-    gameCtx.arc(cx - 4, cy + 2, 5, 0, Math.PI * 2);
-    gameCtx.arc(cx + 4, cy + 2, 5, 0, Math.PI * 2);
-    gameCtx.fill();
-  } else if (kind === 'flower') {
-    const cols = ['#e86a8a', '#e8d44a', '#f2f2f2', '#a86ae8'];
-    gameCtx.fillStyle = cols[Math.floor(h * 4) % 4];
-    gameCtx.beginPath();
-    gameCtx.arc(cx - 5, cy - 2, 2, 0, Math.PI * 2);
-    gameCtx.arc(cx + 5, cy + 3, 2, 0, Math.PI * 2);
-    gameCtx.fill();
-  } else {
-    // Cactus.
-    gameCtx.fillStyle = '#3f7a3a';
-    gameCtx.fillRect(cx - 3, cy - 8, 6, 18);
-    gameCtx.fillRect(cx - 8, cy - 2, 5, 3);
-    gameCtx.fillRect(cx + 3, cy - 4, 5, 3);
-  }
-  gameCtx.restore();
-}
-
-/** Tree shadows: one ellipse per tree, offset away from the
- * body that is up. Each shadow is its own path — never batched
- * into one big Path2D. Direction and length follow the clock. */
-function drawTreeShadows(
-  trees: { x: number; y: number; species: TreeSpecies; tx: number; ty: number; stage: PlantStage }[],
-): void {
-  const sh = shadowAt(minutesOfDay);
-  gameCtx.fillStyle = `rgba(8, 18, 8, ${sh.strength.toFixed(3)})`;
-  for (const tr of trees) {
-    gameCtx.beginPath();
-    gameCtx.ellipse(
-      tr.x + TILE / 2 + sh.dx,
-      tr.y + TILE / 2 + 10 + sh.dy,
-      12,
-      6,
-      0,
-      0,
-      Math.PI * 2,
-    );
-    gameCtx.fill();
-  }
-}
-
-/** Sun, moon and stars in screen space — real bodies whose
- * positions follow the clock, arcing across the top of the view. */
-function drawSky(): void {
+// — The sky: sun, moon and stars as independent sky objects. —
+//
+// This layer lives in pure screen space: it never reads the
+// camera, the zoom or the terrain. The sun and moon are bodies
+// at infinity, so they track the viewport while the world
+// scrolls beneath them — panning or zooming never moves them
+// on screen, and they stay visible while scrolling around.
+// Their positions still follow the clock (sun by day, moon by
+// night); the light level and shadows are driven by the same
+// clock in time.ts.
+function drawSkyBodies(): void {
   const nf = nightFactor(minutesOfDay);
   if (nf > 0.05) {
     // Stars: deterministic positions, alpha by how night it is.
@@ -574,65 +397,103 @@ function drawSky(): void {
 }
 
 function drawMain(): void {
-  const x0 = Math.floor(camera.x - viewW / TILE / 2) - 1;
-  const y0 = Math.floor(camera.y - viewH / TILE / 2) - 1;
-  const x1 = Math.floor(camera.x + viewW / TILE / 2) + 1;
-  const y1 = Math.floor(camera.y + viewH / TILE / 2) + 1;
-  const ox = viewW / 2 - camera.x * TILE;
-  const oy = viewH / 2 - camera.y * TILE;
-  const trees: { x: number; y: number; species: TreeSpecies; tx: number; ty: number; stage: PlantStage }[] = [];
-  const decor: { x: number; y: number; kind: 'tuft' | 'bush' | 'flower' | 'cactus' | 'crop'; tx: number; ty: number; stage: PlantStage }[] = [];
-  for (let ty = y0; ty <= y1; ty++) {
-    for (let tx = x0; tx <= x1; tx++) {
-      const t = world.tileAt(tx, ty);
-      const px = ox + tx * TILE;
-      const py = oy + ty * TILE;
-      const baseHex = t === 'grass' ? GRASS_SHADES[season][Math.floor(grassShade(tx, ty, world.seed) * 3) % 3]
-        : t === 'snow' ? SNOW_SHADES[Math.floor(grassShade(tx, ty, world.seed) * 3) % 3]
-        : FLAT_COLORS[t];
-      gameCtx.fillStyle = terrainColor(t, tx, ty);
-      gameCtx.fillRect(px, py, TILE + 1, TILE + 1);
-      if (t === 'grass' || t === 'sand' || t === 'dirt' || t === 'wetland' || t === 'rock') {
-        mottle(px, py, tx, ty, baseHex);
-      } else if (t === 'snow') {
-        mottle(px, py, tx, ty, baseHex, true);
-      } else if (t === 'water' || t === 'shallow') {
-        waves(px, py, tx, ty);
-      }
-      // Plants come from the sim (growth stages, death, regrowth)
-      // wherever its chunk is built; unbuilt chunks fall back to
-      // the static world so the first frames still render.
-      const ccx = Math.floor(tx / CHUNK_TILES);
-      const ccy = Math.floor(ty / CHUNK_TILES);
-      if (sim.chunkReady(ccx, ccy)) {
-        const p = sim.plantAt(tx, ty);
-        if (p) {
-          if (p.kind === 'tree') {
-            if (p.species) trees.push({ x: px, y: py, species: p.species, tx, ty, stage: p.stage });
-          } else {
-            const kind =
-              p.kind === 'crop' ? 'crop'
-              : p.kind === 'grass' ? 'tuft'
-              : p.kind === 'flower' ? 'flower'
-              : biomeAt(tx, ty, world.seed) === 'desert' ? 'cactus' : 'bush';
-            decor.push({ x: px, y: py, kind, tx, ty, stage: p.stage });
-          }
-        }
-      } else if (t === 'tree') {
-        const sp = treeSpeciesAt(tx, ty, world.seed);
-        if (sp) trees.push({ x: px, y: py, species: sp, tx, ty, stage: 'mature' });
-      } else if (t === 'grass' || t === 'wetland' || t === 'sand') {
-        const d = decorationAt(tx, ty, world.seed);
-        if (d) decor.push({ x: px, y: py, kind: d, tx, ty, stage: 'mature' });
-      }
+  const s = TILE * zoom;
+  const x0 = Math.floor(camera.x - viewW / s / 2) - 1;
+  const y0 = Math.floor(camera.y - viewH / s / 2) - 1;
+  const x1 = Math.floor(camera.x + viewW / s / 2) + 1;
+  const y1 = Math.floor(camera.y + viewH / s / 2) + 1;
+  const ox = viewW / 2 - camera.x * s;
+  const oy = viewH / 2 - camera.y * s;
+  gameCtx.imageSmoothingEnabled = false;
+
+  // Ground: blit the pre-rendered chunk canvases.
+  const ccx0 = Math.floor(x0 / CHUNK_TILES);
+  const ccx1 = Math.floor(x1 / CHUNK_TILES);
+  const ccy0 = Math.floor(y0 / CHUNK_TILES);
+  const ccy1 = Math.floor(y1 / CHUNK_TILES);
+  for (let cy = ccy0; cy <= ccy1; cy++) {
+    for (let cx = ccx0; cx <= ccx1; cx++) {
+      const cv = ground.get(world, cx, cy, season as 0 | 1 | 2 | 3, sprites);
+      gameCtx.drawImage(cv, ox + cx * CHUNK_TILES * s, oy + cy * CHUNK_TILES * s, CHUNK_TILES * s, CHUNK_TILES * s);
     }
   }
-  // Decorations, then tree canopies, on top of the ground.
-  // Shadows land on the ground first, under the canopies — only
-  // living trees with a canopy cast one.
-  drawTreeShadows(trees.filter((tr) => tr.stage === 'mature' || tr.stage === 'growing'));
-  for (const d of decor) drawDecoration(d.x, d.y, d.kind, d.tx, d.ty, d.stage);
-  for (const tr of trees) drawTree(tr.x, tr.y, tr.species, tr.tx, tr.ty, tr.stage);
+
+  // Plants: from the sim where its chunk is built, from the
+  // static world where it is not (first frames). Water tiles
+  // are collected for the glints below.
+  const plants: DrawPlant[] = [];
+  const waterTiles: Array<{ tx: number; ty: number; px: number; py: number }> = [];
+  for (let ty = y0; ty <= y1; ty++) {
+    for (let tx = x0; tx <= x1; tx++) {
+      const px = ox + tx * s;
+      const py = oy + ty * s;
+      const t = world.tileAt(tx, ty);
+      if (t === 'water' || t === 'shallow') {
+        waterTiles.push({ tx, ty, px, py });
+      }
+      const ccx = Math.floor(tx / CHUNK_TILES);
+      const ccy = Math.floor(ty / CHUNK_TILES);
+      let kind: 'tree' | 'tuft' | 'bush' | 'flower' | 'cactus' | 'crop' | null = null;
+      let species: TreeSpecies | null = null;
+      let stage: PlantStage = 'mature';
+      if (sim.chunkReady(ccx, ccy)) {
+        const plant = sim.plantAt(tx, ty);
+        if (plant) {
+          species = plant.species;
+          stage = plant.stage;
+          if (plant.kind === 'tree') kind = 'tree';
+          else if (plant.kind === 'grass') kind = 'tuft';
+          else if (plant.kind === 'flower') kind = 'flower';
+          else if (plant.kind === 'crop') kind = 'crop';
+          else kind = biomeAt(tx, ty, world.seed) === 'desert' ? 'cactus' : 'bush';
+        }
+      } else if (t === 'tree') {
+        species = treeSpeciesAt(tx, ty, world.seed);
+        if (species) kind = 'tree';
+      } else if (t === 'grass' || t === 'wetland' || t === 'sand') {
+        const d = decorationAt(tx, ty, world.seed);
+        if (d) kind = d;
+      }
+      if (!kind) continue;
+      const resolved = plantSprite(kind, species, stage, tx, ty);
+      if (!resolved) continue;
+      plants.push({
+        baseX: px + s / 2,
+        baseY: kind === 'tree' ? py + s - 4 * zoom : py + s * 0.72,
+        sprite: resolved.sprite,
+        scale: resolved.scale,
+        shadowRx: resolved.shadowRx,
+      });
+    }
+  }
+
+  // Water glints: pale dashes drifting with the animation clock.
+  gameCtx.fillStyle = 'rgba(255, 255, 255, 0.28)';
+  for (const w of waterTiles) {
+    const h = hash2(w.tx, w.ty, world.seed);
+    const drift = ((animTime * 5 + h * 40) % 26 - 13) * zoom;
+    gameCtx.fillRect(w.px + (4 + h * 12) * zoom + drift, w.py + (10 + h * 12) * zoom, 9 * zoom, 2 * zoom);
+  }
+
+  // Shadows first (they lie on the ground), then sprites
+  // nearest-last so nearer plants overlap farther ones.
+  const sh = shadowAt(minutesOfDay);
+  if (sh.strength > 0.01) {
+    gameCtx.fillStyle = `rgba(8, 18, 8, ${sh.strength.toFixed(3)})`;
+    for (const p of plants) {
+      if (p.shadowRx <= 0) continue;
+      gameCtx.beginPath();
+      gameCtx.ellipse(p.baseX + sh.dx * zoom, p.baseY + 4 * zoom + sh.dy * zoom, p.shadowRx * zoom, 6 * zoom, 0, 0, Math.PI * 2);
+      gameCtx.fill();
+    }
+  }
+  plants.sort((a, b) => a.baseY - b.baseY);
+  for (const p of plants) {
+    const w = p.sprite.w * p.scale * zoom;
+    const h = p.sprite.h * p.scale * zoom;
+    gameCtx.drawImage(p.sprite.c, p.baseX - p.sprite.ax * p.scale * zoom, p.baseY - p.sprite.ay * p.scale * zoom, w, h);
+  }
+
   // Darkness: a cool blue veil that deepens as the light falls,
   // plus a warm orange wash at dawn and dusk. Drawn over the
   // land, under the sky bodies so the sun and moon stay bright.
@@ -647,12 +508,15 @@ function drawMain(): void {
     gameCtx.fillStyle = `rgba(255, 140, 60, ${(warm * 0.1).toFixed(3)})`;
     gameCtx.fillRect(0, 0, viewW, viewH);
   }
-  drawSky();
 }
 
 // — Minimap: a circle showing the land around the view centre. —
 
 const MINI_R = 64; // minimap pixels == tiles sampled around the centre
+
+function hexToRgb(hex: string): [number, number, number] {
+  return [parseInt(hex.slice(1, 3), 16), parseInt(hex.slice(3, 5), 16), parseInt(hex.slice(5, 7), 16)];
+}
 
 function flatColor(t: Terrain, x: number, y: number): string {
   if (t === 'grass') {
@@ -708,6 +572,10 @@ function drawMinimap(): void {
  * overlay is on — a coloured dot on every deposit tile
  * (colour = periodic-table category), plus a legend. */
 function drawMap(): void {
+  if (showGlobe) {
+    drawGlobeMap();
+    return;
+  }
   const { ox, oy, scale, tiles } = mapGeom;
   for (let ty = 0; ty < tiles; ty++) {
     for (let tx = 0; tx < tiles; tx++) {
@@ -770,6 +638,140 @@ function drawMap(): void {
   mapCtx.stroke();
 }
 
+// — Planet/globe view: the same world as a sphere. —
+//
+// A presentation of the same procedural world (same seed, same
+// continents), not a new world: the visible face maps
+// longitude/latitude onto the tiles around the flat map's
+// centre, coloured with the flat map's own palette — dark navy
+// ocean, green/tan continents, white polar caps — on a black
+// starfield, like the reference globe. The flat map keeps
+// working; the globe is an added view, toggled from the panel.
+
+let showGlobe = false;
+/** Tiles from the globe's centre to its limb. */
+const GLOBE_HALF = 256;
+/** The rendered planet, cached by seed + season + centre. */
+let globeCache: { key: string; canvas: HTMLCanvasElement } | null = null;
+
+function globeKey(): string {
+  const cx = Math.round(mapGeom.ox + mapGeom.tiles / 2);
+  const cy = Math.round(mapGeom.oy + mapGeom.tiles / 2);
+  return `${world.seed}:${season}:${cx}:${cy}`;
+}
+
+/** Render the planet once into an offscreen canvas. */
+function renderGlobe(): HTMLCanvasElement {
+  const S = 220; // offscreen px; upscaled smoothly onto the map canvas
+  const cv = document.createElement('canvas');
+  cv.width = S;
+  cv.height = S;
+  const g = cv.getContext('2d')!;
+  const img = g.createImageData(S, S);
+  const d = img.data;
+  const cx = mapGeom.ox + mapGeom.tiles / 2;
+  const cy = mapGeom.oy + mapGeom.tiles / 2;
+  const R = S / 2 - 4;
+  const cc = S / 2;
+  for (let py = 0; py < S; py++) {
+    for (let px = 0; px < S; px++) {
+      const dx = px - cc;
+      const dy = py - cc;
+      const i = (py * S + px) * 4;
+      const r2 = dx * dx + dy * dy;
+      if (r2 > R * R) {
+        // Starfield on black, deterministic per seed.
+        const h = hash2(px, py, world.seed ^ 0x57a2);
+        if (h > 0.995) {
+          d[i] = 255; d[i + 1] = 255; d[i + 2] = 255; d[i + 3] = 255;
+        } else if (h > 0.985) {
+          d[i] = 200; d[i + 1] = 200; d[i + 2] = 220; d[i + 3] = 255;
+        } else {
+          d[i] = 4; d[i + 1] = 6; d[i + 2] = 14; d[i + 3] = 255;
+        }
+        continue;
+      }
+      // Orthographic projection: longitude/latitude of this point
+      // on the visible face, mapped onto the world around the centre.
+      const nz = Math.sqrt(1 - r2 / (R * R)); // 1 centre, 0 limb
+      const lon = Math.atan2(dx, Math.sqrt(R * R - r2)); // -PI/2..PI/2
+      const lat = -Math.asin(dy / R); // north up
+      const wx = Math.floor(cx + (lon / (Math.PI / 2)) * GLOBE_HALF);
+      const wy = Math.floor(cy + (lat / (Math.PI / 2)) * GLOBE_HALF);
+      const t = world.tileAt(wx, wy);
+      let [r, gg, b] = hexToRgb(flatColor(t, wx, wy));
+      // Dark navy ocean, like the reference globe.
+      if (t === 'water' || t === 'shallow') {
+        r *= 0.62; gg *= 0.62; b *= 0.62;
+      }
+      // Limb shading: depth at the edge of the sphere.
+      const shadeF = 0.55 + 0.45 * nz;
+      r *= shadeF; gg *= shadeF; b *= shadeF;
+      // White polar caps, blended AFTER the limb shading so
+      // the cap stays bright white at the top of the sphere
+      // instead of being darkened grey at the limb.
+      const cap = Math.abs(lat) > 1.13 ? Math.min(1, (Math.abs(lat) - 1.13) / 0.12) : 0;
+      if (cap > 0) {
+        r += (238 - r) * cap;
+        gg += (242 - gg) * cap;
+        b += (245 - b) * cap;
+      }
+      d[i] = Math.round(r);
+      d[i + 1] = Math.round(gg);
+      d[i + 2] = Math.round(b);
+      d[i + 3] = 255;
+    }
+  }
+  g.putImageData(img, 0, 0);
+  return cv;
+}
+
+/** Paint the map panel in globe mode: the cached planet, the
+ * night dim, and the view-centre marker projected onto the
+ * sphere. */
+function drawGlobeMap(): void {
+  const key = globeKey();
+  if (!globeCache || globeCache.key !== key) {
+    globeCache = { key, canvas: renderGlobe() };
+  }
+  mapCtx.imageSmoothingEnabled = true;
+  mapCtx.drawImage(globeCache.canvas, 0, 0, mapCanvas.width, mapCanvas.height);
+  if (!mapInfoTouched) mapInfo.textContent = 'The world as a planet — same seed, same continents.';
+  // Night dims the globe, same as the land.
+  const mapDark = (1 - lightLevel(minutesOfDay)) * 0.55;
+  if (mapDark > 0.01) {
+    mapCtx.fillStyle = `rgba(6, 10, 32, ${mapDark.toFixed(3)})`;
+    mapCtx.fillRect(0, 0, mapCanvas.width, mapCanvas.height);
+  }
+  // View centre marker, projected onto the sphere.
+  const cx = mapGeom.ox + mapGeom.tiles / 2;
+  const cy = mapGeom.oy + mapGeom.tiles / 2;
+  const lon = ((camera.x - cx) / GLOBE_HALF) * (Math.PI / 2);
+  const lat = -((camera.y - cy) / GLOBE_HALF) * (Math.PI / 2);
+  const R = Math.min(mapCanvas.width, mapCanvas.height) / 2 - 6;
+  const mx = mapCanvas.width / 2 + R * Math.sin(lon) * Math.cos(lat);
+  const my = mapCanvas.height / 2 - R * Math.sin(lat);
+  mapCtx.fillStyle = '#fff';
+  mapCtx.beginPath();
+  mapCtx.arc(mx, my, 5, 0, Math.PI * 2);
+  mapCtx.fill();
+  mapCtx.strokeStyle = '#000';
+  mapCtx.lineWidth = 2;
+  mapCtx.beginPath();
+  mapCtx.arc(mx, my, 5, 0, Math.PI * 2);
+  mapCtx.stroke();
+}
+
+function setGlobeMode(on: boolean): void {
+  showGlobe = on;
+  globeBtn.textContent = on ? '🗺️ Flat Map' : '🌍 Globe';
+  mapTitle.textContent = on ? 'PLANET' : 'WORLD MAP';
+  elementsBtn.style.display = on ? 'none' : '';
+  mapLegend.textContent = '';
+  mapInfoTouched = false;
+  if (!mapPanel.hidden) drawMap();
+}
+
 function openMap(): void {
   // Generate a neighbourhood around the view so the map is a
   // real map, not one lonely chunk.
@@ -809,6 +811,8 @@ let mapInfoTouched = false;
 // living layer (plant stage, soil moisture and fertility, rain
 // today) and any deposit with ore left in it.
 mapCanvas.addEventListener('click', (e) => {
+  // The globe is a presentation: inspection stays on the flat map.
+  if (showGlobe) return;
   const rect = mapCanvas.getBoundingClientRect();
   const px = (e.clientX - rect.left) * (mapCanvas.width / rect.width);
   const py = (e.clientY - rect.top) * (mapCanvas.height / rect.height);
@@ -841,10 +845,10 @@ mapCanvas.addEventListener('click', (e) => {
 
 document.getElementById('map-btn')?.addEventListener('click', openMap);
 document.getElementById('map-close')?.addEventListener('click', closeMap);
+document.getElementById('globe-btn')?.addEventListener('click', () => setGlobeMode(!showGlobe));
 elementsBtn?.addEventListener('click', () => setElementsOverlay(!showElements));
 seasonBtn?.addEventListener('click', () => {
-  season = (season + 1) % 4;
-  showSeed();
+  setSeasonValue(season + 1);
 });
 
 let last = performance.now();
@@ -853,6 +857,7 @@ function frame(now: number): void {
   const dt = Math.min(0.1, (now - last) / 1000);
   last = now;
   frameCount++;
+  animTime += dt;
   updateClock(dt);
   updateClockText();
   // The sim ticks one game-day at a time, budgeted so a big
@@ -860,6 +865,9 @@ function frame(now: number): void {
   sim.sync(day, camera.x, camera.y);
   stepKeys(dt);
   drawMain();
+  // The sky is its own layer, drawn after the terrain and its
+  // overlays — never inside the terrain pass.
+  drawSkyBodies();
   drawMinimap();
   // While the world map is open, repaint it now and then so its
   // light level follows the clock instead of freezing at open.
@@ -878,8 +886,7 @@ function advanceDays(n: number): void {
   for (let i = 0; i < steps; i++) {
     day++;
     if (day > 1 && (day - 1) % DAYS_PER_SEASON === 0) {
-      season = (season + 1) % 4;
-      showSeed();
+      setSeasonValue(season + 1);
     }
   }
   sim.advanceToDay(day, camera.x, camera.y);
@@ -930,8 +937,7 @@ function advanceDays(n: number): void {
   season: () => season,
   seasonName: () => SEASON_NAMES[season],
   setSeason: (n: number) => {
-    season = ((Math.floor(n) % 4) + 4) % 4;
-    showSeed();
+    setSeasonValue(n);
   },
   time: () => ({
     day,
@@ -999,8 +1005,22 @@ function advanceDays(n: number): void {
     camera.x += dx;
     camera.y += dy;
   },
+  zoom: () => zoom,
+  setZoom: (z: number) => setZoom(z),
+  zoomIn: () => setZoom(zoom * 1.25),
+  zoomOut: () => setZoom(zoom / 1.25),
   startCenter: () => world.startCenter(),
   mapOpen: () => !mapPanel.hidden,
   openMap: () => openMap(),
   closeMap: () => closeMap(),
+  globe: () => showGlobe,
+  setGlobe: (on: boolean) => setGlobeMode(on),
+  sunScreen: () => {
+    const s = sunPosition(minutesOfDay);
+    return { x: +(s.x * viewW).toFixed(1), y: +(s.y * viewH).toFixed(1), visible: s.visible };
+  },
+  moonScreen: () => {
+    const m = moonPosition(minutesOfDay);
+    return { x: +(m.x * viewW).toFixed(1), y: +(m.y * viewH).toFixed(1), visible: m.visible };
+  },
 };

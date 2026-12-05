@@ -509,7 +509,7 @@ const URL = 'http://localhost:8903/';
 
   // — Day and night: a real clock, sun and moon, light, shadows. —
   // Noon: full light, sun high and drawn on screen.
-  await page.evaluate(() => { window.__lr.setTime(12 * 60); window.__lr.pause(); });
+  await page.evaluate(() => { window.__lr.setTime(12 * 60); window.__lr.setSeason(1); window.__lr.pause(); });
   await sleep(300);
   const noon = await page.evaluate(() => ({
     light: window.__lr.lightLevel(),
@@ -631,6 +631,261 @@ const URL = 'http://localhost:8903/';
   const rolled = await page.evaluate(() => ({ day: window.__lr.time().day, season: window.__lr.seasonName() }));
   check('the season advances when a new 30-day season rolls over', rolled.day === 31 && rolled.season === 'Autumn', { rolled });
   await page.evaluate(() => window.__lr.pause());
+
+  // — Graphics overhaul: the world must read as a continuous
+  // natural landscape, not a grid of squares. —
+
+  // Zoom hooks work and clamp.
+  await page.evaluate(() => { window.__lr.setZoom(2); });
+  await sleep(200);
+  const zoom2 = await page.evaluate(() => window.__lr.zoom());
+  await page.evaluate(() => { window.__lr.setZoom(99); });
+  const zoomMax = await page.evaluate(() => window.__lr.zoom());
+  await page.evaluate(() => { window.__lr.setZoom(0.01); });
+  const zoomMin = await page.evaluate(() => window.__lr.zoom());
+  await page.evaluate(() => { window.__lr.setZoom(1); });
+  check('zoom hooks work and clamp to 0.5x–3x', zoom2 === 2 && zoomMax === 3 && zoomMin === 0.5, { zoom2, zoomMax, zoomMin });
+
+  // Zoom buttons on screen.
+  await tapButton(page, 'zoom-in');
+  await sleep(200);
+  const zoomAfterIn = await page.evaluate(() => window.__lr.zoom());
+  await tapButton(page, 'zoom-out');
+  await sleep(200);
+  const zoomAfterOut = await page.evaluate(() => window.__lr.zoom());
+  check('zoom buttons change the zoom', zoomAfterIn > 1 && zoomAfterOut < zoomAfterIn, { zoomAfterIn, zoomAfterOut });
+
+  // Pan to a forest for the visual checks.
+  await page.evaluate(() => {
+    const start = window.__lr.startCenter();
+    outer: for (let r = 0; r <= 160; r += 8) {
+      for (let y = start.y - r; y <= start.y + r; y += 4) {
+        for (let x = start.x - r; x <= start.x + r; x += 4) {
+          const b = window.__lr.biome(x, y);
+          if (b === 'forest' || b === 'denseForest') { window.__lr.panTo(x, y); break outer; }
+        }
+      }
+    }
+  });
+  await page.evaluate(() => { window.__lr.setTime(12 * 60); window.__lr.setSeason(1); window.__lr.pause(); });
+  await sleep(300);
+
+  // No grid: at zoom 2, strong colour edges must NOT cluster
+  // on tile boundaries.
+  await page.evaluate(() => window.__lr.setZoom(2));
+  await sleep(300);
+  const gridCheck = await page.evaluate(() => {
+    const c = document.getElementById('game');
+    const ctx = c.getContext('2d');
+    const d = ctx.getImageData(0, 0, c.width, c.height).data;
+    const W = c.width, H = c.height;
+    const cam = window.__lr.camera();
+    const sCss = 32 * 2; // TILE * zoom in CSS px
+    const dpr = 2;
+    const oxCss = W / dpr / 2 - cam.x * sCss;
+    const bounds = new Set();
+    for (let tx = Math.floor(cam.x - W / dpr / sCss / 2) - 1; tx <= Math.ceil(cam.x + W / dpr / sCss / 2) + 1; tx++) {
+      bounds.add(Math.round((oxCss + tx * sCss) * dpr));
+    }
+    let edges = 0, onBoundary = 0;
+    for (let y = 0; y < H; y += 2) {
+      for (let x = 0; x < W - 2; x += 2) {
+        const i = (y * W + x) * 4;
+        const dr = Math.abs(d[i] - d[i + 8]), dg = Math.abs(d[i + 1] - d[i + 9]), db = Math.abs(d[i + 2] - d[i + 10]);
+        if (dr + dg + db > 120) {
+          edges++;
+          for (const b of bounds) if (Math.abs(x - b) <= 3) { onBoundary++; break; }
+        }
+      }
+    }
+    return { edges, onBoundary, ratio: edges ? +(onBoundary / edges).toFixed(3) : 0 };
+  });
+  check('no visible grid: strong edges do not cluster on tile boundaries at zoom 2', gridCheck.edges > 500 && gridCheck.ratio < 0.3, { gridCheck });
+
+  // Zoomed-out continuity: adjacent tile-centre colours change
+  // gradually (median jump small), not in square steps.
+  // Sampled in screen space: at zoom 0.5 one tile is 32 device
+  // px, so points 32px apart are neighbouring tiles.
+  await page.evaluate(() => window.__lr.setZoom(0.5));
+  await sleep(300);
+  const continuity = await page.evaluate(() => {
+    const c = document.getElementById('game');
+    const ctx = c.getContext('2d');
+    const d = ctx.getImageData(0, 0, c.width, c.height).data;
+    const W = c.width, H = c.height;
+    const step = 32; // device px per tile at zoom 0.5, dpr 2
+    const meanAt = (cx, cy) => {
+      let r = 0, g = 0, b = 0, n = 0;
+      for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
+        const i = ((cy + dy) * W + (cx + dx)) * 4;
+        r += d[i]; g += d[i + 1]; b += d[i + 2]; n++;
+      }
+      return [r / n, g / n, b / n];
+    };
+    const diffs = [];
+    for (let gy = 0; gy < 10; gy++) {
+      for (let gx = 0; gx < 19; gx++) {
+        const a = meanAt(40 + gx * step, 100 + gy * step);
+        const b = meanAt(40 + (gx + 1) * step, 100 + gy * step);
+        diffs.push(Math.max(Math.abs(a[0] - b[0]), Math.abs(a[1] - b[1]), Math.abs(a[2] - b[2])));
+      }
+    }
+    diffs.sort((a, b) => a - b);
+    const median = diffs.length ? diffs[Math.floor(diffs.length / 2)] : 999;
+    return { median: +median.toFixed(1), samples: diffs.length };
+  });
+  check('zoomed out the landscape is continuous: median adjacent-tile colour jump is small', continuity.median < 40, { continuity });
+
+  // Ground detail at zoom 2: many distinct colours, not 3 flat shades.
+  await page.evaluate(() => window.__lr.setZoom(2));
+  await sleep(300);
+  const palette = await page.evaluate(() => {
+    const c = document.getElementById('game');
+    const ctx = c.getContext('2d');
+    const d = ctx.getImageData(0, 0, c.width, c.height).data;
+    const seen = new Set();
+    for (let i = 0; i < d.length; i += 16) {
+      seen.add(`${d[i] >> 3},${d[i + 1] >> 3},${d[i + 2] >> 3}`);
+    }
+    return { distinct: seen.size };
+  });
+  check('zoomed-in ground is textured: many distinct colours on screen', palette.distinct > 60, { palette });
+
+  // Tree variety: sample mature trees near the camera and count
+  // distinct canopy colours.
+  const treeVariety = await page.evaluate(() => {
+    const c = document.getElementById('game');
+    const ctx = c.getContext('2d');
+    const d = ctx.getImageData(0, 0, c.width, c.height).data;
+    const W = c.width, H = c.height;
+    const cam = window.__lr.camera();
+    const sCss = 32 * 2; // TILE * zoom in CSS px
+    const dpr = 2;
+    const oxCss = W / dpr / 2 - cam.x * sCss;
+    const oyCss = H / dpr / 2 - cam.y * sCss;
+    const trees = [];
+    outer: for (let r = 0; r <= 12; r++) {
+      for (let y = Math.round(cam.y) - r; y <= Math.round(cam.y) + r; y++) {
+        for (let x = Math.round(cam.x) - r; x <= Math.round(cam.x) + r; x++) {
+          if (window.__lr.tileAt(x, y) !== 'tree') continue;
+          const p = window.__lr.plantAt(x, y);
+          if (!p || p.kind !== 'tree' || p.stage !== 'mature') continue;
+          trees.push({ x, y });
+          if (trees.length >= 10) break outer;
+        }
+      }
+    }
+    const colours = new Set();
+    for (const t of trees) {
+      const cx = Math.round((oxCss + t.x * sCss + sCss / 2) * 2);
+      const cy = Math.round((oyCss + t.y * sCss) * 2 + 45);
+      const counts = {};
+      for (let dy = -10; dy <= 10; dy++) {
+        for (let dx = -10; dx <= 10; dx++) {
+          const px = cx + dx, py = cy + dy;
+          if (px < 0 || py < 0 || px >= W || py >= H) continue;
+          const i = (py * W + px) * 4;
+          const r = d[i], g = d[i + 1], b = d[i + 2];
+          if (g > r + 10 && g > b + 10 && g > 50) {
+            const k = `${r >> 4},${g >> 4},${b >> 4}`;
+            counts[k] = (counts[k] || 0) + 1;
+          }
+        }
+      }
+      const entries = Object.entries(counts).sort((a, b) => b[1] - a[1]);
+      if (entries.length) colours.add(entries[0][0]);
+    }
+    return { trees: trees.length, distinctCanopies: colours.size, colours: [...colours] };
+  });
+  check('tree variety: at least 3 distinct canopy colours among nearby mature trees', treeVariety.trees >= 5 && treeVariety.distinctCanopies >= 3, { treeVariety });
+
+  // Water animates: pan to water, compare two frames 800ms apart.
+  await page.evaluate(() => {
+    const start = window.__lr.startCenter();
+    outer: for (let r = 0; r <= 160; r += 8) {
+      for (let y = start.y - r; y <= start.y + r; y += 4) {
+        for (let x = start.x - r; x <= start.x + r; x += 4) {
+          const t = window.__lr.tileAt(x, y);
+          if (t === 'water' || t === 'shallow') { window.__lr.panTo(x, y); break outer; }
+        }
+      }
+    }
+    window.__lr.setZoom(1);
+    window.__lr.setTime(12 * 60);
+  });
+  await sleep(300);
+  const waterAnim = await page.evaluate(async () => {
+    const c = document.getElementById('game');
+    const ctx = c.getContext('2d');
+    const grab = () => ctx.getImageData(0, 0, c.width, c.height).data;
+    const a = grab();
+    await new Promise((r) => setTimeout(r, 800));
+    const b = grab();
+    let changed = 0;
+    for (let i = 0; i < a.length; i += 4) {
+      if (Math.abs(a[i] - b[i]) > 15 || Math.abs(a[i + 1] - b[i + 1]) > 15 || Math.abs(a[i + 2] - b[i + 2]) > 15) changed++;
+    }
+    return { changed };
+  });
+  check('water animates: pixels change between frames on a river', waterAnim.changed > 200, { waterAnim });
+
+  // The sun is a sky object: the same screen spot after
+  // panning and zooming; the moon likewise at night.
+  await page.evaluate(() => { window.__lr.closeMap(); window.__lr.setTime(12 * 60); window.__lr.setZoom(1); });
+  await sleep(300);
+  const sunA = await page.evaluate(() => window.__lr.sunScreen());
+  await page.evaluate(() => { const c = window.__lr.camera(); window.__lr.panTo(c.x + 40, c.y + 25); });
+  await sleep(300);
+  const sunB = await page.evaluate(() => window.__lr.sunScreen());
+  await page.evaluate(() => window.__lr.setZoom(2));
+  await sleep(300);
+  const sunC = await page.evaluate(() => window.__lr.sunScreen());
+  check('the sun follows the viewport: same screen spot after panning and zooming', sunA.visible && sunA.x === sunB.x && sunA.y === sunB.y && sunA.x === sunC.x && sunA.y === sunC.y, { sunA, sunB, sunC });
+  await page.evaluate(() => { window.__lr.setTime(0); window.__lr.setZoom(1); });
+  await sleep(300);
+  const moonA = await page.evaluate(() => window.__lr.moonScreen());
+  await page.evaluate(() => { const c = window.__lr.camera(); window.__lr.panTo(c.x - 30, c.y - 20); });
+  await sleep(300);
+  const moonB = await page.evaluate(() => window.__lr.moonScreen());
+  check('the moon follows the viewport too', moonA.visible && moonA.x === moonB.x && moonA.y === moonB.y, { moonA, moonB });
+
+  // Planet view: the map panel renders the world as a sphere —
+  // black starfield, dark ocean, green/tan continents, a white
+  // polar cap — and the flat map still works after.
+  await page.evaluate(() => { window.__lr.setTime(12 * 60); window.__lr.openMap(); window.__lr.setGlobe(true); });
+  await sleep(800); // the globe render is a one-time bake
+  const globePx = await page.evaluate(() => {
+    const c = document.getElementById('map-canvas');
+    const ctx = c.getContext('2d');
+    const d = ctx.getImageData(0, 0, c.width, c.height).data;
+    let black = 0, ocean = 0, land = 0, capWhite = 0;
+    for (let i = 0; i < d.length; i += 4) {
+      const r = d[i], g = d[i + 1], b = d[i + 2];
+      if (r < 20 && g < 20 && b < 30) black++;
+      else if (b > r + 30 && b > 60 && r < 70) ocean++;
+      else if (g > r + 15 && g > b && g > 70) land++;
+    }
+    // Polar cap: white pixels in the top-centre strip of the canvas.
+    const W = c.width, H = c.height;
+    for (let y = 0; y < Math.floor(H * 0.08); y++) {
+      for (let x = Math.floor(W * 0.4); x < Math.floor(W * 0.6); x++) {
+        const i = (y * W + x) * 4;
+        if (d[i] > 220 && d[i + 1] > 220 && d[i + 2] > 220) capWhite++;
+      }
+    }
+    return { black, ocean, land, capWhite, title: document.getElementById('map-title').textContent };
+  });
+  check('globe view renders the planet: starfield, dark ocean, continents, polar cap', globePx.black > 5000 && globePx.ocean > 1000 && globePx.land > 500 && globePx.capWhite > 100, { globePx });
+  // The globe button toggles back to the flat map.
+  await tapButton(page, 'globe-btn');
+  await sleep(300);
+  const flatAgain = await page.evaluate(() => ({ globe: window.__lr.globe(), title: document.getElementById('map-title').textContent }));
+  const mapGreen2 = await countPixels(page, 'map-canvas', [99, 168, 68]);
+  check('globe toggles back to the flat map', flatAgain.globe === false && flatAgain.title === 'WORLD MAP' && mapGreen2 > 500, { flatAgain, mapGreen2 });
+  await page.evaluate(() => window.__lr.closeMap());
+
+  // Restore a calm default view for the checks after this.
+  await page.evaluate(() => { window.__lr.setZoom(1); window.__lr.setTime(12 * 60); window.__lr.pause(); });
 
   check('no page errors', errors.length === 0, { errors });
   const fails = results.filter((r) => !r.ok).length;

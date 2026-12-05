@@ -41,6 +41,15 @@
         border-radius: 10px; cursor: pointer; z-index: 10;
       }
       #time-btn:active { background: rgba(255, 255, 255, 0.3); }
+      #zoom-in, #zoom-out {
+        position: fixed; right: 10px; width: 44px; height: 44px;
+        font-size: 20px; font-weight: 700; color: #fff;
+        background: rgba(0, 0, 0, 0.5); border: 2px solid rgba(255, 255, 255, 0.45);
+        border-radius: 10px; cursor: pointer; z-index: 10;
+      }
+      #zoom-in:active, #zoom-out:active { background: rgba(255, 255, 255, 0.3); }
+      #zoom-in { bottom: max(120px, calc(env(safe-area-inset-bottom) + 108px)); }
+      #zoom-out { bottom: max(172px, calc(env(safe-area-inset-bottom) + 160px)); }
       #clock-label {
         position: fixed; top: max(8px, env(safe-area-inset-top)); left: 10px;
         padding: 8px 12px; font-size: 15px; font-weight: 600; color: #fff;
@@ -72,12 +81,12 @@
         border-radius: 10px; cursor: pointer;
       }
       #map-close:active { background: rgba(255, 255, 255, 0.35); }
-      #elements-btn {
+      #elements-btn, #globe-btn {
         padding: 10px 22px; font-size: 15px; font-weight: 600; color: #fff;
         background: rgba(255, 255, 255, 0.16); border: 2px solid rgba(255, 255, 255, 0.45);
         border-radius: 10px; cursor: pointer;
       }
-      #elements-btn:active { background: rgba(255, 255, 255, 0.35); }
+      #elements-btn:active, #globe-btn:active { background: rgba(255, 255, 255, 0.35); }
       #map-legend { margin: 0; color: rgba(255, 255, 255, 0.75); font-size: 12px; text-align: center; line-height: 1.6; max-width: 92vw; }
       #map-info { margin: 0; color: #fff; font-size: 13px; text-align: center; min-height: 18px; }
     </style>
@@ -89,11 +98,14 @@
     <button id="map-btn">🗺️ Map</button>
     <button id="season-btn">🍂 Summer</button>
     <button id="time-btn">⏱ 1×</button>
+    <button id="zoom-in" aria-label="Zoom in">＋</button>
+    <button id="zoom-out" aria-label="Zoom out">−</button>
     <div id="seed-label"></div>
     <div id="map-panel" hidden>
-      <h2>WORLD MAP</h2>
+      <h2 id="map-title">WORLD MAP</h2>
       <canvas id="map-canvas"></canvas>
       <p>Every chunk generated so far. The white dot is where you are looking.</p>
+      <button id="globe-btn">🌍 Globe</button>
       <button id="elements-btn">⛏️ Elements: Off</button>
       <div id="map-legend"></div>
       <p id="map-info">Turn on Elements to see every deposit in view.</p>

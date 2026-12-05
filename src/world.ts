@@ -125,7 +125,7 @@ export function mulberry32(seed: number): () => number {
 }
 
 /** Deterministic lattice hash: integer grid point -> [0, 1). */
-function hash2(ix: number, iy: number, seed: number): number {
+export function hash2(ix: number, iy: number, seed: number): number {
   let h = (ix * 374761393 + iy * 668265263 + seed * 974634211) | 0;
   h = Math.imul(h ^ (h >>> 13), 1274126177);
   h = h ^ (h >>> 16);
@@ -146,7 +146,7 @@ function smoothstep(a: number, b: number, v: number): number {
 }
 
 /** Smooth value noise at (x, y), lattice seeded by `seed`. */
-function valueNoise(x: number, y: number, seed: number): number {
+export function valueNoise(x: number, y: number, seed: number): number {
   const ix = Math.floor(x);
   const iy = Math.floor(y);
   const fx = smooth(x - ix);
@@ -161,7 +161,7 @@ function valueNoise(x: number, y: number, seed: number): number {
 }
 
 /** Fractal noise: a few octaves of value noise, still [0, 1). */
-function fbm(x: number, y: number, seed: number, octaves = 3): number {
+export function fbm(x: number, y: number, seed: number, octaves = 3): number {
   let sum = 0;
   let amp = 0.5;
   let freq = 1;
