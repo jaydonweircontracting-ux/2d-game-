@@ -204,6 +204,7 @@ const mapCtx = mapCanvas.getContext('2d')!;
 const mapLegend = document.getElementById('map-legend') as HTMLDivElement;
 const mapInfo = document.getElementById('map-info') as HTMLParagraphElement;
 const elementsBtn = document.getElementById('elements-btn') as HTMLButtonElement;
+const elementsHudBtn = document.getElementById('elements-hud-btn') as HTMLButtonElement;
 const globeBtn = document.getElementById('globe-btn') as HTMLButtonElement;
 const mapTitle = document.getElementById('map-title') as HTMLHeadingElement;
 const seedLabel = document.getElementById('seed-label') as HTMLDivElement;
@@ -743,6 +744,7 @@ function drawMain(): void {
   // returns at the same camera.
   if (zoom < PLANET_ZOOM) {
     drawPlanet();
+    drawWorldLabels();
     return;
   }
   // Far view: below 0.25x the chunk canvases cannot hold the
@@ -752,6 +754,7 @@ function drawMain(): void {
     drawFar();
     const { night } = drawLightOverlays();
     drawVignette(night);
+    drawWorldLabels();
     return;
   }
   const s = TILE * zoom;
@@ -979,6 +982,9 @@ function drawMain(): void {
   }
   drawVignette(night);
   if (night > 0.35) drawFireflies(night);
+  // Place-names on the ground view, zoom-dependent — last,
+  // after the night dim, so they stay readable in the dark.
+  drawWorldLabels();
 }
 
 /** Long diagonal sunbeams from the upper right: wide
@@ -1060,6 +1066,149 @@ function skyFxNow(): { beams: number; fireflies: number; vignette: number; warm:
     warm,
     night,
   };
+}
+
+// — Place-names on the ground view, zoom-dependent. —
+//
+// The map panel already labels continents and areas; the
+// ground view now does the same, so the world reads as a
+// named place when you zoom out — no map button needed.
+// Bands: planet + far view (zoom < 0.25) show CONTINENT
+// names, 0.25–0.5 shows AREA names, 0.5–1 shows CHUNK
+// names, and at close ground zoom (>= 1) the labels are
+// gone — no clutter over the trees and huts. Same parchment
+// chip + deep-blue ink as the flat map (gold on dark on the
+// planet, like the globe map). De-overlap: a chip that would
+// collide with one already placed is skipped, so names never
+// pile into mush. Labels draw last, after the night dim, so
+// they stay readable in the dark — like the map's.
+
+type WorldLabelTier = 'continent' | 'area' | 'chunk' | 'none';
+
+interface WorldLabel {
+  tier: 'continent' | 'area' | 'chunk';
+  name: string;
+  wx: number; // world tile
+  wy: number;
+  x: number; // screen px (chip centre)
+  y: number;
+  w: number; // chip px
+  h: number;
+}
+
+/** The labels placed on the last frame — what the
+ * worldLabels() hook reports, so the hook and the picture
+ * cannot disagree. */
+let lastWorldLabels: { tier: WorldLabelTier; labels: WorldLabel[] } = { tier: 'none', labels: [] };
+
+function worldLabelTier(): WorldLabelTier {
+  if (zoom < 0.25) return 'continent';
+  if (zoom < 0.5) return 'area';
+  if (zoom < 1) return 'chunk';
+  return 'none';
+}
+
+function drawWorldLabels(): void {
+  if (!mapPanel.hidden) return; // the map panel covers the screen
+  const tier = worldLabelTier();
+  lastWorldLabels = { tier, labels: [] };
+  if (tier === 'none') return;
+  const onPlanet = zoom < PLANET_ZOOM;
+  // The planet is a dot in the stars at minimum zoom — a
+  // label chip would be wider than the planet itself, so
+  // planet labels only draw while the disc is big enough
+  // to carry them.
+  const D = (zoom / PLANET_ZOOM) * viewH;
+  if (onPlanet && D < 200) return;
+  const font =
+    tier === 'continent'
+      ? onPlanet
+        ? `bold ${Math.max(11, Math.min(16, Math.round(D * 0.02)))}px Georgia, serif`
+        : 'bold 16px Georgia, serif'
+      : '13px Georgia, serif';
+  const chipFill = onPlanet ? '#141008' : '#f7ead0';
+  const ink = onPlanet ? '#ffd97a' : '#1e40af';
+  // Candidates: world positions + names for this tier.
+  const cands: Array<{ name: string; wx: number; wy: number }> = [];
+  if (tier === 'continent') {
+    const bx0 = onPlanet ? camera.x - GLOBE_HALF : camera.x - (viewW / (TILE * zoom)) / 2;
+    const by0 = onPlanet ? camera.y - GLOBE_HALF : camera.y - (viewH / (TILE * zoom)) / 2;
+    const bx1 = onPlanet ? camera.x + GLOBE_HALF : camera.x + (viewW / (TILE * zoom)) / 2;
+    const by1 = onPlanet ? camera.y + GLOBE_HALF : camera.y + (viewH / (TILE * zoom)) / 2;
+    for (const c of names.continentsIn(bx0, by0, bx1, by1)) cands.push({ name: c.name, wx: c.cx, wy: c.cy });
+  } else if (tier === 'area') {
+    const bx0 = camera.x - (viewW / (TILE * zoom)) / 2;
+    const by0 = camera.y - (viewH / (TILE * zoom)) / 2;
+    const bx1 = camera.x + (viewW / (TILE * zoom)) / 2;
+    const by1 = camera.y + (viewH / (TILE * zoom)) / 2;
+    for (const a of names.areasInView(bx0, by0, bx1, by1)) cands.push({ name: a.name, wx: a.cx, wy: a.cy });
+  } else {
+    const s = TILE * zoom;
+    const cx0 = Math.floor((camera.x - (viewW / s) / 2) / CHUNK_TILES);
+    const cx1 = Math.floor((camera.x + (viewW / s) / 2) / CHUNK_TILES);
+    const cy0 = Math.floor((camera.y - (viewH / s) / 2) / CHUNK_TILES);
+    const cy1 = Math.floor((camera.y + (viewH / s) / 2) / CHUNK_TILES);
+    for (let cy = cy0; cy <= cy1; cy++) {
+      for (let cx = cx0; cx <= cx1; cx++) {
+        const wx = cx * CHUNK_TILES + CHUNK_TILES / 2;
+        const wy = cy * CHUNK_TILES + CHUNK_TILES / 2;
+        cands.push({ name: names.chunkNameAt(wx, wy), wx, wy });
+      }
+    }
+  }
+  // Project each candidate to screen px; skip anything off
+  // the sphere (planet) or off screen (flat).
+  const R = (D / 2) * (106 / 110);
+  const placed: WorldLabel[] = [];
+  gameCtx.textAlign = 'center';
+  gameCtx.textBaseline = 'middle';
+  gameCtx.font = font;
+  const fontPx = parseInt(font.match(/(\d+)px/)?.[1] ?? '13', 10);
+  for (const c of cands) {
+    let sx: number;
+    let sy: number;
+    if (onPlanet) {
+      // Forward orthographic projection — the mirror of
+      // planetTileAt's inverse. Skipped near the limb, where
+      // the projection squeezes labels off the sphere (same
+      // 1.2 cutoff as the globe map's labels).
+      const lon = ((c.wx - camera.x) / GLOBE_HALF) * (Math.PI / 2);
+      const lat = -((c.wy - camera.y) / GLOBE_HALF) * (Math.PI / 2);
+      if (Math.abs(lon) > 1.2 || Math.abs(lat) > 1.2) continue;
+      sx = viewW / 2 + R * Math.sin(lon) * Math.cos(lat) + planetResidual.x;
+      sy = viewH / 2 - R * Math.sin(lat) + planetResidual.y;
+    } else {
+      const s = TILE * zoom;
+      sx = viewW / 2 + (c.wx - camera.x) * s;
+      sy = viewH / 2 + (c.wy - camera.y) * s;
+    }
+    const w = Math.ceil(gameCtx.measureText(c.name).width) + 8;
+    const h = fontPx + 6;
+    // Clamp the chip inside the viewport.
+    sx = Math.max(w / 2 + 1, Math.min(viewW - w / 2 - 1, sx));
+    sy = Math.max(h / 2 + 1, Math.min(viewH - h / 2 - 1, sy));
+    // De-overlap: skip a chip that would collide with one
+    // already placed (4px margin).
+    let clash = false;
+    for (const p of placed) {
+      if (Math.abs(sx - p.x) < (w + p.w) / 2 + 4 && Math.abs(sy - p.y) < (h + p.h) / 2 + 4) {
+        clash = true;
+        break;
+      }
+    }
+    if (clash) continue;
+    // Integer-aligned, opaque, no stroke — same reason as the
+    // map's chips: no anti-aliased blend pixels against the
+    // terrain underneath.
+    const x0 = Math.round(sx - w / 2);
+    const y0 = Math.round(sy - h / 2);
+    gameCtx.fillStyle = chipFill;
+    gameCtx.fillRect(x0, y0, w, h);
+    gameCtx.fillStyle = ink;
+    gameCtx.fillText(c.name, x0 + w / 2, y0 + h / 2);
+    placed.push({ tier: tier as 'continent' | 'area' | 'chunk', name: c.name, wx: c.wx, wy: c.wy, x: sx, y: sy, w, h });
+  }
+  lastWorldLabels = { tier, labels: placed };
 }
 
 // — Minimap: a circle showing the land around the view centre. —
@@ -1500,6 +1649,10 @@ function planetBakeCentre(): { x: number; y: number } {
 
 /** The centre the planet's cached canvas was baked at. */
 let planetBaked = { x: 0, y: 0 };
+/** The residual translation applied to the baked surface
+ * (screen px) — the in-world planet labels use the same
+ * offset so they stick to the surface, not the disc. */
+let planetResidual = { x: 0, y: 0 };
 /** The planet's own cached canvas (separate from the map
  * panel's globeCache, so opening the map never swaps the
  * planet's surface mid-drag). */
@@ -1577,6 +1730,7 @@ function drawPlanet(): void {
   const pxPerTile = (D / 2) * (106 / 110) * (Math.PI / 2) / 256;
   const ox = -(camera.x - planetBaked.x) * pxPerTile;
   const oy = (camera.y - planetBaked.y) * pxPerTile;
+  planetResidual = { x: ox, y: oy };
   const R = (D / 2) * (106 / 110);
   // The disc stays centred; only the surface inside it slides.
   gameCtx.save();
@@ -1669,6 +1823,7 @@ function closeMap(): void {
 function setElementsOverlay(on: boolean): void {
   showElements = on;
   elementsBtn.textContent = on ? '⛏️ Elements: On' : '⛏️ Elements: Off';
+  elementsHudBtn.classList.toggle('active', on);
   mapInfoTouched = false;
   if (!mapPanel.hidden) drawMap();
 }
@@ -1719,6 +1874,18 @@ document.getElementById('map-btn')?.addEventListener('click', openMap);
 document.getElementById('map-close')?.addEventListener('click', closeMap);
 document.getElementById('globe-btn')?.addEventListener('click', () => setGlobeMode(!showGlobe));
 elementsBtn?.addEventListener('click', () => setElementsOverlay(!showElements));
+// The Elements toggle on the main HUD (the Map button is
+// hidden, so this is how the overlay stays reachable): with
+// the map closed it opens the map with the overlay on; with
+// the map open it just toggles the overlay.
+elementsHudBtn?.addEventListener('click', () => {
+  if (mapPanel.hidden) {
+    openMap();
+    setElementsOverlay(true);
+  } else {
+    setElementsOverlay(!showElements);
+  }
+});
 seasonBtn?.addEventListener('click', () => {
   setSeasonValue(season + 1);
 });
@@ -1771,7 +1938,10 @@ function frame(now: number): void {
   // overlays — never inside the terrain pass. The planet view
   // paints its own starfield, so the sky layer stays off there.
   if (zoom >= PLANET_ZOOM) drawSkyBodies();
-  drawMinimap();
+  // The minimap is hidden (2026-12-05) — drawMinimap stays
+  // in the code in case it comes back, but it is not called:
+  // it is a 128x128 per-pixel loop every frame, and drawing
+  // to a display:none canvas would be pure waste.
   // While the world map is open, repaint it now and then so its
   // light level follows the clock instead of freezing at open.
   if (!mapPanel.hidden && frameCount % 30 === 0) drawMap();
@@ -1981,6 +2151,15 @@ function advanceDays(n: number): void {
   mapLabels: () => ({
     continents: names.continentsIn(mapGeom.ox, mapGeom.oy, mapGeom.ox + mapGeom.tiles - 1, mapGeom.oy + mapGeom.tiles - 1),
     areas: names.areasIn(mapGeom.ox, mapGeom.oy, mapGeom.ox + mapGeom.tiles - 1, mapGeom.oy + mapGeom.tiles - 1),
+  }),
+  // In-world place-name labels on the ground view (zoom
+  // bands: planet/far = continents, mid zoom-out = areas,
+  // closer zoom-out = chunks, close ground zoom = none).
+  // Same values the draw code places, so the hook and the
+  // picture cannot disagree.
+  worldLabels: () => ({
+    tier: lastWorldLabels.tier,
+    labels: lastWorldLabels.labels.map((l) => ({ ...l })),
   }),
   // — People: the first NPCs. Paused in testmode so the probe's
   // world stays still until it turns them on; normal play has

@@ -408,4 +408,50 @@ export class Names {
     }
     return out;
   }
+
+  /** Areas with a real patch inside the tile bounds, labelled
+   * at the centroid of their land *in view* — like
+   * continentsIn, but for areas. The ground view's mid-zoom
+   * band needs this: a 30-tile-wide view usually holds no
+   * area seed at all (seeds are ~100 tiles apart), so the
+   * seed-based areasIn would label nothing most of the time.
+   * Only areas with a real patch in view (≥3 samples) get a
+   * label. */
+  areasInView(
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+  ): Array<{ id: string; name: string; cx: number; cy: number }> {
+    this.ensureGrid();
+    const n = GRID;
+    const sums = new Map<string, { count: number; sx: number; sy: number }>();
+    const gx0 = Math.max(0, Math.floor((x0 - this.ox) / STRIDE));
+    const gx1 = Math.min(n - 1, Math.floor((x1 - this.ox) / STRIDE));
+    const gy0 = Math.max(0, Math.floor((y0 - this.oy) / STRIDE));
+    const gy1 = Math.min(n - 1, Math.floor((y1 - this.oy) / STRIDE));
+    for (let gy = gy0; gy <= gy1; gy++) {
+      for (let gx = gx0; gx <= gx1; gx++) {
+        const i = gy * n + gx;
+        const id = this.comp[i];
+        if (id < 0) continue;
+        const key = `${id}:${this.area[i]}`;
+        let s = sums.get(key);
+        if (!s) {
+          s = { count: 0, sx: 0, sy: 0 };
+          sums.set(key, s);
+        }
+        s.count++;
+        s.sx += this.ox + gx * STRIDE;
+        s.sy += this.oy + gy * STRIDE;
+      }
+    }
+    const out: Array<{ id: string; name: string; cx: number; cy: number }> = [];
+    for (const [key, s] of sums) {
+      if (s.count < 3) continue;
+      const [compId, regionIdx] = key.split(':').map(Number);
+      out.push({ id: key, name: this.areaName(compId, regionIdx), cx: s.sx / s.count, cy: s.sy / s.count });
+    }
+    return out;
+  }
 }

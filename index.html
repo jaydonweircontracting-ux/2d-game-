@@ -19,14 +19,34 @@
         width: 128px; height: 128px; border-radius: 50%;
         border: 2px solid rgba(255, 255, 255, 0.55);
         background: #0a0e1a; z-index: 10;
+        /* Hidden (2026-12-05): the user asked the minimap gone.
+           The canvas and its draw code stay — it may come back. */
+        display: none;
       }
       #map-btn {
         position: fixed; left: 10px; bottom: max(12px, env(safe-area-inset-bottom));
         padding: 12px 18px; font-size: 16px; font-weight: 600; color: #fff;
         background: rgba(0, 0, 0, 0.5); border: 2px solid rgba(255, 255, 255, 0.45);
         border-radius: 10px; cursor: pointer; z-index: 10;
+        /* Hidden (2026-12-05): the user asked the Map button
+           gone. The map panel and its code stay — it opens from
+           the Elements button on the HUD instead. */
+        display: none;
       }
       #map-btn:active { background: rgba(255, 255, 255, 0.3); }
+      /* The Elements toggle, moved out of the map panel onto
+         the main HUD (2026-12-05) so the overlay stays
+         reachable without the Map button. Tapping it opens
+         the world map with the overlay on; tapping again
+         toggles the overlay. */
+      #elements-hud-btn {
+        position: fixed; left: 10px; bottom: max(12px, env(safe-area-inset-bottom));
+        padding: 12px 16px; font-size: 16px; font-weight: 600; color: #fff;
+        background: rgba(0, 0, 0, 0.5); border: 2px solid rgba(255, 255, 255, 0.45);
+        border-radius: 10px; cursor: pointer; z-index: 10;
+      }
+      #elements-hud-btn:active { background: rgba(255, 255, 255, 0.3); }
+      #elements-hud-btn.active { background: rgba(255, 215, 120, 0.45); border-color: rgba(255, 215, 120, 0.9); }
       #season-btn {
         position: fixed; right: 10px; bottom: max(12px, env(safe-area-inset-bottom));
         padding: 12px 18px; font-size: 16px; font-weight: 600; color: #fff;
@@ -96,6 +116,7 @@
     <canvas id="minimap" width="128" height="128"></canvas>
     <div id="clock-label">☀️ Day 1 · 12:00</div>
     <button id="map-btn">🗺️ Map</button>
+    <button id="elements-hud-btn" title="Elements overlay">⛏️</button>
     <button id="season-btn">🍂 Summer</button>
     <button id="time-btn">⏱ 1×</button>
     <button id="zoom-in" aria-label="Zoom in">＋</button>
