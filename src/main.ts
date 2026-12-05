@@ -101,15 +101,18 @@ let world = new World(seedFromUrl() ?? Math.floor(Math.random() * 2147483647));
 let sim = new Sim(world.seed);
 let camera = world.startCenter();
 
-// — Zoom: 0.1x (whole landscape) to 5x (ground detail). The
+// — Zoom: 0.02x (the planet) to 5x (ground detail). The
 // world is drawn at TILE * zoom screen pixels per tile; the
 // chunk canvases blit with smoothing off, so zooming in shows
 // chunky pixel art instead of a blur. Below 0.25x the far view
 // takes over (one coarse canvas, one pixel per tile) because
-// the chunk cache cannot hold the screen at that scale. —
+// the chunk cache cannot hold the screen at that scale, and
+// below 0.1x the flat world curves away into the planet. —
 let zoom = 1;
-const ZOOM_MIN = 0.1;
+const ZOOM_MIN = 0.02;
 const ZOOM_MAX = 5;
+/** Below this zoom the flat world is replaced by the planet. */
+const PLANET_ZOOM = 0.1;
 
 /** Set the zoom, keeping the world point under the focus
  * (screen px) stable. */
@@ -236,6 +239,11 @@ const pointers = new Map<number, { x: number; y: number }>();
 let pinchDist = 0;
 let dragging = false;
 let dragLast = { x: 0, y: 0 };
+// Tap vs drag: a planet tap only counts if the pointer barely
+// moved since pointerdown, so panning the planet never also
+// jumps the camera to the release point.
+let downPos = { x: 0, y: 0 };
+let dragMoved = false;
 gameCanvas.addEventListener('pointerdown', (e) => {
   pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
   gameCanvas.setPointerCapture(e.pointerId);
@@ -247,6 +255,8 @@ gameCanvas.addEventListener('pointerdown', (e) => {
   } else if (pointers.size === 1) {
     dragging = true;
     dragLast = { x: e.clientX, y: e.clientY };
+    downPos = { x: e.clientX, y: e.clientY };
+    dragMoved = false;
   }
 });
 gameCanvas.addEventListener('pointermove', (e) => {
@@ -263,14 +273,17 @@ gameCanvas.addEventListener('pointermove', (e) => {
     return;
   }
   if (!dragging) return;
+  if (Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y) > 6) dragMoved = true;
   camera.x -= (e.clientX - dragLast.x) / (TILE * zoom);
   camera.y -= (e.clientY - dragLast.y) / (TILE * zoom);
   dragLast = { x: e.clientX, y: e.clientY };
 });
 function endPointer(e: PointerEvent): void {
+  const wasLast = pointers.size === 1;
   pointers.delete(e.pointerId);
   if (pointers.size < 2) pinchDist = 0;
   if (pointers.size === 0) dragging = false;
+  if (wasLast && !dragMoved) planetTap(e.clientX, e.clientY);
 }
 gameCanvas.addEventListener('pointerup', endPointer);
 gameCanvas.addEventListener('pointercancel', endPointer);
@@ -489,10 +502,17 @@ function drawFar(): void {
 }
 
 function drawMain(): void {
+  // Planet view: below 0.1x the flat world curves away into
+  // the planet sphere — the same globe the map panel shows,
+  // now as a zoom level. Zoom back in and the flat world
+  // returns at the same camera.
+  if (zoom < PLANET_ZOOM) {
+    drawPlanet();
+    return;
+  }
   // Far view: below 0.25x the chunk canvases cannot hold the
   // screen and the per-tile plant scan costs a frame — paint
   // the coarse terrain canvas and the light overlays only.
-  // (Below 0.1x the planet view takes over instead.)
   if (zoom < FAR_ZOOM) {
     drawFar();
     const { night } = drawLightOverlays();
@@ -941,14 +961,13 @@ const GLOBE_HALF = 256;
 /** The rendered planet, cached by seed + season + centre. */
 let globeCache: { key: string; canvas: HTMLCanvasElement } | null = null;
 
-function globeKey(): string {
-  const cx = Math.round(mapGeom.ox + mapGeom.tiles / 2);
-  const cy = Math.round(mapGeom.oy + mapGeom.tiles / 2);
-  return `${world.seed}:${season}:${cx}:${cy}`;
+function globeKey(cx: number, cy: number): string {
+  return `${world.seed}:${season}:${Math.round(cx)}:${Math.round(cy)}`;
 }
 
-/** Render the planet once into an offscreen canvas. */
-function renderGlobe(): HTMLCanvasElement {
+/** Render the planet once into an offscreen canvas, centred
+ * on the given world tile. */
+function renderGlobe(cx: number, cy: number): HTMLCanvasElement {
   const S = 220; // offscreen px; upscaled smoothly onto the map canvas
   const cv = document.createElement('canvas');
   cv.width = S;
@@ -956,8 +975,6 @@ function renderGlobe(): HTMLCanvasElement {
   const g = cv.getContext('2d')!;
   const img = g.createImageData(S, S);
   const d = img.data;
-  const cx = mapGeom.ox + mapGeom.tiles / 2;
-  const cy = mapGeom.oy + mapGeom.tiles / 2;
   const R = S / 2 - 4;
   const cc = S / 2;
   for (let py = 0; py < S; py++) {
@@ -1013,16 +1030,24 @@ function renderGlobe(): HTMLCanvasElement {
   return cv;
 }
 
+/** The cached planet for a centre, re-rendering only when
+ * the centre (rounded) changes. */
+function globeCanvas(cx: number, cy: number): HTMLCanvasElement {
+  const key = globeKey(cx, cy);
+  if (!globeCache || globeCache.key !== key) {
+    globeCache = { key, canvas: renderGlobe(cx, cy) };
+  }
+  return globeCache.canvas;
+}
+
 /** Paint the map panel in globe mode: the cached planet, the
  * night dim, and the view-centre marker projected onto the
  * sphere. */
 function drawGlobeMap(): void {
-  const key = globeKey();
-  if (!globeCache || globeCache.key !== key) {
-    globeCache = { key, canvas: renderGlobe() };
-  }
+  const cx = mapGeom.ox + mapGeom.tiles / 2;
+  const cy = mapGeom.oy + mapGeom.tiles / 2;
   mapCtx.imageSmoothingEnabled = true;
-  mapCtx.drawImage(globeCache.canvas, 0, 0, mapCanvas.width, mapCanvas.height);
+  mapCtx.drawImage(globeCanvas(cx, cy), 0, 0, mapCanvas.width, mapCanvas.height);
   if (!mapInfoTouched) mapInfo.textContent = 'The world as a planet — same seed, same continents.';
   // Night dims the globe, same as the land.
   const mapDark = (1 - lightLevel(minutesOfDay)) * 0.55;
@@ -1031,8 +1056,6 @@ function drawGlobeMap(): void {
     mapCtx.fillRect(0, 0, mapCanvas.width, mapCanvas.height);
   }
   // View centre marker, projected onto the sphere.
-  const cx = mapGeom.ox + mapGeom.tiles / 2;
-  const cy = mapGeom.oy + mapGeom.tiles / 2;
   const lon = ((camera.x - cx) / GLOBE_HALF) * (Math.PI / 2);
   const lat = -((camera.y - cy) / GLOBE_HALF) * (Math.PI / 2);
   const R = Math.min(mapCanvas.width, mapCanvas.height) / 2 - 6;
@@ -1047,6 +1070,96 @@ function drawGlobeMap(): void {
   mapCtx.beginPath();
   mapCtx.arc(mx, my, 5, 0, Math.PI * 2);
   mapCtx.stroke();
+}
+
+// — Planet-level zoom: the globe as a zoom level, not just
+// a map-panel button. —
+//
+// Below 0.1x the flat world curves away into the planet
+// sphere: the same globe render the map panel shows, centred
+// on the camera, filling the screen height at the 0.1x switch
+// and shrinking into the starfield as you zoom further out.
+// The globe re-bakes when its rounded centre moves; the bake
+// is throttled while dragging so a pan does not hitch every
+// 32 tiles — the sphere lags a beat, then settles.
+
+/** The globe's centre, rounded to 32 tiles so the bake is
+ * stable while the camera drifts. */
+function planetCentre(): { x: number; y: number } {
+  return { x: Math.floor(camera.x / 32) * 32, y: Math.floor(camera.y / 32) * 32 };
+}
+
+let planetBakeAt = 0;
+
+function drawPlanet(): void {
+  // Black starfield, deterministic per seed, over the whole
+  // screen — space around the sphere, not just inside it.
+  gameCtx.fillStyle = '#04060e';
+  gameCtx.fillRect(0, 0, viewW, viewH);
+  for (let i = 0; i < 240; i++) {
+    const hx = hash2(i * 3 + 1, 7, world.seed ^ 0x57a2);
+    const hy = hash2(i * 5 + 2, 11, world.seed ^ 0x57a3);
+    const bright = hash2(i, 13, world.seed ^ 0x57a4);
+    const a = bright > 0.9 ? 0.9 : bright > 0.7 ? 0.5 : 0.25;
+    gameCtx.fillStyle = `rgba(255, 255, 255, ${a})`;
+    const sz = bright > 0.9 ? 2 : 1;
+    gameCtx.fillRect(hx * viewW, hy * viewH, sz, sz);
+  }
+  const c = planetCentre();
+  const key = globeKey(c.x, c.y);
+  let cv: HTMLCanvasElement;
+  if (globeCache && globeCache.key === key) {
+    cv = globeCache.canvas;
+  } else if (globeCache && performance.now() - planetBakeAt < 250) {
+    cv = globeCache.canvas; // stale globe while dragging — settles when the drag pauses
+  } else {
+    planetBakeAt = performance.now();
+    cv = globeCanvas(c.x, c.y);
+  }
+  const D = (zoom / PLANET_ZOOM) * viewH;
+  gameCtx.imageSmoothingEnabled = true;
+  gameCtx.drawImage(cv, viewW / 2 - D / 2, viewH / 2 - D / 2, D, D);
+  // Night dims the planet, same as the land.
+  const mapDark = (1 - lightLevel(minutesOfDay)) * 0.55;
+  if (mapDark > 0.01) {
+    gameCtx.fillStyle = `rgba(6, 10, 32, ${mapDark.toFixed(3)})`;
+    gameCtx.fillRect(0, 0, viewW, viewH);
+  }
+}
+
+/** The world tile under a screen point on the planet — the
+ * inverse of the globe's orthographic projection. Null when
+ * the tap is off the sphere (on the starfield). */
+function planetTileAt(sx: number, sy: number): { x: number; y: number } | null {
+  const D = (zoom / PLANET_ZOOM) * viewH;
+  const Rp = D / 2;
+  const dx = sx - viewW / 2;
+  const dy = sy - viewH / 2;
+  if (dx * dx + dy * dy > Rp * Rp) return null;
+  // Offscreen globe canvas coords: S=220, R=106, centre 110.
+  const px = (dx / D) * 220 + 110;
+  const py = (dy / D) * 220 + 110;
+  const R = 106;
+  const ox = px - 110;
+  const oy = py - 110;
+  const r2 = ox * ox + oy * oy;
+  if (r2 > R * R) return null;
+  const lon = Math.atan2(ox, Math.sqrt(R * R - r2));
+  const lat = -Math.asin(oy / R);
+  const c = planetCentre();
+  return {
+    x: Math.floor(c.x + (lon / (Math.PI / 2)) * GLOBE_HALF),
+    y: Math.floor(c.y + (lat / (Math.PI / 2)) * GLOBE_HALF),
+  };
+}
+
+/** A tap on the planet pans the camera to that tile — zoom
+ * back in and you land where you tapped. */
+function planetTap(sx: number, sy: number): void {
+  if (zoom >= PLANET_ZOOM) return;
+  const t = planetTileAt(sx, sy);
+  if (!t) return;
+  camera = { x: t.x, y: t.y };
 }
 
 function setGlobeMode(on: boolean): void {
@@ -1153,8 +1266,9 @@ function frame(now: number): void {
   stepKeys(dt);
   drawMain();
   // The sky is its own layer, drawn after the terrain and its
-  // overlays — never inside the terrain pass.
-  drawSkyBodies();
+  // overlays — never inside the terrain pass. The planet view
+  // paints its own starfield, so the sky layer stays off there.
+  if (zoom >= PLANET_ZOOM) drawSkyBodies();
   drawMinimap();
   // While the world map is open, repaint it now and then so its
   // light level follows the clock instead of freezing at open.
@@ -1303,6 +1417,9 @@ function advanceDays(n: number): void {
   closeMap: () => closeMap(),
   globe: () => showGlobe,
   setGlobe: (on: boolean) => setGlobeMode(on),
+  // Planet-level zoom: below 0.1x the flat world is the planet.
+  planet: (): boolean => zoom < PLANET_ZOOM,
+  planetTileAt: (sx: number, sy: number): { x: number; y: number } | null => planetTileAt(sx, sy),
   // Sky effects (golden-hour beams, night fireflies/vignette).
   skyFx: () => skyFxNow(),
   // — Wind: the live field, the pure field at any moment, the

@@ -688,7 +688,7 @@ const URL = 'http://localhost:8903/';
   await page.evaluate(() => { window.__lr.setZoom(0.01); });
   const zoomMin = await page.evaluate(() => window.__lr.zoom());
   await page.evaluate(() => { window.__lr.setZoom(1); });
-  check('zoom hooks work and clamp to 0.1x–5x', zoom2 === 2 && zoomMax === 5 && zoomMin === 0.1, { zoom2, zoomMax, zoomMin });
+  check('zoom hooks work and clamp to 0.02x–5x', zoom2 === 2 && zoomMax === 5 && zoomMin === 0.02, { zoom2, zoomMax, zoomMin });
 
   // Zoom buttons on screen.
   await tapButton(page, 'zoom-in');
@@ -740,18 +740,62 @@ const URL = 'http://localhost:8903/';
   await sleep(600);
   const out01panned = await voidAndPalette();
   check('0.1x zoom-out stays void-free after panning 64 tiles', out01panned.black === 0 && out01panned.distinct > 100, { out01panned });
+  // Planet-level zoom: below 0.1x the flat world curves away
+  // into the planet sphere on a black starfield, and zooming
+  // back in returns to the flat world at the same camera.
+  await page.evaluate(() => { const sc = window.__lr.startCenter(); window.__lr.panTo(sc.x, sc.y); window.__lr.setZoom(0.05); });
+  await sleep(1500);
+  const planetOn = await page.evaluate(() => window.__lr.planet());
+  const planetPx = await page.evaluate(() => {
+    const c = document.getElementById('game');
+    const ctx = c.getContext('2d');
+    const d = ctx.getImageData(0, 0, c.width, c.height).data;
+    let black = 0, ocean = 0, land = 0;
+    for (let i = 0; i < d.length; i += 4) {
+      const r = d[i], g = d[i + 1], b = d[i + 2];
+      if (r < 20 && g < 20 && b < 30) black++;
+      else if (b > r + 30 && b > 60 && r < 70) ocean++;
+      else if (g > r + 15 && g > b && g > 70) land++;
+    }
+    return { black, ocean, land };
+  });
+  check('planet zoom: below 0.1x the world is a sphere on a black starfield', planetOn === true && planetPx.black > 5000 && planetPx.ocean > 100 && planetPx.land > 100, { planetOn, planetPx });
+  // The planet's inverse projection: the screen centre maps
+  // to the camera tile, and a tap off-centre moves the camera
+  // to the tapped tile.
+  const planetCentreTile = await page.evaluate(() => {
+    const cam = window.__lr.camera();
+    const t = window.__lr.planetTileAt(195, 422);
+    return { cam, t };
+  });
+  check('planet tap projection: screen centre maps to the camera tile', planetCentreTile.t !== null && Math.abs(planetCentreTile.t.x - planetCentreTile.cam.x) <= 32 && Math.abs(planetCentreTile.t.y - planetCentreTile.cam.y) <= 32, { planetCentreTile });
+  const tapTarget = await page.evaluate(() => window.__lr.planetTileAt(300, 300));
+  if (tapTarget) {
+    await page.mouse.click(300, 300);
+    await sleep(300);
+    const camAfterTap = await page.evaluate(() => window.__lr.camera());
+    check('tapping the planet pans the camera to the tapped tile', Math.abs(camAfterTap.x - tapTarget.x) < 2 && Math.abs(camAfterTap.y - tapTarget.y) < 2, { tapTarget, camAfterTap });
+  } else {
+    check('tapping the planet pans the camera to the tapped tile', false, { tapTarget });
+  }
+  // Zooming back in returns to the flat world.
+  await page.evaluate(() => { window.__lr.setZoom(0.2); });
+  await sleep(800);
+  const planetOff = await page.evaluate(() => window.__lr.planet());
+  const flatBack = await voidAndPalette();
+  check('zooming back in from the planet returns to the flat world', planetOff === false && flatBack.black === 0 && flatBack.distinct > 100, { planetOff, flatBack });
   await page.evaluate(() => { const sc = window.__lr.startCenter(); window.__lr.panTo(sc.x, sc.y); window.__lr.setZoom(5); });
   await sleep(1500);
   const in5 = await voidAndPalette();
   check('max zoom-in is crisp and detailed: no void, many colours', in5.black === 0 && in5.distinct > 60, { in5 });
   // The buttons reach the extremes too. (Zoom is at 5x here:
-  // 18 taps of /1.25 covers 5 -> 0.1, and 18 taps of x1.25
-  // covers 0.1 -> 5.)
-  for (let i = 0; i < 18; i++) { await tapButton(page, 'zoom-out'); await sleep(60); }
+  // 25 taps of /1.25 covers 5 -> 0.02, and 25 taps of x1.25
+  // covers 0.02 -> 5.)
+  for (let i = 0; i < 25; i++) { await tapButton(page, 'zoom-out'); await sleep(60); }
   const btnMin = await page.evaluate(() => window.__lr.zoom());
-  for (let i = 0; i < 18; i++) { await tapButton(page, 'zoom-in'); await sleep(60); }
+  for (let i = 0; i < 25; i++) { await tapButton(page, 'zoom-in'); await sleep(60); }
   const btnMax = await page.evaluate(() => window.__lr.zoom());
-  check('zoom buttons reach both extremes', btnMin === 0.1 && btnMax === 5, { btnMin, btnMax });
+  check('zoom buttons reach both extremes', btnMin === 0.02 && btnMax === 5, { btnMin, btnMax });
   await page.evaluate(() => { window.__lr.setZoom(1); });
 
   // Pan to a forest for the visual checks.
