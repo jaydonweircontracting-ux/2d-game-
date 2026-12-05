@@ -101,14 +101,14 @@ let world = new World(seedFromUrl() ?? Math.floor(Math.random() * 2147483647));
 let sim = new Sim(world.seed);
 let camera = world.startCenter();
 
-// — Zoom: 0.25x (whole landscape) to 5x (ground detail). The
+// — Zoom: 0.1x (whole landscape) to 5x (ground detail). The
 // world is drawn at TILE * zoom screen pixels per tile; the
 // chunk canvases blit with smoothing off, so zooming in shows
-// chunky pixel art instead of a blur. 0.25x keeps the visible
-// height (~106 tiles on a phone) inside the sim's 7x7-chunk
-// window, so plants still come from the sim at max zoom-out. —
+// chunky pixel art instead of a blur. Below 0.25x the far view
+// takes over (one coarse canvas, one pixel per tile) because
+// the chunk cache cannot hold the screen at that scale. —
 let zoom = 1;
-const ZOOM_MIN = 0.25;
+const ZOOM_MIN = 0.1;
 const ZOOM_MAX = 5;
 
 /** Set the zoom, keeping the world point under the focus
@@ -373,7 +373,132 @@ function drawSkyBodies(): void {
   }
 }
 
+/** The screen-space light overlays, shared by the flat view
+ * and the far view: the cool blue night veil, the golden-hour
+ * warm wash, and the diagonal sunbeams. The beams draw before
+ * the tree rims in the flat path now — both are additive
+ * ('lighter'), so the order between them changes nothing. */
+function drawLightOverlays(): { warm: number; night: number } {
+  const light = lightLevel(minutesOfDay);
+  const warm = warmFactor(minutesOfDay);
+  const night = nightFactor(minutesOfDay);
+  const dark = Math.min(0.88, (1 - light) * 0.62 + night * 0.55);
+  if (dark > 0.01) {
+    gameCtx.fillStyle = `rgba(6, 10, 32, ${dark.toFixed(3)})`;
+    gameCtx.fillRect(0, 0, viewW, viewH);
+  }
+  if (warm > 0.01) {
+    gameCtx.fillStyle = `rgba(255, 140, 60, ${(warm * (warm > 0.6 ? 0.16 : 0.1)).toFixed(3)})`;
+    gameCtx.fillRect(0, 0, viewW, viewH);
+  }
+  if (warm > 0.3) drawBeams(warm);
+  return { warm, night };
+}
+
+/** Heavy vignette at night: the edges go near-black. */
+function drawVignette(night: number): void {
+  if (night > 0.05) {
+    const vg = gameCtx.createRadialGradient(
+      viewW / 2, viewH / 2, Math.min(viewW, viewH) * 0.35,
+      viewW / 2, viewH / 2, Math.hypot(viewW, viewH) * 0.62,
+    );
+    vg.addColorStop(0, 'rgba(2, 4, 12, 0)');
+    vg.addColorStop(1, `rgba(2, 4, 12, ${(0.55 * night).toFixed(3)})`);
+    gameCtx.fillStyle = vg;
+    gameCtx.fillRect(0, 0, viewW, viewH);
+  }
+}
+
+// — Far view: below 0.25x the chunk cache (48 canvases) cannot
+// hold the ~100+ chunks on screen, and scanning every tile for
+// live plants costs a frame by itself. So the far view paints
+// the terrain once into a coarse offscreen canvas — one pixel
+// per tile, coloured by the flat-map rule (a tree tile reads
+// as its canopy colour, so forests still read as forest) —
+// and blits it scaled up with smoothing off, so it reads as
+// chunky pixel art. It re-paints only when the camera has
+// moved more than 8 tiles, the size changed, or the season
+// turned. —
+const FAR_ZOOM = 0.25;
+let farCanvas: HTMLCanvasElement | null = null;
+let farCtx: CanvasRenderingContext2D | null = null;
+let farOrigin = { x: 0, y: 0 };
+let farW = 0;
+let farH = 0;
+let farCentre = { x: 0, y: 0 };
+let farSeason = -1;
+
+function renderFar(): void {
+  const margin = 16;
+  const tw = Math.ceil(viewW / (TILE * zoom)) + margin * 2;
+  const th = Math.ceil(viewH / (TILE * zoom)) + margin * 2;
+  if (!farCanvas) {
+    farCanvas = document.createElement('canvas');
+    farCtx = farCanvas.getContext('2d')!;
+  }
+  farCanvas.width = tw;
+  farCanvas.height = th;
+  farOrigin = {
+    x: Math.floor(camera.x - viewW / (TILE * zoom) / 2) - margin,
+    y: Math.floor(camera.y - viewH / (TILE * zoom) / 2) - margin,
+  };
+  farW = tw;
+  farH = th;
+  farCentre = { x: Math.floor(camera.x), y: Math.floor(camera.y) };
+  farSeason = season;
+  const img = farCtx!.createImageData(tw, th);
+  const d = img.data;
+  for (let ty = 0; ty < th; ty++) {
+    for (let tx = 0; tx < tw; tx++) {
+      const x = farOrigin.x + tx;
+      const y = farOrigin.y + ty;
+      const [r, g, b] = flatRgb(world.tileAt(x, y), x, y);
+      const i = (ty * tw + tx) * 4;
+      d[i] = r;
+      d[i + 1] = g;
+      d[i + 2] = b;
+      d[i + 3] = 255;
+    }
+  }
+  farCtx!.putImageData(img, 0, 0);
+}
+
+function drawFar(): void {
+  const needW = Math.ceil(viewW / (TILE * zoom)) + 32;
+  const needH = Math.ceil(viewH / (TILE * zoom)) + 32;
+  if (
+    !farCanvas ||
+    farW !== needW ||
+    farH !== needH ||
+    farSeason !== season ||
+    Math.abs(Math.floor(camera.x) - farCentre.x) > 8 ||
+    Math.abs(Math.floor(camera.y) - farCentre.y) > 8
+  ) {
+    renderFar();
+  }
+  const s = TILE * zoom;
+  const cv = farCanvas!;
+  gameCtx.imageSmoothingEnabled = false;
+  gameCtx.drawImage(
+    cv,
+    viewW / 2 - (camera.x - farOrigin.x) * s,
+    viewH / 2 - (camera.y - farOrigin.y) * s,
+    farW * s,
+    farH * s,
+  );
+}
+
 function drawMain(): void {
+  // Far view: below 0.25x the chunk canvases cannot hold the
+  // screen and the per-tile plant scan costs a frame — paint
+  // the coarse terrain canvas and the light overlays only.
+  // (Below 0.1x the planet view takes over instead.)
+  if (zoom < FAR_ZOOM) {
+    drawFar();
+    const { night } = drawLightOverlays();
+    drawVignette(night);
+    return;
+  }
   const s = TILE * zoom;
   const x0 = Math.floor(camera.x - viewW / s / 2) - 1;
   const y0 = Math.floor(camera.y - viewH / s / 2) - 1;
@@ -502,26 +627,7 @@ function drawMain(): void {
     gameCtx.restore();
   }
 
-  // Darkness: a cool blue veil that deepens as the light falls,
-  // deeper at true night so the pines read as near-silhouettes.
-  // Drawn over the land, under the sky bodies so the sun and
-  // moon stay bright.
-  const light = lightLevel(minutesOfDay);
-  const warm = warmFactor(minutesOfDay);
-  const night = nightFactor(minutesOfDay);
-  const dark = Math.min(0.88, (1 - light) * 0.62 + night * 0.55);
-  if (dark > 0.01) {
-    gameCtx.fillStyle = `rgba(6, 10, 32, ${dark.toFixed(3)})`;
-    gameCtx.fillRect(0, 0, viewW, viewH);
-  }
-  // Golden hour: the warm wash deepens so grass turns
-  // yellow-gold, and long diagonal sunbeams cut across from
-  // the upper right. Trees get orange rims on the sun-facing
-  // canopy edge (below).
-  if (warm > 0.01) {
-    gameCtx.fillStyle = `rgba(255, 140, 60, ${(warm * (warm > 0.6 ? 0.16 : 0.1)).toFixed(3)})`;
-    gameCtx.fillRect(0, 0, viewW, viewH);
-  }
+  const { warm, night } = drawLightOverlays();
   if (warm > 0.35) {
     // Orange rims on the sun-facing canopy edge: a soft
     // additive gradient glow hugging the canopy's sun side,
@@ -548,7 +654,6 @@ function drawMain(): void {
     }
     gameCtx.restore();
   }
-  if (warm > 0.3) drawBeams(warm);
   // Night water glints: pale dashes on the water, drawn over
   // the veil so they still read in the dark (dark teal water,
   // pale glints).
@@ -560,17 +665,7 @@ function drawMain(): void {
       gameCtx.fillRect(w.px + (4 + h * 12) * zoom + drift, w.py + (10 + h * 12) * zoom, 9 * zoom, 2 * zoom);
     }
   }
-  // Heavy vignette at night: the edges go near-black.
-  if (night > 0.05) {
-    const vg = gameCtx.createRadialGradient(
-      viewW / 2, viewH / 2, Math.min(viewW, viewH) * 0.35,
-      viewW / 2, viewH / 2, Math.hypot(viewW, viewH) * 0.62,
-    );
-    vg.addColorStop(0, 'rgba(2, 4, 12, 0)');
-    vg.addColorStop(1, `rgba(2, 4, 12, ${(0.55 * night).toFixed(3)})`);
-    gameCtx.fillStyle = vg;
-    gameCtx.fillRect(0, 0, viewW, viewH);
-  }
+  drawVignette(night);
   if (night > 0.35) drawFireflies(night);
 }
 
@@ -670,33 +765,54 @@ function hexToRgb(hex: string): [number, number, number] {
   return [parseInt(hex.slice(1, 3), 16), parseInt(hex.slice(3, 5), 16), parseInt(hex.slice(5, 7), 16)];
 }
 
-function flatColor(t: Terrain, x: number, y: number): string {
+/** Hex palette parsed once, so the far-view painter (one
+ * colour per tile, tens of thousands of tiles a frame) never
+ * pays parseInt per pixel. */
+const rgbCache = new Map<string, [number, number, number]>();
+function rgbOf(hex: string): [number, number, number] {
+  let c = rgbCache.get(hex);
+  if (!c) {
+    c = hexToRgb(hex);
+    rgbCache.set(hex, c);
+  }
+  return c;
+}
+
+/** The flat-map colour of a tile as numbers — the same rule
+ * as flatColor, but numeric so the far-view painter and the
+ * globe can use it without string round-trips. A tree tile
+ * reads as its canopy colour, so forests still read as forest
+ * at far zoom where no live tree sprite draws. */
+function flatRgb(t: Terrain, x: number, y: number): [number, number, number] {
   if (t === 'grass') {
     const shades = GRASS_SHADES[season];
-    return shades[Math.floor(grassShade(x, y, world.seed) * 3) % 3];
+    return rgbOf(shades[Math.floor(grassShade(x, y, world.seed) * 3) % 3]);
   }
   if (t === 'tree') {
     const sp = treeSpeciesAt(x, y, world.seed);
-    return sp ? CANOPY[sp][season] : FLAT_COLORS.tree;
+    return rgbOf(sp ? CANOPY[sp][season] : FLAT_COLORS.tree);
   }
   if (t === 'water' || t === 'shallow') {
     // Water depth as a smooth ramp, same rule as the ground
     // renderer: shallow turquoise at the shore blending to
-    // deep teal, darkening gently offshore. The old flat
-    // colours stepped hard at the class boundary, so lakes
-    // on the map and minimap showed the same dark blobs as
-    // the ground view.
+    // deep teal, darkening gently offshore.
     const d = SEA_LEVEL - elevationAt(x, y, world.seed);
     const tt = Math.max(0, Math.min(1, (d - 0.02) / 0.08));
-    const [sr, sg, sb] = hexToRgb(FLAT_COLORS.shallow);
-    const [dr, dg, db] = hexToRgb(FLAT_COLORS.water);
+    const [sr, sg, sb] = rgbOf(FLAT_COLORS.shallow);
+    const [dr, dg, db] = rgbOf(FLAT_COLORS.water);
     const dark = 1 - 0.2 * Math.max(0, Math.min(1, (d - 0.12) / 0.18));
-    const r = Math.round((sr + (dr - sr) * tt) * dark);
-    const g = Math.round((sg + (dg - sg) * tt) * dark);
-    const b = Math.round((sb + (db - sb) * tt) * dark);
-    return `rgb(${r},${g},${b})`;
+    return [
+      Math.round((sr + (dr - sr) * tt) * dark),
+      Math.round((sg + (dg - sg) * tt) * dark),
+      Math.round((sb + (db - sb) * tt) * dark),
+    ];
   }
-  return FLAT_COLORS[t];
+  return rgbOf(FLAT_COLORS[t]);
+}
+
+function flatColor(t: Terrain, x: number, y: number): string {
+  const [r, g, b] = flatRgb(t, x, y);
+  return `rgb(${r},${g},${b})`;
 }
 
 function drawMinimap(): void {
@@ -870,7 +986,7 @@ function renderGlobe(): HTMLCanvasElement {
       const wx = Math.floor(cx + (lon / (Math.PI / 2)) * GLOBE_HALF);
       const wy = Math.floor(cy + (lat / (Math.PI / 2)) * GLOBE_HALF);
       const t = world.tileAt(wx, wy);
-      let [r, gg, b] = hexToRgb(flatColor(t, wx, wy));
+      let [r, gg, b] = flatRgb(t, wx, wy);
       // Dark navy ocean, like the reference globe.
       if (t === 'water' || t === 'shallow') {
         r *= 0.62; gg *= 0.62; b *= 0.62;
