@@ -1,1 +1,1 @@
-{"devDependencies":{"typescript":"^5.6.3","vite":"^6.0.3"},"name":"long-run-sim","private":true,"scripts":{"build":"tsc --noEmit && vite build","dev":"vite","preview":"vite preview"},"type":"module","version":"0.1.0"}
+{"devDependencies":{"typescript":"^5.6.3","vite":"^6.0.3"},"name":"2d-game-","private":true,"scripts":{"build":"tsc --noEmit && vite build","dev":"vite","preview":"vite preview"},"type":"module","version":"0.1.0"}
