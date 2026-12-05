@@ -65,7 +65,7 @@ const URL = 'http://localhost:8903/';
   page.on('console', (m) => { if (m.type() === 'error') errors.push('console.error: ' + m.text()); });
 
   // Boot: the world renders — grass, water, trees all on screen.
-  await page.goto(URL + '?seed=42', { waitUntil: 'domcontentloaded' });
+  await page.goto(URL + '?testmode=1&seed=42', { waitUntil: 'domcontentloaded' });
   await page.waitForFunction(() => window.__lr, { timeout: 15000 });
   await sleep(500);
   const boot = await page.evaluate(() => ({
@@ -93,10 +93,10 @@ const URL = 'http://localhost:8903/';
 
   // Determinism: the same seed reproduces the same chunks, exactly.
   const chunkA = await page.evaluate(() => window.__lr.chunk(3, 3));
-  await page.goto(URL + '?seed=42', { waitUntil: 'domcontentloaded' });
+  await page.goto(URL + '?testmode=1&seed=42', { waitUntil: 'domcontentloaded' });
   await page.waitForFunction(() => window.__lr, { timeout: 15000 });
   const chunkB = await page.evaluate(() => window.__lr.chunk(3, 3));
-  await page.goto(URL + '?seed=99', { waitUntil: 'domcontentloaded' });
+  await page.goto(URL + '?testmode=1&seed=99', { waitUntil: 'domcontentloaded' });
   await page.waitForFunction(() => window.__lr, { timeout: 15000 });
   const chunkC = await page.evaluate(() => window.__lr.chunk(3, 3));
   check('same seed reproduces the same chunk exactly', chunkA === chunkB && chunkA.length === 256, { same: chunkA === chunkB, len: chunkA.length });
@@ -104,7 +104,7 @@ const URL = 'http://localhost:8903/';
 
   // Different seeds put rivers in different places (real data).
   const rivers99 = await page.evaluate(() => window.__lr.riversIn(-128, -128, 127, 127).map(([x, y]) => x + ',' + y).sort());
-  await page.goto(URL + '?seed=42', { waitUntil: 'domcontentloaded' });
+  await page.goto(URL + '?testmode=1&seed=42', { waitUntil: 'domcontentloaded' });
   await page.waitForFunction(() => window.__lr, { timeout: 15000 });
   // Freeze again after the reloads: the clock restarts at noon.
   await page.evaluate(() => window.__lr.pause());
@@ -1579,6 +1579,194 @@ const URL = 'http://localhost:8903/';
   const footer = await page.evaluate(() => document.getElementById('seed-label').textContent);
   const chunkHere = await page.evaluate(() => { const c = window.__lr.camera(); return window.__lr.chunkNameAt(Math.floor(c.x), Math.floor(c.y)); });
   check('the footer names the chunk under the camera', footer.includes(chunkHere), { footer, chunkHere });
+
+  // — People: the first NPCs. Paused in testmode until the
+  // probe turns them on; then they chop real sim trees, carry
+  // the wood home, build huts, and wear trails. —
+  const peopleBoot = await page.evaluate(() => ({
+    enabled: window.__lr.peopleEnabled(),
+    n: window.__lr.people().length,
+    sites: window.__lr.peopleSites().length,
+  }));
+  check('people start paused in testmode: 12 spawn, spread over sites, none moving yet', peopleBoot.enabled === false && peopleBoot.n === 12 && peopleBoot.sites >= 3, { peopleBoot });
+  // A different seed settles different sites.
+  await page.evaluate(() => window.__lr.setSeed(99));
+  const sites99 = await page.evaluate(() => window.__lr.peopleSites());
+  await page.evaluate(() => window.__lr.setSeed(42));
+  const sites42 = await page.evaluate(() => window.__lr.peopleSites());
+  check('different seeds settle different sites', JSON.stringify(sites99) !== JSON.stringify(sites42), { sites42, sites99 });
+  // Turn them on fast and watch a hut appear near the first
+  // site. The trees are real sim plants, so the tree count
+  // near the site must drop as huts rise.
+  const firstSite = await page.evaluate(() => window.__lr.peopleSites()[0]);
+  const treesBefore = await page.evaluate((s) => {
+    const st = window.__lr.simStats(s.x - 12, s.y - 12, s.x + 12, s.y + 12);
+    return { trees: st.kinds.tree, huts: window.__lr.huts().length };
+  }, firstSite);
+  await page.evaluate(() => {
+    window.__lr.setPeopleEnabled(true);
+    window.__lr.setPeopleSpeed(20);
+    window.__lr.setTimeScale(24);
+  });
+  let hutSeen = null;
+  for (let i = 0; i < 20; i++) {
+    await sleep(1000);
+    hutSeen = await page.evaluate((s) => window.__lr.huts().find((h) => Math.max(Math.abs(h.x - s.x), Math.abs(h.y - s.y)) <= 12) ?? null, firstSite);
+    if (hutSeen) break;
+  }
+  check('people chop trees and build a hut near their site', hutSeen !== null, { hutSeen, firstSite });
+  const treesAfter = await page.evaluate((s) => {
+    const st = window.__lr.simStats(s.x - 12, s.y - 12, s.x + 12, s.y + 12);
+    return { trees: st.kinds.tree, huts: window.__lr.huts().length };
+  }, firstSite);
+  check('chopping depletes real sim trees as huts appear', treesAfter.huts > treesBefore.huts && treesAfter.trees < treesBefore.trees, { treesBefore, treesAfter });
+  // The hut renders: pan to it at 2x (clock paused, so the
+  // frame is still) and count thatch + wall pixels.
+  await page.evaluate((h) => { window.__lr.panTo(h.x, h.y); window.__lr.setZoom(2); window.__lr.setTimeScale(0); }, hutSeen);
+  await sleep(800);
+  const hutPx = await page.evaluate(() => {
+    const c = document.getElementById('game');
+    const ctx = c.getContext('2d');
+    const d = ctx.getImageData(0, 0, c.width, c.height).data;
+    let thatch = 0, wall = 0;
+    for (let i = 0; i < d.length; i += 4) {
+      const r = d[i], g = d[i + 1], b = d[i + 2];
+      if (Math.abs(r - 194) <= 14 && Math.abs(g - 154) <= 14 && Math.abs(b - 74) <= 14) thatch++;
+      if (Math.abs(r - 138) <= 14 && Math.abs(g - 106) <= 14 && Math.abs(b - 68) <= 14) wall++;
+    }
+    return { thatch, wall };
+  });
+  check('the hut renders: thatch roof and log walls on the ground', hutPx.thatch > 20 && hutPx.wall > 20, { hutPx });
+  // A person renders in their tunic colour: pan to the first
+  // person at 2x and count tunic-coloured pixels on screen.
+  const personSpot = await page.evaluate(() => {
+    const p = window.__lr.people()[0];
+    return { id: p.id, x: p.x, y: p.y };
+  });
+  await page.evaluate((s) => { window.__lr.panTo(s.x, s.y); window.__lr.setZoom(2); }, personSpot);
+  await sleep(800);
+  const personPx = await page.evaluate(() => {
+    const c = document.getElementById('game');
+    const ctx = c.getContext('2d');
+    const d = ctx.getImageData(0, 0, c.width, c.height).data;
+    const tunics = [[184, 68, 46], [46, 95, 184], [107, 63, 160], [201, 106, 30]];
+    let n = 0;
+    for (let i = 0; i < d.length; i += 4) {
+      const r = d[i], g = d[i + 1], b = d[i + 2];
+      for (const [tr, tg, tb] of tunics) {
+        if (Math.abs(r - tr) <= 14 && Math.abs(g - tg) <= 14 && Math.abs(b - tb) <= 14) { n++; break; }
+      }
+    }
+    return { tunicPx: n };
+  });
+  check('people render: a tunic-coloured figure on the ground', personPx.tunicPx > 30, { personPx, personSpot });
+  // Huts show on the world map as brown dots.
+  await page.evaluate((h) => { window.__lr.panTo(h.x, h.y); window.__lr.openMap(); }, hutSeen);
+  await sleep(800);
+  const mapHutPx = await page.evaluate(() => {
+    const c = document.getElementById('map-canvas');
+    if (!c) return { hutDots: -1 };
+    const ctx = c.getContext('2d');
+    const d = ctx.getImageData(0, 0, c.width, c.height).data;
+    let n = 0;
+    for (let i = 0; i < d.length; i += 4) {
+      if (Math.abs(d[i] - 107) <= 14 && Math.abs(d[i + 1] - 74) <= 14 && Math.abs(d[i + 2] - 43) <= 14) n++;
+    }
+    return { hutDots: n };
+  });
+  check('huts show on the world map as brown dots', mapHutPx.hutDots > 5, { mapHutPx });
+  await page.evaluate(() => window.__lr.closeMap());
+  // Trails: direct one person back and forth on grass and the
+  // path wears in — the persistent version of Hollowvale's
+  // grass trail.
+  const walker = await page.evaluate(() => window.__lr.people()[0]);
+  const trailRun = await page.evaluate((w) => {
+    const isSoft = (x, y) => {
+      const t = window.__lr.terrainAt(x, y);
+      return t === 'grass' || t === 'dirt' || t === 'sand';
+    };
+    // A grass tile near the walker, then 6 soft tiles east.
+    let ax = w.x, ay = w.y;
+    outer: for (let r = 0; r <= 4; r++) {
+      for (let dy = -r; dy <= r; dy++) {
+        for (let dx = -r; dx <= r; dx++) {
+          if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
+          if (isSoft(w.x + dx, w.y + dy)) { ax = w.x + dx; ay = w.y + dy; break outer; }
+        }
+      }
+    }
+    let bx = ax, by = ay;
+    for (let dx = 1; dx <= 8; dx++) {
+      if (!isSoft(ax + dx, ay)) break;
+      bx = ax + dx;
+    }
+    return { ax, ay, bx, by, len: bx - ax };
+  }, walker);
+  // Dirt pixels in the stretch before the walks, for the
+  // before/after visual check.
+  await page.evaluate((t) => {
+    window.__lr.panTo((t.ax + t.bx) / 2, t.ay);
+    window.__lr.setZoom(2);
+  }, trailRun);
+  await sleep(600);
+  const countDirt = () => page.evaluate(() => {
+    const c = document.getElementById('game');
+    const ctx = c.getContext('2d');
+    const d = ctx.getImageData(0, 0, c.width, c.height).data;
+    let n = 0;
+    for (let i = 0; i < d.length; i += 4) {
+      const r = d[i], g = d[i + 1], b = d[i + 2];
+      if (r >= 105 && r <= 145 && g >= 125 && g <= 165 && b >= 55 && b <= 85) n++;
+    }
+    return n;
+  });
+  const dirt0 = await countDirt();
+  await page.evaluate((t) => {
+    window.__lr.directPerson(window.__lr.people()[0].id, t.ax, t.ay);
+    window.__lr.setTimeScale(24);
+    window.__lr.setPeopleSpeed(20);
+  }, trailRun);
+  await sleep(300);
+  // Walk the stretch back and forth, polling for arrival so
+  // the walker is sent back the moment they arrive — before
+  // the autonomous loop can wander them off to chop a tree.
+  const waitForArrival = async (tx, ty) => {
+    for (let i = 0; i < 40; i++) {
+      await sleep(100);
+      const p = await page.evaluate(() => window.__lr.people()[0]);
+      if (p.x === tx && p.y === ty) return true;
+    }
+    return false;
+  };
+  for (let round = 0; round < 3; round++) {
+    await page.evaluate((t) => { window.__lr.sendPersonTo(window.__lr.people()[0].id, t.bx, t.by); }, trailRun);
+    await waitForArrival(trailRun.bx, trailRun.by);
+    await page.evaluate((t) => { window.__lr.sendPersonTo(window.__lr.people()[0].id, t.ax, t.ay); }, trailRun);
+    await waitForArrival(trailRun.ax, trailRun.ay);
+  }
+  await page.evaluate(() => window.__lr.setTimeScale(0));
+  await sleep(600);
+  const wear = await page.evaluate((t) => {
+    const midX = Math.floor((t.ax + t.bx) / 2);
+    const worn = window.__lr.trailsIn(t.ax - 2, t.ay - 2, t.bx + 2, t.ay + 2);
+    return { midWear: window.__lr.trailWearAt(midX, t.ay), wornTiles: worn.length, maxWear: worn.reduce((m, q) => Math.max(m, q.wear), 0) };
+  }, trailRun);
+  const dirt1 = await countDirt();
+  check('walking the same grass wears a dirt path (wear rises, tiles show)', wear.maxWear >= 0.3 && wear.wornTiles >= 3, { wear, trailRun });
+  check('the worn path reads on the ground: more dirt-olive pixels after the walks', dirt1 > dirt0 + 20, { dirt0, dirt1 });
+  // People actually move when turned on.
+  const moved = await page.evaluate(async () => {
+    const before = window.__lr.people().map((p) => `${p.x},${p.y}`);
+    window.__lr.setTimeScale(24);
+    window.__lr.setPeopleSpeed(20);
+    await new Promise((r) => setTimeout(r, 2000));
+    const after = window.__lr.people().map((p) => `${p.x},${p.y}`);
+    window.__lr.setTimeScale(0);
+    return { moved: after.filter((pos, i) => pos !== before[i]).length, total: after.length };
+  });
+  check('people move when turned on', moved.moved >= 3, { moved });
+  // Back to rest for the final error check.
+  await page.evaluate(() => { window.__lr.setPeopleSpeed(1); window.__lr.setTimeScale(1); });
 
   check('no page errors', errors.length === 0, { errors });
   const fails = results.filter((r) => !r.ok).length;

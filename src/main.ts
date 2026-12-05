@@ -70,6 +70,8 @@ import { GroundCache } from './ground';
 import { windAt, swayAt } from './wind';
 import { Names } from './names';
 import type { Wind, SwayKind } from './wind';
+import { People } from './people';
+import type { PersonState } from './people';
 
 // Seasons: 0 spring, 1 summer, 2 autumn, 3 winter. The palette
 // shifts with the season; the world data never changes.
@@ -104,6 +106,20 @@ let camera = world.startCenter();
 // Place-names: seeded, deterministic — continents, areas and
 // chunks, from the same seed as the world.
 let names = new Names(world.seed, camera.x, camera.y);
+// People: the first NPCs. They spawn near wood + water, chop
+// real sim trees, carry the wood home and build huts — and the
+// paths they walk wear into dirt. Paused in testmode so the
+// probe's world stays still until it turns them on.
+const testMode = new URLSearchParams(location.search).get('testmode') === '1';
+function makePeople(): People {
+  const start = world.startCenter();
+  return new People(world.seed, {
+    terrainAt: (x: number, y: number): Terrain => world.tileAt(x, y),
+    plantAt: (x: number, y: number) => sim.plantAt(x, y),
+    harvestAt: (x: number, y: number) => sim.harvestAt(x, y),
+  }, start.x, start.y, !testMode);
+}
+let people = makePeople();
 
 // — Zoom: 0.02x (the planet) to 5x (ground detail). The
 // world is drawn at TILE * zoom screen pixels per tile; the
@@ -349,6 +365,40 @@ interface DrawPlant {
   stage: PlantStage;
 }
 
+/** A hut or a person in the same depth pass as the plants —
+ * drawn y-sorted with them, so a person walking past a tree
+ * passes behind or in front of it by baseY, not by layer. */
+interface DrawFigure {
+  baseX: number;
+  baseY: number;
+  hut: boolean;
+  person: { facingX: number; tunic: string; frac: number } | null;
+  shadowRx: number;
+}
+
+/** One person, drawn as a ~10px blocky figure (single-colour
+ * tunic, like the video's people), feet at (baseX, baseY). */
+function drawPersonFigure(baseX: number, baseY: number, person: { facingX: number; tunic: string; frac: number }, zoom: number): void {
+  const z = zoom;
+  // Legs: two dark rects, alternating forward with the step.
+  const step = person.frac < 0.5 ? 1 : -1;
+  gameCtx.fillStyle = '#3a2a18';
+  gameCtx.fillRect(baseX - 3 * z + step * z, baseY - 4 * z, 2 * z, 4 * z);
+  gameCtx.fillRect(baseX + z - step * z, baseY - 4 * z, 2 * z, 4 * z);
+  // Tunic: one flat colour. Arms at the sides, same colour.
+  gameCtx.fillStyle = person.tunic;
+  gameCtx.fillRect(baseX - 3 * z, baseY - 10 * z, 6 * z, 6 * z);
+  gameCtx.fillRect(baseX - 4 * z, baseY - 9 * z, z, 4 * z);
+  gameCtx.fillRect(baseX + 3 * z, baseY - 9 * z, z, 4 * z);
+  // Head: skin, dark hair on top, shifted a pixel toward the
+  // facing direction.
+  const hx = baseX + person.facingX * z;
+  gameCtx.fillStyle = '#e8b88a';
+  gameCtx.fillRect(hx - 2 * z, baseY - 14 * z, 4 * z, 4 * z);
+  gameCtx.fillStyle = '#3a2a18';
+  gameCtx.fillRect(hx - 2 * z, baseY - 14 * z, 4 * z, 2 * z);
+}
+
 /** Resolve the sprite for a plant at a tile, given its kind,
  * species and growth stage. */
 function plantSprite(
@@ -461,6 +511,7 @@ let farW = 0;
 let farH = 0;
 let farCentre = { x: 0, y: 0 };
 let farSeason = -1;
+let farPeopleVersion = -1;
 
 function renderFar(): void {
   const margin = 16;
@@ -495,6 +546,20 @@ function renderFar(): void {
     }
   }
   farCtx!.putImageData(img, 0, 0);
+  // Huts and worn trails read at this scale too — a brown dot
+  // per hut, a dirt dot per worn trail tile.
+  for (const h of people.hutsList()) {
+    const lx = h.x - farOrigin.x;
+    const ly = h.y - farOrigin.y;
+    if (lx < 0 || lx >= tw || ly < 0 || ly >= th) continue;
+    farCtx!.fillStyle = '#6b4a2b';
+    farCtx!.fillRect(lx, ly, 1, 1);
+  }
+  for (const tr of people.trailsIn(farOrigin.x, farOrigin.y, farOrigin.x + tw - 1, farOrigin.y + th - 1)) {
+    farCtx!.fillStyle = '#8a6a44';
+    farCtx!.fillRect(tr.x - farOrigin.x, tr.y - farOrigin.y, 1, 1);
+  }
+  farPeopleVersion = people.version;
 }
 
 function drawFar(): void {
@@ -505,6 +570,7 @@ function drawFar(): void {
     farW !== needW ||
     farH !== needH ||
     farSeason !== season ||
+    people.version !== farPeopleVersion ||
     Math.abs(Math.floor(camera.x) - farCentre.x) > 8 ||
     Math.abs(Math.floor(camera.y) - farCentre.y) > 8
   ) {
@@ -629,6 +695,32 @@ function drawMain(): void {
     gameCtx.fillRect(w.px + (4 + h * 12) * zoom + drift, w.py + (10 + h * 12) * zoom, 9 * zoom, 2 * zoom);
   }
 
+  // Worn trails: dirt patches where people walk, drawn on the
+  // ground before the plants (a path is ground, not a plant).
+  for (const tr of people.trailsIn(x0, y0, x1, y1)) {
+    const a = 0.25 + tr.wear * 0.45;
+    gameCtx.fillStyle = `rgba(138, 106, 68, ${a.toFixed(3)})`;
+    gameCtx.fillRect(ox + tr.x * s + s * 0.08, oy + tr.y * s + s * 0.08, s * 0.84, s * 0.84);
+  }
+
+  // People and huts in view, for the same depth pass as the
+  // plants (collected here so their shadows join the shadow
+  // pass below). Paused people (testmode) do not render at
+  // all — the probe's pixel checks were written on a
+  // people-free world, and a person standing in a sampled
+  // forest would occlude the canopy it counts.
+  const figures: DrawFigure[] = [];
+  if (people.enabled) {
+    for (const h of people.hutsList()) {
+      if (h.x < x0 || h.x > x1 || h.y < y0 || h.y > y1) continue;
+      figures.push({ baseX: ox + (h.x + 0.5) * s, baseY: oy + (h.y + 1) * s, hut: true, person: null, shadowRx: 14 });
+    }
+    for (const r of people.renderList()) {
+      if (r.x < x0 - 1 || r.x > x1 + 1 || r.y < y0 - 1 || r.y > y1 + 1) continue;
+      figures.push({ baseX: ox + (r.x + 0.5) * s, baseY: oy + (r.y + 1) * s, hut: false, person: { facingX: r.facingX, tunic: r.tunic, frac: r.frac }, shadowRx: 4 });
+    }
+  }
+
   // Shadows first (they lie on the ground), then sprites
   // nearest-last so nearer plants overlap farther ones.
   const sh = shadowAt(minutesOfDay);
@@ -640,8 +732,15 @@ function drawMain(): void {
       gameCtx.ellipse(p.baseX + sh.dx * zoom, p.baseY + 4 * zoom + sh.dy * zoom, p.shadowRx * zoom, 6 * zoom, 0, 0, Math.PI * 2);
       gameCtx.fill();
     }
+    for (const f of figures) {
+      if (f.shadowRx <= 0) continue;
+      gameCtx.beginPath();
+      gameCtx.ellipse(f.baseX + sh.dx * zoom, f.baseY + 4 * zoom + sh.dy * zoom, f.shadowRx * zoom, 5 * zoom, 0, 0, Math.PI * 2);
+      gameCtx.fill();
+    }
   }
   plants.sort((a, b) => a.baseY - b.baseY);
+  figures.sort((a, b) => a.baseY - b.baseY);
   // Wind: the live plants bend — canopies sway and trunks flex
   // in the shared wind direction, each plant out of step with
   // its neighbours by its tile phase. The shear pivots at the
@@ -650,7 +749,19 @@ function drawMain(): void {
   // canvases never move — only this live pass sways, so the
   // cost is a few dozen transforms a frame.
   const wind = windNow();
+  // Huts and people draw in the same y-sorted pass as the
+  // plants, merged by baseY.
+  let fi = 0;
+  const drawFigure = (f: DrawFigure): void => {
+    if (f.hut) {
+      const sp = sprites.hut;
+      gameCtx.drawImage(sp.c, f.baseX - sp.ax * zoom, f.baseY - sp.ay * zoom, sp.w * zoom, sp.h * zoom);
+      return;
+    }
+    if (f.person) drawPersonFigure(f.baseX, f.baseY, f.person, zoom);
+  };
   for (const p of plants) {
+    while (fi < figures.length && figures[fi].baseY <= p.baseY) drawFigure(figures[fi++]);
     const w = p.sprite.w * p.scale * zoom;
     const h = p.sprite.h * p.scale * zoom;
     const sway = swayAt(world.seed, p.tx, p.ty, animTime, wind, p.kind, p.stage);
@@ -667,6 +778,7 @@ function drawMain(): void {
     gameCtx.drawImage(p.sprite.c, -p.sprite.ax * p.scale * zoom, -p.sprite.ay * p.scale * zoom, w, h);
     gameCtx.restore();
   }
+  while (fi < figures.length) drawFigure(figures[fi++]);
 
   const { warm, night } = drawLightOverlays();
   if (warm > 0.35) {
@@ -879,6 +991,29 @@ function drawMinimap(): void {
     miniCtx.fillStyle = `rgba(6, 10, 32, ${miniDark.toFixed(3)})`;
     miniCtx.fillRect(0, 0, S, S);
   }
+  // Worn trails, huts and people, on top of the dim so they
+  // still read at night. Paused people (testmode) do not
+  // render — their dots would pollute the minimap checks.
+  if (people.enabled) {
+    for (const tr of people.trailsIn(cx - MINI_R, cy - MINI_R, cx + MINI_R, cy + MINI_R)) {
+      miniCtx.fillStyle = '#8a6a44';
+      miniCtx.fillRect(tr.x - (cx - MINI_R), tr.y - (cy - MINI_R), 1, 1);
+    }
+    for (const h of people.hutsList()) {
+      const hx = h.x - (cx - MINI_R);
+      const hy = h.y - (cy - MINI_R);
+      if (hx < 0 || hx >= S || hy < 0 || hy >= S) continue;
+      miniCtx.fillStyle = '#6b4a2b';
+      miniCtx.fillRect(hx - 1, hy - 1, 2, 2);
+    }
+    for (const r of people.renderList()) {
+      const px = Math.round(r.x) - (cx - MINI_R);
+      const py = Math.round(r.y) - (cy - MINI_R);
+      if (px < 0 || px >= S || py < 0 || py >= S) continue;
+      miniCtx.fillStyle = r.tunic;
+      miniCtx.fillRect(px, py, 1, 1);
+    }
+  }
   // View centre marker.
   miniCtx.fillStyle = '#fff';
   miniCtx.beginPath();
@@ -951,6 +1086,22 @@ function drawMap(): void {
   if (mapDark > 0.01) {
     mapCtx.fillStyle = `rgba(6, 10, 32, ${mapDark.toFixed(3)})`;
     mapCtx.fillRect(0, 0, tiles * scale, tiles * scale);
+  }
+  // Huts and worn trails, on top of the dim so they read at
+  // night: brown dots for huts, dirt dots for worn paths.
+  // (Paused people draw nothing — see drawMain.)
+  if (people.enabled) {
+    for (const tr of people.trailsIn(ox, oy, ox + tiles - 1, oy + tiles - 1)) {
+      mapCtx.fillStyle = '#8a6a44';
+      mapCtx.fillRect((tr.x - ox) * scale, (tr.y - oy) * scale, scale, scale);
+    }
+    for (const h of people.hutsList()) {
+      const hx = (h.x - ox) * scale;
+      const hy = (h.y - oy) * scale;
+      if (hx < 0 || hx >= tiles * scale || hy < 0 || hy >= tiles * scale) continue;
+      mapCtx.fillStyle = '#6b4a2b';
+      mapCtx.fillRect(hx - 1, hy - 1, scale + 2, scale + 2);
+    }
   }
   // Place-names: continents large at their centroid, areas
   // smaller at their region seed. Each sits on a solid
@@ -1360,6 +1511,9 @@ function frame(now: number): void {
   // The sim ticks one game-day at a time, budgeted so a big
   // catch-up never stalls a frame.
   sim.sync(day, camera.x, camera.y);
+  // People step on game time: the clock speed drives them,
+  // and a paused clock pauses them.
+  people.update(dt, TIME_SPEEDS[timeSpeedIdx], day);
   stepKeys(dt);
   const pcx = Math.floor(camera.x / CHUNK_TILES);
   const pcy = Math.floor(camera.y / CHUNK_TILES);
@@ -1408,6 +1562,7 @@ function advanceDays(n: number): void {
     sim = new Sim(n);
     camera = world.startCenter();
     names = new Names(n, camera.x, camera.y);
+    people = makePeople();
     scheduleWarmup();
     showSeed();
   },
@@ -1537,6 +1692,23 @@ function advanceDays(n: number): void {
     continents: names.continentsIn(mapGeom.ox, mapGeom.oy, mapGeom.ox + mapGeom.tiles - 1, mapGeom.oy + mapGeom.tiles - 1),
     areas: names.areasIn(mapGeom.ox, mapGeom.oy, mapGeom.ox + mapGeom.tiles - 1, mapGeom.oy + mapGeom.tiles - 1),
   }),
+  // — People: the first NPCs. Paused in testmode so the probe's
+  // world stays still until it turns them on; normal play has
+  // them on from boot. —
+  peopleEnabled: (): boolean => people.enabled,
+  setPeopleEnabled: (on: boolean) => {
+    people.enabled = on;
+  },
+  setPeopleSpeed: (n: number) => {
+    people.speedMul = Math.max(0.1, Math.min(100, n));
+  },
+  people: () => people.peopleList(),
+  huts: () => people.hutsList(),
+  peopleSites: () => people.siteList(),
+  trailWearAt: (x: number, y: number): number => people.trailWearAt(x, y),
+  trailsIn: (x0: number, y0: number, x1: number, y1: number) => people.trailsIn(x0, y0, x1, y1),
+  directPerson: (id: number, x: number, y: number): boolean => people.directPerson(id, x, y),
+  sendPersonTo: (id: number, x: number, y: number): boolean => people.sendPersonTo(id, x, y),
   // Sky effects (golden-hour beams, night fireflies/vignette).
   skyFx: () => skyFxNow(),
   // — Wind: the live field, the pure field at any moment, the

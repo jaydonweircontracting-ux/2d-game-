@@ -44,6 +44,9 @@ export interface SpriteSet {
   mushroom: Sprite;
   /** Arching fern fronds (forest floor). */
   fern: Sprite;
+  /** A small wooden hut: log walls, thatch roof, door and a
+   * lit window — what people build when they have 5 wood. */
+  hut: Sprite;
 }
 
 // — Palette (the one source of truth; main.ts imports these). —
@@ -498,5 +501,34 @@ export function makeSprites(season: Season): SpriteSet {
     branch: [branchSprite(mulberry32(0xb9a1)), branchSprite(mulberry32(0xb9a2))],
     mushroom: mushroomSprite(mulberry32(0x6a9a)),
     fern: fernSprite(mulberry32(0xfe9a)),
+    hut: hutSprite(),
   };
+}
+
+/** A small wooden hut: log walls, a thatch roof, a door and a
+ * lit window. 16x15 logical px, anchored at the base centre. */
+function hutSprite(): Sprite {
+  const [c, ctx] = mkCanvas(16, 15);
+  // Thatch roof: stacked rows widening to the eaves, with a
+  // darker edge and a pale ridge.
+  const rows: Array<[number, number]> = [[7, 2], [6, 4], [5, 6], [4, 8], [3, 10], [2, 12], [1, 14]];
+  rows.forEach(([x, w], i) => {
+    px(ctx, x, i, w, 1, i === 0 ? '#d8b25e' : i === rows.length - 1 ? '#a8823a' : '#c29a4a');
+  });
+  // Chimney on the roof's right slope.
+  px(ctx, 11, 2, 2, 3, '#8d8d94');
+  px(ctx, 11, 2, 2, 1, '#6e6e75');
+  // Log walls.
+  px(ctx, 3, 7, 10, 7, '#8a6a44');
+  px(ctx, 3, 7, 10, 1, '#a8823a');
+  px(ctx, 3, 9, 10, 1, '#6b4a2b');
+  px(ctx, 3, 11, 10, 1, '#6b4a2b');
+  px(ctx, 3, 13, 10, 1, '#5a3d24');
+  // Door, centred, with a lit window beside it.
+  px(ctx, 7, 10, 2, 4, '#3a2a18');
+  px(ctx, 4, 9, 2, 2, '#ffd97a');
+  px(ctx, 4, 9, 2, 1, '#e8b84a');
+  // Stone step at the door.
+  px(ctx, 6, 14, 4, 1, '#8d8d94');
+  return finish(c, 16, 15, 8, 15);
 }
