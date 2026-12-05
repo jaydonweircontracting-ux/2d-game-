@@ -660,6 +660,20 @@ check('no two adjacent chunks share a name (5x5 block, all distinct)', chunkUniq
 const conts42 = names42a.continentsIn(-512, -512, 512, 512);
 const areas42 = names42a.areasIn(-256, -256, 256, 256);
 check('continents and areas exist with non-empty names', conts42.length >= 1 && areas42.length >= 1 && conts42.every((c) => c.name.length >= 3) && areas42.every((a) => a.name.length >= 3), { continents: conts42.length, areas: areas42.length, firstContinent: conts42[0]?.name });
+// Globe labels: a continent's fixed anchor is the same tile
+// whatever bounds you query (it is a land sample, never the
+// centroid of the land currently in view), and it sits on
+// real land — never ocean, snow or the polar cap. Same for
+// area seeds.
+const fixedWide = names42a.continentsFixed(-512, -512, 512, 512);
+const fixedNarrow = names42a.continentsFixed(-256, -256, 256, 256);
+const fixedSame = fixedNarrow.every((c) => {
+  const w = fixedWide.find((x) => x.id === c.id);
+  return w !== undefined && w.cx === c.cx && w.cy === c.cy && w.name === c.name;
+});
+const fixedOnLand = fixedWide.every((c) => W.elevationAt(Math.floor(c.cx), Math.floor(c.cy), 42) >= W.SEA_LEVEL);
+const areaSeedsOnLand = areas42.every((a) => W.elevationAt(Math.floor(a.cx), Math.floor(a.cy), 42) >= W.SEA_LEVEL);
+check('continent label anchors are fixed land tiles, identical across query bounds', fixedWide.length >= 1 && fixedSame && fixedOnLand && areaSeedsOnLand, { fixed: fixedWide.length, fixedSame, fixedOnLand, areaSeedsOnLand, first: fixedWide[0] });
 const chunkNeArea = namePts.every(([x, y]) => names42a.chunkNameAt(x, y) !== names42a.areaNameAt(x, y));
 check('a chunk never shares its area name', chunkNeArea, {});
 
@@ -945,6 +959,14 @@ function sturdyHuts(tool) {
 const ironHuts = sturdyHuts('iron');
 const woodHuts = sturdyHuts('wood');
 check('an iron tool builds a sturdy stone-and-timber house, a wooden axe does not', ironHuts.length >= 1 && ironHuts.some((h) => h.sturdy === true) && woodHuts.length >= 1 && woodHuts.every((h) => !h.sturdy), { ironHuts: ironHuts.length, ironSturdy: ironHuts.filter((h) => h.sturdy).length, woodHuts: woodHuts.length });
+
+// — Calendar (time.ts): 30-day seasons, 120-day years,
+// day 1 is Summer, day 1 of Year 1. —
+const { build: buildTime } = require('esbuild');
+await buildTime({ entryPoints: ['src/time.ts'], bundle: true, format: 'esm', outfile: '/tmp/lr-time-test.mjs', logLevel: 'silent' });
+const T = await import('/tmp/lr-time-test.mjs');
+check('calendar: 30-day seasons, 120-day years, day 1 is Summer Year 1', T.DAYS_PER_SEASON === 30 && T.DAYS_PER_YEAR === 120 && T.yearOfDay(1) === 1 && T.yearOfDay(120) === 1 && T.yearOfDay(121) === 2 && T.yearOfDay(240) === 2 && T.yearOfDay(241) === 3 && T.dayOfYear(1) === 1 && T.dayOfYear(120) === 120 && T.dayOfYear(121) === 1 && T.seasonDay(1) === 1 && T.seasonDay(30) === 30 && T.seasonDay(31) === 1 && T.seasonDay(121) === 1, { y1: T.yearOfDay(1), y120: T.yearOfDay(120), y121: T.yearOfDay(121), d121: T.dayOfYear(121), s31: T.seasonDay(31) });
+
 
 const simFails = results.filter((r) => !r.ok).length;
 console.log(`\n${results.length - simFails}/${results.length} seed checks passed (incl. sim)`);

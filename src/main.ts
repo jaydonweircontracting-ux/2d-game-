@@ -46,6 +46,9 @@ import type { MaterialDef } from './materials';
 import {
   MINUTES_PER_DAY,
   DAYS_PER_SEASON,
+  yearOfDay,
+  dayOfYear,
+  seasonDay,
   phaseAt,
   lightLevel,
   warmFactor,
@@ -78,6 +81,10 @@ import type { PersonState } from './people';
 // Seasons: 0 spring, 1 summer, 2 autumn, 3 winter. The palette
 // shifts with the season; the world data never changes.
 const SEASON_NAMES = ['Spring', 'Summer', 'Autumn', 'Winter'];
+/** One icon per season for the top bar (distinct from the
+ * day/night glyph, so the time and the season never read
+ * as the same thing). */
+const SEASON_ICONS = ['🌱', '🌻', '🍂', '❄️'];
 let season = 1;
 
 /** Fruit dot colour per species, for the canopy dots. */
@@ -200,13 +207,31 @@ function updateClock(dt: number): void {
   }
 }
 
+/** The top calendar bar — the one HUD readout for time, all
+ * driven by the one world clock. Time (HH:MM with a sun/moon
+ * glyph), date (day + year), season (name + icon, tap to
+ * cycle), and the time-speed control read as one unit. The
+ * date and year derive from the day count (see time.ts);
+ * the season shown is the RENDERED season, which tracks the
+ * day count until a manual tap — so bar and world can never
+ * disagree. One combined string is cached so the DOM is only
+ * touched when something actually changes. */
+const calTimeEl = document.getElementById('cal-time') as HTMLSpanElement;
+const calDateEl = document.getElementById('cal-date') as HTMLSpanElement;
+
 function updateClockText(): void {
   const phase = phaseAt(minutesOfDay);
   const glyph = phase === 'night' ? '🌙' : phase === 'day' ? '☀️' : '🌅';
-  const text = `${glyph} ${clockString(day, minutesOfDay)}`;
+  const m = ((Math.floor(minutesOfDay) % MINUTES_PER_DAY) + MINUTES_PER_DAY) % MINUTES_PER_DAY;
+  const timeText = `${glyph} ${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+  const dateText = `Day ${day} · Year ${yearOfDay(day)}`;
+  const seasonText = `${SEASON_ICONS[season]} ${SEASON_NAMES[season]}`;
+  const text = `${timeText}|${dateText}|${seasonText}`;
   if (text !== lastClockText) {
     lastClockText = text;
-    clockLabel.textContent = text;
+    if (calTimeEl) calTimeEl.textContent = timeText;
+    if (calDateEl) calDateEl.textContent = dateText;
+    seasonBtn.textContent = seasonText;
   }
 }
 
@@ -225,7 +250,6 @@ const globeBtn = document.getElementById('globe-btn') as HTMLButtonElement;
 const mapTitle = document.getElementById('map-title') as HTMLHeadingElement;
 const seedLabel = document.getElementById('seed-label') as HTMLDivElement;
 const seasonBtn = document.getElementById('season-btn') as HTMLButtonElement;
-const clockLabel = document.getElementById('clock-label') as HTMLDivElement;
 const timeBtn = document.getElementById('time-btn') as HTMLButtonElement;
 
 function cycleTimeSpeed(): void {
@@ -267,7 +291,9 @@ function showSeed(): void {
   seedLabel.textContent = chunk
     ? `Seed ${world.seed} — ${SEASON_NAMES[season]} — ${chunk} — drag to pan`
     : `Seed ${world.seed} — ${SEASON_NAMES[season]} — drag to pan`;
-  seasonBtn.textContent = `🍂 ${SEASON_NAMES[season]}`;
+  // The season in the footer and the season in the top bar
+  // both read the same `season` variable (the bar is updated
+  // by updateClockText every frame), so they cannot disagree.
 }
 // Warm the place-name grid shortly after boot, off the first
 // frame, so opening the map or crossing a chunk never pays
@@ -1343,6 +1369,22 @@ function worldLabelTier(): WorldLabelTier {
   return 'none';
 }
 
+/** The planet's labels, baked into a screen-sized layer at
+ * the same centre the globe surface was baked at — so the
+ * labels and the land can never move apart. Re-rendered
+ * only when the bake centre / zoom / tier changes; every
+ * frame the layer is drawn translated by the same residual
+ * as the surface and clipped to the disc. Between bakes
+ * the label set is frozen, so labels never pop or jump
+ * while the globe spins. `labels` are screen px at bake
+ * time (residual 0); the live positions are those plus the
+ * current residual. */
+let planetLabelLayer: {
+  key: string;
+  canvas: HTMLCanvasElement;
+  labels: WorldLabel[];
+} | null = null;
+
 function drawWorldLabels(): void {
   if (!mapPanel.hidden) return; // the map panel covers the screen
   const tier = worldLabelTier();
@@ -1363,69 +1405,39 @@ function drawWorldLabels(): void {
       : '13px Georgia, serif';
   const chipFill = onPlanet ? '#141008' : '#f7ead0';
   const ink = onPlanet ? '#ffd97a' : '#1e40af';
-  // Candidates: world positions + names for this tier.
-  // On the planet the visible hemisphere is the baked
-  // centre ± GLOBE_HALF; on flat ground it is the viewport.
+  const R = (D / 2) * (106 / 110);
+  const fontPx = parseInt(font.match(/(\d+)px/)?.[1] ?? '13', 10);
+  if (onPlanet) {
+    drawPlanetLabels(tier as 'continent' | 'area', font, fontPx, chipFill, ink, R);
+    return;
+  }
+  // Flat ground: chunk names only, projected per frame
+  // through the real world->screen transform.
   const cands: Array<{ name: string; wx: number; wy: number }> = [];
-  const bx0 = onPlanet ? planetBaked.x - GLOBE_HALF : camera.x - (viewW / (TILE * zoom)) / 2;
-  const by0 = onPlanet ? planetBaked.y - GLOBE_HALF : camera.y - (viewH / (TILE * zoom)) / 2;
-  const bx1 = onPlanet ? planetBaked.x + GLOBE_HALF : camera.x + (viewW / (TILE * zoom)) / 2;
-  const by1 = onPlanet ? planetBaked.y + GLOBE_HALF : camera.y + (viewH / (TILE * zoom)) / 2;
-  if (tier === 'continent') {
-    for (const c of names.continentsIn(bx0, by0, bx1, by1)) cands.push({ name: c.name, wx: c.cx, wy: c.cy });
-  } else if (tier === 'area') {
-    for (const a of names.areasInView(bx0, by0, bx1, by1)) cands.push({ name: a.name, wx: a.cx, wy: a.cy });
-  } else {
-    const s = TILE * zoom;
-    const cx0 = Math.floor((camera.x - (viewW / s) / 2) / CHUNK_TILES);
-    const cx1 = Math.floor((camera.x + (viewW / s) / 2) / CHUNK_TILES);
-    const cy0 = Math.floor((camera.y - (viewH / s) / 2) / CHUNK_TILES);
-    const cy1 = Math.floor((camera.y + (viewH / s) / 2) / CHUNK_TILES);
-    for (let cy = cy0; cy <= cy1; cy++) {
-      for (let cx = cx0; cx <= cx1; cx++) {
-        const wx = cx * CHUNK_TILES + CHUNK_TILES / 2;
-        const wy = cy * CHUNK_TILES + CHUNK_TILES / 2;
-        cands.push({ name: names.chunkNameAt(wx, wy), wx, wy });
-      }
+  const s = TILE * zoom;
+  const cx0 = Math.floor((camera.x - (viewW / s) / 2) / CHUNK_TILES);
+  const cx1 = Math.floor((camera.x + (viewW / s) / 2) / CHUNK_TILES);
+  const cy0 = Math.floor((camera.y - (viewH / s) / 2) / CHUNK_TILES);
+  const cy1 = Math.floor((camera.y + (viewH / s) / 2) / CHUNK_TILES);
+  for (let cy = cy0; cy <= cy1; cy++) {
+    for (let cx = cx0; cx <= cx1; cx++) {
+      const wx = cx * CHUNK_TILES + CHUNK_TILES / 2;
+      const wy = cy * CHUNK_TILES + CHUNK_TILES / 2;
+      cands.push({ name: names.chunkNameAt(wx, wy), wx, wy });
     }
   }
-  // Project each candidate to screen px through the real
-  // world->screen transform, so a label stays glued to its
-  // place on the ground: panning moves the ground and the
-  // label with it. Skip anything off the sphere (planet) —
-  // a place on the far side has no label at all.
-  const R = (D / 2) * (106 / 110);
   const projected: Array<{ name: string; wx: number; wy: number; sx: number; sy: number }> = [];
   gameCtx.textAlign = 'center';
   gameCtx.textBaseline = 'middle';
   gameCtx.font = font;
-  const fontPx = parseInt(font.match(/(\d+)px/)?.[1] ?? '13', 10);
   for (const c of cands) {
-    let sx: number;
-    let sy: number;
-    if (onPlanet) {
-      // Forward orthographic projection — the mirror of
-      // planetTileAt's inverse — relative to the BAKED
-      // centre, like the surface itself: the surface is
-      // baked at planetBaked and translated by
-      // planetResidual, so a label projected from the
-      // camera instead slides off its terrain by up to the
-      // residual. Skipped near the limb, where the
-      // projection squeezes labels off the sphere.
-      const lon = ((c.wx - planetBaked.x) / GLOBE_HALF) * (Math.PI / 2);
-      const lat = -((c.wy - planetBaked.y) / GLOBE_HALF) * (Math.PI / 2);
-      if (Math.abs(lon) > 1.2 || Math.abs(lat) > 1.2) continue;
-      sx = viewW / 2 + R * Math.sin(lon) * Math.cos(lat) + planetResidual.x;
-      sy = viewH / 2 - R * Math.sin(lat) + planetResidual.y;
-      // Past 92% of the disc radius the point is off the
-      // visible surface (or floating over the starfield).
-      if (Math.hypot(sx - viewW / 2, sy - viewH / 2) > R * 0.92) continue;
-    } else {
-      const s = TILE * zoom;
-      sx = viewW / 2 + (c.wx - camera.x) * s;
-      sy = viewH / 2 + (c.wy - camera.y) * s;
-    }
-    projected.push({ name: c.name, wx: c.wx, wy: c.wy, sx, sy });
+    projected.push({
+      name: c.name,
+      wx: c.wx,
+      wy: c.wy,
+      sx: viewW / 2 + (c.wx - camera.x) * s,
+      sy: viewH / 2 + (c.wy - camera.y) * s,
+    });
   }
   // Most relevant first: nearest the screen centre, so the
   // cap keeps the labels that matter where you are looking.
@@ -1464,6 +1476,135 @@ function drawWorldLabels(): void {
     placed.push({ tier: tier as 'continent' | 'area' | 'chunk', name: c.name, wx: c.wx, wy: c.wy, x: c.sx, y: c.sy, w, h });
   }
   lastWorldLabels = { tier, labels: placed };
+}
+
+/** Planet labels, baked into the label layer at the bake
+ * centre and drawn translated with the surface. The
+ * anchors are FIXED world tiles — an area's seed, a
+ * continent's first area seed (real land nearest its
+ * centroid) — never the centroid of the land currently in
+ * view, which moves as the view moves and made the labels
+ * slide across the terrain when the globe spun. The layer
+ * is re-rendered only when the bake centre / zoom / tier
+ * changes, so the label set cannot pop or jump mid-drag;
+ * each frame it is drawn with the same residual translation
+ * as the globe surface and clipped to the disc, so a label
+ * can never sit over the starfield. */
+function drawPlanetLabels(
+  tier: 'continent' | 'area',
+  font: string,
+  fontPx: number,
+  chipFill: string,
+  ink: string,
+  R: number,
+): void {
+  const key = `${world.seed}:${planetBaked.x}:${planetBaked.y}:${zoom.toFixed(4)}:${tier}:${viewW}x${viewH}`;
+  if (!planetLabelLayer || planetLabelLayer.key !== key) {
+    // Candidates: fixed anchors inside the baked hemisphere.
+    const bx0 = planetBaked.x - GLOBE_HALF;
+    const by0 = planetBaked.y - GLOBE_HALF;
+    const bx1 = planetBaked.x + GLOBE_HALF;
+    const by1 = planetBaked.y + GLOBE_HALF;
+    const cands: Array<{ name: string; wx: number; wy: number }> = [];
+    if (tier === 'continent') {
+      for (const c of names.continentsFixed(bx0, by0, bx1, by1)) cands.push({ name: c.name, wx: c.cx, wy: c.cy });
+    } else {
+      for (const a of names.areasIn(bx0, by0, bx1, by1)) cands.push({ name: a.name, wx: a.cx, wy: a.cy });
+    }
+    // Forward orthographic projection — the mirror of
+    // planetTileAt's inverse — relative to the BAKED centre,
+    // with NO residual: the layer is translated by the
+    // residual when it is drawn, exactly like the surface.
+    // Latitude sign matters: the terrain bake puts a tile
+    // with wy above the centre ABOVE the disc centre
+    // (renderGlobe: lat = -asin(dy/R), wy = cy + lat...),
+    // so the forward lat here is +((wy - by)/GLOBE_HALF)
+    // — the minus that used to be here mirrored every label
+    // in y, landing it on the wrong latitude's terrain.
+    // Skipped near the limb, where the projection squeezes
+    // labels off the sphere — and tighter in latitude than
+    // the old 1.2, so a label never sits on the white polar
+    // cap (which starts at |lat| 1.13).
+    const projected: Array<{ name: string; wx: number; wy: number; sx: number; sy: number }> = [];
+    for (const c of cands) {
+      const lon = ((c.wx - planetBaked.x) / GLOBE_HALF) * (Math.PI / 2);
+      const lat = ((c.wy - planetBaked.y) / GLOBE_HALF) * (Math.PI / 2);
+      if (Math.abs(lon) > 1.2 || Math.abs(lat) > 1.05) continue;
+      const sx = viewW / 2 + R * Math.sin(lon) * Math.cos(lat);
+      const sy = viewH / 2 - R * Math.sin(lat);
+      // Past 92% of the disc radius the point is off the
+      // visible surface (or floating over the starfield).
+      if (Math.hypot(sx - viewW / 2, sy - viewH / 2) > R * 0.92) continue;
+      projected.push({ name: c.name, wx: c.wx, wy: c.wy, sx, sy });
+    }
+    // Most relevant first: nearest the screen centre.
+    projected.sort(
+      (a, b) =>
+        Math.hypot(a.sx - viewW / 2, a.sy - viewH / 2) - Math.hypot(b.sx - viewW / 2, b.sy - viewH / 2),
+    );
+    let layer = planetLabelLayer?.canvas ?? null;
+    if (!layer || layer.width !== viewW || layer.height !== viewH) {
+      layer = document.createElement('canvas');
+      layer.width = viewW;
+      layer.height = viewH;
+    }
+    const lctx = layer.getContext('2d')!;
+    lctx.clearRect(0, 0, viewW, viewH);
+    lctx.textAlign = 'center';
+    lctx.textBaseline = 'middle';
+    lctx.font = font;
+    const placed: WorldLabel[] = [];
+    for (const c of projected) {
+      if (placed.length >= MAX_WORLD_LABELS) break;
+      const w = Math.ceil(lctx.measureText(c.name).width) + 8;
+      const h = fontPx + 6;
+      // The layer slides up to ~40px with the residual
+      // between bakes, so a chip is only placed if it stays
+      // fully on-screen through the whole slide — it is
+      // never clamped to the edge, so it can never follow
+      // the camera.
+      if (c.sx - w / 2 < 42 || c.sx + w / 2 > viewW - 42 || c.sy - h / 2 < 42 || c.sy + h / 2 > viewH - 42) continue;
+      // De-overlap: skip a chip that would collide with one
+      // already placed (8px margin).
+      let clash = false;
+      for (const p of placed) {
+        if (Math.abs(c.sx - p.x) < (w + p.w) / 2 + 8 && Math.abs(c.sy - p.y) < (h + p.h) / 2 + 8) {
+          clash = true;
+          break;
+        }
+      }
+      if (clash) continue;
+      // Integer-aligned, opaque, no stroke — same reason as
+      // the map's chips: no anti-aliased blend pixels
+      // against the terrain underneath.
+      const x0 = Math.round(c.sx - w / 2);
+      const y0 = Math.round(c.sy - h / 2);
+      lctx.fillStyle = chipFill;
+      lctx.fillRect(x0, y0, w, h);
+      lctx.fillStyle = ink;
+      lctx.fillText(c.name, x0 + w / 2, y0 + h / 2);
+      placed.push({ tier, name: c.name, wx: c.wx, wy: c.wy, x: c.sx, y: c.sy, w, h });
+    }
+    planetLabelLayer = { key, canvas: layer, labels: placed };
+  }
+  // Draw the layer with the same residual translation as the
+  // globe surface, clipped to the disc — labels and land
+  // move as one, and nothing can float over the starfield.
+  // Smoothing off keeps the text crisp (integer snapping is
+  // ≤1px against the smoothly-shifted surface).
+  gameCtx.save();
+  gameCtx.beginPath();
+  gameCtx.arc(viewW / 2, viewH / 2, R, 0, Math.PI * 2);
+  gameCtx.clip();
+  gameCtx.imageSmoothingEnabled = false;
+  gameCtx.drawImage(planetLabelLayer.canvas, planetResidual.x, planetResidual.y);
+  gameCtx.restore();
+  // The hook reports live screen positions: baked positions
+  // plus the current residual, so hook and picture agree.
+  lastWorldLabels = {
+    tier,
+    labels: planetLabelLayer.labels.map((l) => ({ ...l, x: l.x + planetResidual.x, y: l.y + planetResidual.y })),
+  };
 }
 
 // — Minimap: a circle showing the land around the view centre. —
@@ -1878,25 +2019,29 @@ function drawGlobeMap(): void {
   // video's banners — each on a small dark chip, so the
   // text's anti-aliased edge blends gold-on-dark (warm)
   // instead of against the terrain, where it could read as
-  // a glyph-brown pixel. Skipped near the limb, where the
-  // projection squeezes them off the sphere.
+  // a glyph-brown pixel. Anchored to each continent's fixed
+  // land anchor (never the in-view centroid, which moves as
+  // the view moves), skipped near the limb, where the
+  // projection squeezes them off the sphere — and never
+  // clamped to the canvas edge, so a label can never follow
+  // the camera: off-disc means no label at all.
   const globeR = Math.min(mapCanvas.width, mapCanvas.height) / 2 - 6;
   mapCtx.textAlign = 'center';
   mapCtx.textBaseline = 'middle';
   mapCtx.font = 'bold 12px Georgia, serif';
-  for (const c of names.continentsIn(cx - GLOBE_HALF, cy - GLOBE_HALF, cx + GLOBE_HALF, cy + GLOBE_HALF)) {
+  for (const c of names.continentsFixed(cx - GLOBE_HALF, cy - GLOBE_HALF, cx + GLOBE_HALF, cy + GLOBE_HALF)) {
     const clon = ((c.cx - cx) / GLOBE_HALF) * (Math.PI / 2);
     const clat = -((c.cy - cy) / GLOBE_HALF) * (Math.PI / 2);
-    if (Math.abs(clon) > 1.2 || Math.abs(clat) > 1.2) continue;
+    if (Math.abs(clon) > 1.2 || Math.abs(clat) > 1.05) continue;
     const mx = mapCanvas.width / 2 + globeR * Math.sin(clon) * Math.cos(clat);
     const my = mapCanvas.height / 2 - globeR * Math.sin(clat);
     const w = Math.ceil(mapCtx.measureText(c.name).width) + 8;
-    const clx = Math.max(w / 2 + 1, Math.min(mapCanvas.width - w / 2 - 1, mx));
-    const cly = Math.max(10, Math.min(mapCanvas.height - 10, my));
+    if (mx - w / 2 < 1 || mx + w / 2 > mapCanvas.width - 1 || my - 9 < 1 || my + 9 > mapCanvas.height - 1) continue;
+    if (Math.hypot(mx - mapCanvas.width / 2, my - mapCanvas.height / 2) > globeR * 0.92) continue;
     // Integer-aligned opaque chip, same reason as the flat-map
     // labels: no anti-aliased blend pixels against the globe.
-    const gx0 = Math.round(clx - w / 2);
-    const gy0 = Math.round(cly - 9);
+    const gx0 = Math.round(mx - w / 2);
+    const gy0 = Math.round(my - 9);
     mapCtx.fillStyle = '#141008';
     mapCtx.fillRect(gx0, gy0, w, 18);
     mapCtx.fillStyle = '#ffd97a';
@@ -2045,12 +2190,20 @@ function drawPlanet(): void {
 
 /** The world tile under a screen point on the planet — the
  * inverse of the globe's orthographic projection. Null when
- * the tap is off the sphere (on the starfield). */
+ * the tap is off the sphere (on the starfield). It inverts
+ * the DISPLAYED picture, not an ideal sphere at the camera:
+ * the baked surface is drawn translated by planetResidual,
+ * so the screen point is first un-shifted by the residual
+ * and then inverted against the BAKED centre — the same
+ * centre the terrain and the labels were baked at. Inverting
+ * against the camera instead was wrong by the projection's
+ * nonlinearity whenever the bake was stale (up to 8 tiles
+ * after a spin), even though labels and land were glued. */
 function planetTileAt(sx: number, sy: number): { x: number; y: number } | null {
   const D = (zoom / PLANET_ZOOM) * viewH;
   const Rp = D / 2;
-  const dx = sx - viewW / 2;
-  const dy = sy - viewH / 2;
+  const dx = sx - planetResidual.x - viewW / 2;
+  const dy = sy - planetResidual.y - viewH / 2;
   if (dx * dx + dy * dy > Rp * Rp) return null;
   // Offscreen globe canvas coords: S=220, R=106, centre 110.
   const px = (dx / D) * 220 + 110;
@@ -2062,10 +2215,9 @@ function planetTileAt(sx: number, sy: number): { x: number; y: number } | null {
   if (r2 > R * R) return null;
   const lon = Math.atan2(ox, Math.sqrt(R * R - r2));
   const lat = -Math.asin(oy / R);
-  // The displayed surface is centred on the camera (the
-  // translation in drawPlanet keeps it glued there), so the
-  // inverse projection uses the camera, not the bake centre.
-  const c = { x: camera.x, y: camera.y };
+  // The baked surface is centred on the bake centre, so the
+  // inverse uses it — never the live camera.
+  const c = { x: planetBaked.x, y: planetBaked.y };
   return {
     x: Math.floor(c.x + (lon / (Math.PI / 2)) * GLOBE_HALF),
     y: Math.floor(c.y + (lat / (Math.PI / 2)) * GLOBE_HALF),
@@ -2394,12 +2546,32 @@ function advanceDays(n: number): void {
     clock: clockString(day, minutesOfDay),
     phase: phaseAt(minutesOfDay),
   }),
+  /** The calendar, derived from the one world clock: the day
+   * count gives the year (120 days), the day of the year,
+   * the day within the season, and total days elapsed; the
+   * season shown is the rendered season, which tracks the
+   * day count until the player taps it in the top bar. */
+  calendar: () => ({
+    day,
+    year: yearOfDay(day),
+    dayOfYear: dayOfYear(day),
+    seasonDay: seasonDay(day),
+    season,
+    seasonName: SEASON_NAMES[season],
+    totalDays: day - 1,
+    hour: Math.floor(minutesOfDay / 60),
+    minute: Math.floor(minutesOfDay % 60),
+  }),
   setTime: (m: number) => {
     minutesOfDay = ((Math.floor(m) % MINUTES_PER_DAY) + MINUTES_PER_DAY) % MINUTES_PER_DAY;
     updateClockText();
   },
   setDay: (n: number) => {
     day = Math.max(1, Math.floor(n));
+    // A day jump is time travel: re-sync the rendered season
+    // to the day count, so the calendar stays correct across
+    // every hook (a manual season tap does not survive a jump).
+    setSeasonValue(seasonOfDay(day));
     updateClockText();
   },
   timeScale: (): number => TIME_SPEEDS[timeSpeedIdx],

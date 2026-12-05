@@ -1769,17 +1769,45 @@ const URL = 'http://localhost:8903/';
   const goneLabels = await page.evaluate(() => window.__lr.worldLabels());
   const stillThere = goneLabels.labels.some((l) => beforeMap.has(labelKey(l)));
   check('panning label anchors off-screen removes them (never clamped to the edge)', !stillThere, { stillThere, n: goneLabels.labels.length });
-  // Globe: labels rotate with the surface and vanish on the
-  // far side, never floating over the starfield — every
-  // label centre sits on the disc (within 92% of its
-  // radius), and spinning the globe 320 tiles carries the
-  // centre label to the far side.
+  // Globe: labels are glued to their land — spinning the
+  // globe must not move a label's anchor at all. The old
+  // bug: anchors were the centroid of the land currently in
+  // view, so a 40-tile spin slid an anchor 5.7 tiles and
+  // the label slid across its terrain. Now anchors are
+  // fixed world tiles (an area's seed, a continent's first
+  // area seed), baked into a layer with the surface, so a
+  // label and its terrain move as one: the tile under a
+  // label's centre (read back through the independent
+  // inverse projection) is its anchor tile before and
+  // after the spin, and every label stays on the disc and
+  // rotates away on the far side.
   await page.evaluate(() => { const sc = window.__lr.startCenter(); window.__lr.panTo(sc.x, sc.y); window.__lr.setZoom(0.06); });
   await sleep(500);
   const globeBefore = await page.evaluate(() => window.__lr.worldLabels());
   const globeCentre = globeBefore.labels.slice().sort((a, b) => Math.hypot(a.x - 195, a.y - 422) - Math.hypot(b.x - 195, b.y - 422))[0];
   const discR = (0.06 / 0.1) * 844 / 2 * (106 / 110);
   const onDisc = globeBefore.labels.every((l) => Math.hypot(l.x - 195, l.y - 422) <= 0.92 * discR + 10);
+  const underBefore = await page.evaluate((labels) => labels.map((l) => {
+    const t = window.__lr.planetTileAt(Math.round(l.x), Math.round(l.y));
+    return t === null ? null : { name: l.name, dx: t.x - l.wx, dy: t.y - l.wy };
+  }), globeBefore.labels);
+  await page.evaluate(() => window.__lr.panBy(40, 0));
+  await sleep(800);
+  const globeMid = await page.evaluate(() => window.__lr.worldLabels());
+  const midMap = new Map(globeMid.labels.map((l) => [l.name, l]));
+  const anchorStable = globeBefore.labels.filter((l) => midMap.has(l.name)).every((l) => {
+    const m = midMap.get(l.name);
+    return m.wx === l.wx && m.wy === l.wy;
+  });
+  const sharedMid = globeBefore.labels.filter((l) => midMap.has(l.name));
+  const underMid = await page.evaluate((labels) => labels.map((l) => {
+    const t = window.__lr.planetTileAt(Math.round(l.x), Math.round(l.y));
+    return t === null ? null : { name: l.name, dx: t.x - l.wx, dy: t.y - l.wy };
+  }), globeMid.labels);
+  const tracksTerrain = underBefore.every((u) => u !== null && Math.abs(u.dx) <= 3 && Math.abs(u.dy) <= 3) &&
+    underMid.filter((u) => sharedMid.some((l) => l.name === u.name)).every((u) => u !== null && Math.abs(u.dx) <= 3 && Math.abs(u.dy) <= 3);
+  check('globe labels keep fixed anchors when the globe spins (no sliding)', globeBefore.labels.length >= 1 && sharedMid.length >= 1 && anchorStable, { before: globeBefore.labels.map((l) => `${l.name}@${l.wx.toFixed(1)},${l.wy.toFixed(1)}`), mid: globeMid.labels.map((l) => `${l.name}@${l.wx.toFixed(1)},${l.wy.toFixed(1)}`), anchorStable });
+  check('globe labels stay on their own terrain through the spin', tracksTerrain, { underBefore, underMid });
   await page.evaluate(() => window.__lr.panBy(320, 0));
   await sleep(500);
   const globeAfter = await page.evaluate(() => window.__lr.worldLabels());
@@ -3294,6 +3322,48 @@ const URL = 'http://localhost:8903/';
     }
   }
   check('mining and smelting knowledge spread by teaching', mineTeachSetup !== null && mineTaught.mining === 3 && mineTaught.smelting === 3, { mineTeachSetup, mineTaught });
+
+  // — Calendar top bar: one clock, time/date/season/year,
+  // all from the one world clock. —
+  await page.evaluate(() => { window.__lr.pause(); window.__lr.setDay(1); window.__lr.setTime(12 * 60); window.__lr.setSeason(1); });
+  await sleep(300);
+  const barDay1 = await page.evaluate(() => ({
+    bar: document.getElementById('clock-label').textContent,
+    cal: window.__lr.calendar(),
+  }));
+  check('the top bar shows time, date, season and year (Day 1, Year 1, Summer)', barDay1.bar.includes('12:00') && barDay1.bar.includes('Day 1') && barDay1.bar.includes('Year 1') && barDay1.bar.includes('Summer') && barDay1.cal.day === 1 && barDay1.cal.year === 1 && barDay1.cal.seasonName === 'Summer' && barDay1.cal.seasonDay === 1 && barDay1.cal.totalDays === 0, { barDay1 });
+  const tBefore = await page.evaluate(() => window.__lr.time().minutes);
+  await page.evaluate(() => { const t = window.__lr.time(); window.__lr.setTime(t.minutes + 60); });
+  await sleep(200);
+  const tAfter = await page.evaluate(() => ({ minutes: window.__lr.time().minutes, bar: document.getElementById('clock-label').textContent }));
+  check('advancing 60 game-minutes moves the clock exactly 1 hour', tAfter.minutes - tBefore === 60 && tAfter.bar.includes('13:00'), { tBefore, tAfter });
+  // Midnight rolls the date: 23:00 at 24x, day 1 -> day 2.
+  await page.evaluate(() => { window.__lr.setTime(23 * 60); window.__lr.setTimeScale(24); });
+  let rolledDay = 1;
+  for (let i = 0; i < 40; i++) {
+    await sleep(250);
+    rolledDay = await page.evaluate(() => window.__lr.time().day);
+    if (rolledDay === 2) break;
+  }
+  const barDay2 = await page.evaluate(() => ({ bar: document.getElementById('clock-label').textContent, cal: window.__lr.calendar() }));
+  await page.evaluate(() => window.__lr.pause());
+  check('midnight rolls the date to the next day', rolledDay === 2 && barDay2.bar.includes('Day 2') && barDay2.cal.day === 2, { rolledDay, barDay2 });
+  // 30 days move the season; 120 days move the year and
+  // bring the season back to the first one (Summer).
+  await page.evaluate(() => { window.__lr.setDay(1); window.__lr.setSeason(1); window.__lr.advanceDays(30); });
+  await sleep(200);
+  const after30 = await page.evaluate(() => ({ bar: document.getElementById('clock-label').textContent, cal: window.__lr.calendar(), season: window.__lr.seasonName() }));
+  check('advancing 30 days changes the season (Summer -> Autumn)', after30.cal.day === 31 && after30.cal.seasonName === 'Autumn' && after30.season === 'Autumn' && after30.bar.includes('Autumn'), { after30 });
+  await page.evaluate(() => { window.__lr.setDay(1); window.__lr.setSeason(1); window.__lr.advanceDays(120); });
+  await sleep(200);
+  const after120 = await page.evaluate(() => ({ bar: document.getElementById('clock-label').textContent, cal: window.__lr.calendar(), season: window.__lr.seasonName() }));
+  check('advancing 120 days increments the year and returns to Summer', after120.cal.day === 121 && after120.cal.year === 2 && after120.cal.seasonName === 'Summer' && after120.season === 'Summer' && after120.bar.includes('Year 2') && after120.bar.includes('Summer'), { after120 });
+  // The season tap in the bar still changes the rendered season.
+  await tapButton(page, 'season-btn');
+  await sleep(200);
+  const tappedSeason = await page.evaluate(() => ({ season: window.__lr.seasonName(), cal: window.__lr.calendar(), bar: document.getElementById('clock-label').textContent }));
+  await page.evaluate(() => window.__lr.setSeason(1));
+  check('tapping the season in the top bar changes the rendered season', tappedSeason.season === 'Autumn' && tappedSeason.cal.seasonName === 'Autumn' && tappedSeason.bar.includes('Autumn'), { tappedSeason });
 
   check('no page errors', errors.length === 0, { errors });
   const fails = results.filter((r) => !r.ok).length;

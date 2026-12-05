@@ -347,6 +347,33 @@ export class Names {
     };
   }
 
+  /** Continents with a FIXED land anchor inside the tile
+   * bounds, labelled at that anchor — never at the centroid
+   * of the land currently in view. The in-view centroid
+   * (continentsIn) moves as the view moves, so a label
+   * anchored to it slides across the terrain when the globe
+   * spins; a fixed anchor cannot. The anchor is the
+   * component's first area seed — the land sample nearest
+   * the full continent's centroid — so it is real land, not
+   * ocean, snow or the polar cap. Only components big enough
+   * to be continents (≥20 samples overall) get a label. */
+  continentsFixed(
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+  ): Array<{ id: number; name: string; cx: number; cy: number }> {
+    this.ensureGrid();
+    const out: Array<{ id: number; name: string; cx: number; cy: number }> = [];
+    for (const c of this.components) {
+      if (c.count < 20 || c.seeds.length === 0) continue;
+      const a = c.seeds[0];
+      if (a.x < x0 || a.x > x1 || a.y < y0 || a.y > y1) continue;
+      out.push({ id: c.id, name: this.continentName(c.id), cx: a.x, cy: a.y });
+    }
+    return out;
+  }
+
   /** Continents with land inside the tile bounds, labelled at
    * the centroid of their land *in view* — so the name shows
    * whenever any of the continent is on screen, not only when

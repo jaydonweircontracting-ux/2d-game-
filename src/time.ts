@@ -11,6 +11,33 @@ export const SUNRISE = 6 * 60; // 06:00
 export const SUNSET = 18 * 60; // 18:00
 export const DAYS_PER_SEASON = 30;
 
+/** The calendar, derived from the one world clock (the day
+ * count) — no second counter anywhere. A season is 30 days;
+ * a year is 4 seasons = 120 days. Day 1 is Summer, day 1 of
+ * Year 1; the season the world renders tracks this exactly
+ * (see seasonOfDay in sim.ts) until the player taps the
+ * season in the top bar to change it — after a manual tap
+ * the rendered season keeps auto-advancing from the tapped
+ * season, and the bar always shows the rendered season, so
+ * bar and world can never disagree. */
+export const SEASONS_PER_YEAR = 4;
+export const DAYS_PER_YEAR = DAYS_PER_SEASON * SEASONS_PER_YEAR; // 120
+
+/** Year N, 1-based: days 1–120 are Year 1, 121–240 Year 2. */
+export function yearOfDay(day: number): number {
+  return Math.floor((day - 1) / DAYS_PER_YEAR) + 1;
+}
+
+/** Day within the year, 1-based: 1–120. */
+export function dayOfYear(day: number): number {
+  return ((day - 1) % DAYS_PER_YEAR) + 1;
+}
+
+/** Day within the current season, 1-based: 1–30. */
+export function seasonDay(day: number): number {
+  return ((day - 1) % DAYS_PER_SEASON) + 1;
+}
+
 export type Phase = 'night' | 'dawn' | 'day' | 'dusk';
 
 export function clamp01(v: number): number {

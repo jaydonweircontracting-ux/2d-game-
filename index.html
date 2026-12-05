@@ -47,20 +47,29 @@
       }
       #elements-hud-btn:active { background: rgba(255, 255, 255, 0.3); }
       #elements-hud-btn.active { background: rgba(255, 215, 120, 0.45); border-color: rgba(255, 215, 120, 0.9); }
-      #season-btn {
-        position: fixed; right: 10px; bottom: max(12px, env(safe-area-inset-bottom));
-        padding: 12px 18px; font-size: 16px; font-weight: 600; color: #fff;
-        background: rgba(0, 0, 0, 0.5); border: 2px solid rgba(255, 255, 255, 0.45);
-        border-radius: 10px; cursor: pointer; z-index: 10;
+      /* The top calendar bar (2026-12-05): one polished unit
+         for time, date, season and the time-speed control —
+         the old top-left clock pill, the bottom-right season
+         button and the bottom-right speed button, brought
+         together at the top. The season and speed are buttons
+         inside the bar (same ids, same handlers); the bar
+         itself never eats taps (pointer-events none except
+         on the buttons), so dragging the world still works
+         under it. */
+      #clock-label {
+        position: fixed; top: max(8px, env(safe-area-inset-top)); left: 10px; right: 10px;
+        display: flex; align-items: center; justify-content: space-between; gap: 6px;
+        padding: 8px 12px; font-size: 14px; font-weight: 600; color: #fff;
+        background: rgba(0, 0, 0, 0.5); border: 2px solid rgba(255, 255, 255, 0.35);
+        border-radius: 10px; z-index: 10; pointer-events: none; white-space: nowrap;
       }
-      #season-btn:active { background: rgba(255, 255, 255, 0.3); }
-      #time-btn {
-        position: fixed; right: 10px; bottom: max(66px, calc(env(safe-area-inset-bottom) + 54px));
-        padding: 10px 16px; font-size: 15px; font-weight: 600; color: #fff;
-        background: rgba(0, 0, 0, 0.5); border: 2px solid rgba(255, 255, 255, 0.45);
-        border-radius: 10px; cursor: pointer; z-index: 10;
+      #clock-label .cal-sep { color: rgba(255, 255, 255, 0.4); font-weight: 400; }
+      #clock-label button {
+        pointer-events: auto; font-size: 14px; font-weight: 600; color: #fff;
+        background: rgba(255, 255, 255, 0.14); border: 1px solid rgba(255, 255, 255, 0.4);
+        border-radius: 7px; padding: 4px 8px; cursor: pointer; white-space: nowrap;
       }
-      #time-btn:active { background: rgba(255, 255, 255, 0.3); }
+      #clock-label button:active { background: rgba(255, 255, 255, 0.3); }
       #zoom-in, #zoom-out {
         position: fixed; right: 10px; width: 44px; height: 44px;
         font-size: 20px; font-weight: 700; color: #fff;
@@ -70,12 +79,6 @@
       #zoom-in:active, #zoom-out:active { background: rgba(255, 255, 255, 0.3); }
       #zoom-in { bottom: max(120px, calc(env(safe-area-inset-bottom) + 108px)); }
       #zoom-out { bottom: max(172px, calc(env(safe-area-inset-bottom) + 160px)); }
-      #clock-label {
-        position: fixed; top: max(8px, env(safe-area-inset-top)); left: 10px;
-        padding: 8px 12px; font-size: 15px; font-weight: 600; color: #fff;
-        background: rgba(0, 0, 0, 0.45); border: 2px solid rgba(255, 255, 255, 0.35);
-        border-radius: 10px; z-index: 10; pointer-events: none; white-space: nowrap;
-      }
       #seed-label {
         position: fixed; bottom: max(14px, env(safe-area-inset-bottom)); left: 50%;
         transform: translateX(-50%);
@@ -134,11 +137,9 @@
   <body>
     <canvas id="game"></canvas>
     <canvas id="minimap" width="128" height="128"></canvas>
-    <div id="clock-label">☀️ Day 1 · 12:00</div>
+    <div id="clock-label"><span id="cal-time">☀️ 12:00</span><span class="cal-sep">·</span><span id="cal-date">Day 1 · Year 1</span><span class="cal-sep">·</span><button id="season-btn" title="Tap to change season">🌻 Summer</button><button id="time-btn">⏱ 1×</button></div>
     <button id="map-btn">🗺️ Map</button>
     <button id="elements-hud-btn" title="Elements overlay">⛏️</button>
-    <button id="season-btn">🍂 Summer</button>
-    <button id="time-btn">⏱ 1×</button>
     <button id="zoom-in" aria-label="Zoom in">＋</button>
     <button id="zoom-out" aria-label="Zoom out">−</button>
     <div id="seed-label"></div>
