@@ -116,13 +116,15 @@ let skyRef = world.startCenter();
 const SKY_ARC_W = 14; // tiles, east-west
 const SKY_ARC_H = 20; // tiles, up-down
 
-// — Zoom: 0.5x (whole landscape) to 3x (ground detail). The
+// — Zoom: 0.25x (whole landscape) to 5x (ground detail). The
 // world is drawn at TILE * zoom screen pixels per tile; the
 // chunk canvases blit with smoothing off, so zooming in shows
-// chunky pixel art instead of a blur. —
+// chunky pixel art instead of a blur. 0.25x keeps the visible
+// height (~106 tiles on a phone) inside the sim's 7x7-chunk
+// window, so plants still come from the sim at max zoom-out. —
 let zoom = 1;
-const ZOOM_MIN = 0.5;
-const ZOOM_MAX = 3;
+const ZOOM_MIN = 0.25;
+const ZOOM_MAX = 5;
 
 /** Set the zoom, keeping the world point under the focus
  * (screen px) stable. */
@@ -515,6 +517,13 @@ function drawMain(): void {
         if (d) kind = d;
       }
       if (!kind) continue;
+      // Below 0.5x a ground plant is a couple of screen pixels:
+      // it costs a sprite draw (and a wind transform) each and
+      // adds nothing over the baked ground texture, which already
+      // carries grass detail. Trees and cacti still read at this
+      // scale, so they stay. This keeps max zoom-out near the
+      // zoom-1 frame cost instead of ~4x the tile work.
+      if (zoom < 0.5 && kind !== 'tree' && kind !== 'cactus') continue;
       const resolved = plantSprite(kind, species, stage, tx, ty);
       if (!resolved) continue;
       plants.push({

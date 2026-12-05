@@ -706,7 +706,7 @@ const URL = 'http://localhost:8903/';
   await page.evaluate(() => { window.__lr.setZoom(0.01); });
   const zoomMin = await page.evaluate(() => window.__lr.zoom());
   await page.evaluate(() => { window.__lr.setZoom(1); });
-  check('zoom hooks work and clamp to 0.5x–3x', zoom2 === 2 && zoomMax === 3 && zoomMin === 0.5, { zoom2, zoomMax, zoomMin });
+  check('zoom hooks work and clamp to 0.25x–5x', zoom2 === 2 && zoomMax === 5 && zoomMin === 0.25, { zoom2, zoomMax, zoomMin });
 
   // Zoom buttons on screen.
   await tapButton(page, 'zoom-in');
@@ -716,6 +716,57 @@ const URL = 'http://localhost:8903/';
   await sleep(200);
   const zoomAfterOut = await page.evaluate(() => window.__lr.zoom());
   check('zoom buttons change the zoom', zoomAfterIn > 1 && zoomAfterOut < zoomAfterIn, { zoomAfterIn, zoomAfterOut });
+
+  // Zoom extremes (0.25x–5x): max zoom-out must stay a
+  // continuous landscape with no void, trees still reading;
+  // max zoom-in must stay crisp and detailed; the sun must
+  // still scroll with the world at max zoom-in.
+  const voidAndPalette = () => page.evaluate(() => {
+    const c = document.getElementById('game');
+    const ctx = c.getContext('2d');
+    const d = ctx.getImageData(0, 0, c.width, c.height).data;
+    let black = 0;
+    const seen = new Set();
+    for (let i = 0; i < d.length; i += 4) {
+      if (d[i] < 8 && d[i + 1] < 8 && d[i + 2] < 8) black++;
+    }
+    for (let i = 0; i < d.length; i += 16) {
+      seen.add(`${d[i] >> 3},${d[i + 1] >> 3},${d[i + 2] >> 3}`);
+    }
+    return { black, distinct: seen.size };
+  });
+  await page.evaluate(() => { window.__lr.setZoom(0.25); });
+  await sleep(1500);
+  const out025 = await voidAndPalette();
+  const trees025 = await countPixels(page, 'game', [24, 78, 34], 36);
+  check('max zoom-out is a continuous landscape: no void, trees still read', out025.black === 0 && out025.distinct > 100 && trees025 > 200, { out025, trees025 });
+  // Pan far at max zoom-out: chunk eviction must not open gaps.
+  await page.evaluate(() => { const c = window.__lr.camera(); window.__lr.panTo(c.x + 32, c.y + 16); });
+  await sleep(600);
+  const out025panned = await voidAndPalette();
+  check('max zoom-out stays void-free after panning 32 tiles', out025panned.black === 0 && out025panned.distinct > 100, { out025panned });
+  await page.evaluate(() => { const sc = window.__lr.startCenter(); window.__lr.panTo(sc.x, sc.y); window.__lr.setZoom(5); });
+  await sleep(1500);
+  const in5 = await voidAndPalette();
+  check('max zoom-in is crisp and detailed: no void, many colours', in5.black === 0 && in5.distinct > 60, { in5 });
+  const sunAt5 = await page.evaluate(() => {
+    window.__lr.setTime(12 * 60); window.__lr.pause();
+    const a = window.__lr.sunScreen();
+    const c0 = window.__lr.camera();
+    window.__lr.panTo(c0.x + 10, c0.y);
+    const b = window.__lr.sunScreen();
+    return { moved: +(b.x - a.x).toFixed(1) };
+  });
+  check('sun still scrolls with the world at 5x: 10 tiles of pan moves it 1600px', Math.abs(sunAt5.moved + 1600) < 25, { sunAt5 });
+  // The buttons reach the extremes too. (Zoom is at 5x here
+  // from the sun check: 14 taps of /1.25 covers 5 -> 0.25,
+  // and 14 taps of x1.25 covers 0.25 -> 5.)
+  for (let i = 0; i < 14; i++) { await tapButton(page, 'zoom-out'); await sleep(60); }
+  const btnMin = await page.evaluate(() => window.__lr.zoom());
+  for (let i = 0; i < 14; i++) { await tapButton(page, 'zoom-in'); await sleep(60); }
+  const btnMax = await page.evaluate(() => window.__lr.zoom());
+  check('zoom buttons reach both extremes', btnMin === 0.25 && btnMax === 5, { btnMin, btnMax });
+  await page.evaluate(() => { window.__lr.setZoom(1); });
 
   // Pan to a forest for the visual checks.
   await page.evaluate(() => {
