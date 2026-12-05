@@ -34,8 +34,31 @@ and a different seed builds genuinely different geography:
   yet).
 - **Seeds** — `test/seed-test.mjs` compares real generated data
   (elevation grids, water masks, river paths, biome maps):
-  28/28 pass. `probe/probe-world.mjs` verifies it in a real
-  phone-sized browser: 20/20 pass.
+  36/36 pass. `probe/probe-world.mjs` verifies it in a real
+  phone-sized browser: 34/34 pass.
+
+## Elements: the full periodic table
+
+Every element (all 118) lives in the world as data: 72 form
+deterministic deposits in the ground, rarity-tiered (iron and
+silicon everywhere, gold and lutetium thin). The 26 synthetic
+elements never occur naturally. The world map has an ⛏️ Elements
+overlay — coloured dots per deposit, tap a marker to inspect it
+(symbol, name, category, atomic number, crustal abundance, host
+rock layer, biome).
+
+## Day and night
+
+A real 24-hour clock (top left, Day 1 · 12:00 at boot). The sun
+arcs across the sky by day, the moon by night, stars come out
+after dark. Light follows the clock — bright midday, warm low
+light at dawn and dusk, dark moonlit night — and the minimap and
+world map dim with it. Trees cast shadows whose direction and
+length follow the sun (long west at dawn, short at noon, long
+east at dusk). The ⏱ button cycles 1× / 6× / 24× / paused.
+Seasons advance automatically every 30 days; the 🍂 button stays
+a manual override. Time never touches world data: the same seed
+still builds exactly the same land.
 
 No character, no simulation, no gameplay yet — those build on
 this foundation next. No save/load in this version.
@@ -67,6 +90,10 @@ the minimap following the view.
 
 ## Next step
 
-Create the GitHub repo for this project (the API token is expired,
-so that step is the owner's), then this directory is pushed and
-deployed to GitHub Pages.
+The world foundation is live at
+https://jaydonweircontracting-ux.github.io/2d-game-/ (repo
+https://github.com/jaydonweircontracting-ux/2d-game-). Next: the
+living systems on top of it — ecosystem mechanics (light
+competition, water height ceiling, seed bank, pollinator
+speciation, fire succession, grazers, pests), then the character
+and the simulation.

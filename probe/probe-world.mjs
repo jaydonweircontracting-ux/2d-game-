@@ -70,6 +70,8 @@ const URL = 'http://localhost:8903/';
   const waterPx = waterDeepPx + waterShallowPx;
   const treePx = await countPixels(page, 'game', [47, 107, 42]);
   check('boots and the land renders: grass, river water, trees', boot.seed === 42 && grassPx > 1000 && waterPx > 50 && treePx > 50, { boot, grassPx, waterPx, treePx });
+  // Freeze the clock for the daylight pixel checks below.
+  await page.evaluate(() => window.__lr.pause());
 
   // The view starts on a river tile.
   const onRiver = await page.evaluate(() => {
@@ -93,6 +95,8 @@ const URL = 'http://localhost:8903/';
   const rivers99 = await page.evaluate(() => window.__lr.riversIn(-128, -128, 127, 127).map(([x, y]) => x + ',' + y).sort());
   await page.goto(URL + '?seed=42', { waitUntil: 'domcontentloaded' });
   await page.waitForFunction(() => window.__lr, { timeout: 15000 });
+  // Freeze again after the reloads: the clock restarts at noon.
+  await page.evaluate(() => window.__lr.pause());
   const rivers42 = await page.evaluate(() => window.__lr.riversIn(-128, -128, 127, 127).map(([x, y]) => x + ',' + y).sort());
   const riverSet99 = new Set(rivers99);
   const shared = rivers42.filter((k) => riverSet99.has(k)).length;
@@ -325,6 +329,131 @@ const URL = 'http://localhost:8903/';
   check('tapping a deposit marker inspects it', inspectOk, { markerTap, inspectText });
   await tapButton(page, 'map-close');
   await sleep(200);
+
+  // — Day and night: a real clock, sun and moon, light, shadows. —
+  // Noon: full light, sun high and drawn on screen.
+  await page.evaluate(() => { window.__lr.setTime(12 * 60); window.__lr.pause(); });
+  await sleep(300);
+  const noon = await page.evaluate(() => ({
+    light: window.__lr.lightLevel(),
+    phase: window.__lr.phase(),
+    sun: window.__lr.sunPosition(),
+    moon: window.__lr.moonPosition(),
+    clock: window.__lr.time(),
+    clockText: document.getElementById('clock-label').textContent,
+  }));
+  const sunColor = await page.evaluate(() => {
+    const s = window.__lr.sunPosition();
+    const c = document.getElementById('game');
+    const ctx = c.getContext('2d');
+    const d = ctx.getImageData(Math.round(s.x * c.width), Math.round(s.y * c.height), 1, 1).data;
+    return [d[0], d[1], d[2]];
+  });
+  check('at noon the sun is up high, light is full, and the sun is drawn', noon.light > 0.95 && noon.phase === 'day' && noon.sun.visible && noon.sun.elevation > 0.9 && noon.clock.hour === 12 && closeTo(sunColor, [255, 214, 90], 25) && noon.clockText.includes('Day 1'), { noon, sunColor });
+
+  // Midnight: moon up, stars out, light low.
+  await page.evaluate(() => { window.__lr.setTime(0); });
+  await sleep(300);
+  const night = await page.evaluate(() => ({
+    light: window.__lr.lightLevel(),
+    phase: window.__lr.phase(),
+    moon: window.__lr.moonPosition(),
+    isNight: window.__lr.isNight(),
+    clock: window.__lr.time(),
+  }));
+  const moonColor = await page.evaluate(() => {
+    const m = window.__lr.moonPosition();
+    const c = document.getElementById('game');
+    const ctx = c.getContext('2d');
+    const d = ctx.getImageData(Math.round(m.x * c.width), Math.round(m.y * c.height), 1, 1).data;
+    return [d[0], d[1], d[2]];
+  });
+  const starCheck = await page.evaluate(() => {
+    // Stars are semi-transparent, so check them relatively: the
+    // pixel at a star's position must be brighter than a nearby
+    // pixel with no star.
+    const c = document.getElementById('game');
+    const ctx = c.getContext('2d');
+    const bright = (d) => d[0] + d[1] + d[2];
+    let hits = 0;
+    for (let i = 0; i < 8; i++) {
+      const s = window.__lr.starAt(i);
+      const x = Math.round(s.x * c.width);
+      const y = Math.round(s.y * c.height * 0.8);
+      const a = ctx.getImageData(x, y, 1, 1).data;
+      const b = ctx.getImageData(Math.min(c.width - 1, x + 12), Math.min(c.height - 1, y + 12), 1, 1).data;
+      if (bright(a) - bright(b) > 25) hits++;
+    }
+    return { hits };
+  });
+  check('at midnight the moon is up, stars are out, and light is low', night.light < 0.3 && night.phase === 'night' && night.moon.visible && night.moon.elevation > 0.9 && night.isNight && closeTo(moonColor, [233, 237, 243], 25) && starCheck.hits >= 3, { night, moonColor, starCheck });
+
+  // Light differs between day and night, measured on data.
+  check('day is much brighter than night (light level)', noon.light - night.light > 0.6, { noonLight: +noon.light.toFixed(3), nightLight: +night.light.toFixed(3) });
+
+  // Shadows point west in the morning and east in the evening.
+  const shMorning = await page.evaluate(() => { window.__lr.setTime(7 * 60); return window.__lr.shadow(); });
+  const shNoon = await page.evaluate(() => { window.__lr.setTime(12 * 60); return window.__lr.shadow(); });
+  const shEvening = await page.evaluate(() => { window.__lr.setTime(17 * 60); return window.__lr.shadow(); });
+  check('shadows flip direction morning to evening and shrink at noon', shMorning.dx < -3 && shEvening.dx > 3 && Math.abs(shNoon.dx) < 1 && shMorning.strength > shNoon.strength, { shMorning, shNoon, shEvening });
+
+  // Shadows are visible on the ground: pan to a forest, count the
+  // dark shadow pixels in the morning vs at noon.
+  await page.evaluate(() => {
+    const start = window.__lr.startCenter();
+    outer: for (let r = 0; r <= 160; r += 8) {
+      for (let y = start.y - r; y <= start.y + r; y += 4) {
+        for (let x = start.x - r; x <= start.x + r; x += 4) {
+          const b = window.__lr.biome(x, y);
+          if (b === 'forest' || b === 'denseForest') { window.__lr.panTo(x, y); break outer; }
+        }
+      }
+    }
+  });
+  // Shadows are visible on the ground: compare the same pixels
+  // at 07:00 and at noon. The dawn overlay darkens everything a
+  // little, but shadowed ground darkens far more — count pixels
+  // whose green channel drops by over a quarter in the morning.
+  const shadowDiff = await page.evaluate(async () => {
+    const c = document.getElementById('game');
+    const ctx = c.getContext('2d');
+    const grab = () => ctx.getImageData(0, 0, c.width, c.height).data;
+    window.__lr.setTime(7 * 60);
+    await new Promise((r) => setTimeout(r, 300));
+    const morning = grab();
+    window.__lr.setTime(12 * 60);
+    await new Promise((r) => setTimeout(r, 300));
+    const noon = grab();
+    let shadowed = 0;
+    for (let i = 0; i < morning.length; i += 4) {
+      const gNoon = noon[i + 1];
+      if (gNoon > 80 && morning[i + 1] < gNoon * 0.75) shadowed++;
+    }
+    return { shadowed };
+  });
+  check('morning shadows darken far more ground than noon shadows', shadowDiff.shadowed > 10000, { shadowDiff });
+
+  // The clock advances while the game runs (24x speed).
+  await page.evaluate(() => { window.__lr.setTime(12 * 60); window.__lr.setTimeScale(24); });
+  await sleep(2500);
+  const advanced = await page.evaluate(() => window.__lr.time());
+  check('the clock advances while the game runs', advanced.minutes - 12 * 60 >= 30, { advanced });
+  await page.evaluate(() => window.__lr.pause());
+
+  // The time button cycles the speed.
+  await tapButton(page, 'time-btn');
+  await sleep(200);
+  const speedAfterTap = await page.evaluate(() => ({ scale: window.__lr.timeScale(), label: document.getElementById('time-btn').textContent }));
+  check('the time button cycles the speed', speedAfterTap.scale === 1 && speedAfterTap.label.includes('1×'), { speedAfterTap });
+  await page.evaluate(() => window.__lr.pause());
+
+  // Seasons advance with time: day 30, 23:50 -> day 31 rolls over
+  // into the next season.
+  await page.evaluate(() => { window.__lr.setSeason(1); window.__lr.setDay(30); window.__lr.setTime(23 * 60 + 50); window.__lr.setTimeScale(24); });
+  await sleep(1200);
+  const rolled = await page.evaluate(() => ({ day: window.__lr.time().day, season: window.__lr.seasonName() }));
+  check('the season advances when a new 30-day season rolls over', rolled.day === 31 && rolled.season === 'Autumn', { rolled });
+  await page.evaluate(() => window.__lr.pause());
 
   check('no page errors', errors.length === 0, { errors });
   const fails = results.filter((r) => !r.ok).length;

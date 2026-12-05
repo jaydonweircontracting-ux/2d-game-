@@ -34,6 +34,19 @@
         border-radius: 10px; cursor: pointer; z-index: 10;
       }
       #season-btn:active { background: rgba(255, 255, 255, 0.3); }
+      #time-btn {
+        position: fixed; right: 10px; bottom: max(66px, calc(env(safe-area-inset-bottom) + 54px));
+        padding: 10px 16px; font-size: 15px; font-weight: 600; color: #fff;
+        background: rgba(0, 0, 0, 0.5); border: 2px solid rgba(255, 255, 255, 0.45);
+        border-radius: 10px; cursor: pointer; z-index: 10;
+      }
+      #time-btn:active { background: rgba(255, 255, 255, 0.3); }
+      #clock-label {
+        position: fixed; top: max(8px, env(safe-area-inset-top)); left: 10px;
+        padding: 8px 12px; font-size: 15px; font-weight: 600; color: #fff;
+        background: rgba(0, 0, 0, 0.45); border: 2px solid rgba(255, 255, 255, 0.35);
+        border-radius: 10px; z-index: 10; pointer-events: none; white-space: nowrap;
+      }
       #seed-label {
         position: fixed; bottom: max(14px, env(safe-area-inset-bottom)); left: 50%;
         transform: translateX(-50%);
@@ -72,8 +85,10 @@
   <body>
     <canvas id="game"></canvas>
     <canvas id="minimap" width="128" height="128"></canvas>
+    <div id="clock-label">☀️ Day 1 · 12:00</div>
     <button id="map-btn">🗺️ Map</button>
     <button id="season-btn">🍂 Summer</button>
+    <button id="time-btn">⏱ 1×</button>
     <div id="seed-label"></div>
     <div id="map-panel" hidden>
       <h2>WORLD MAP</h2>

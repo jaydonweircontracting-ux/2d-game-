@@ -31,6 +31,20 @@ import {
 } from './world';
 import type { Terrain, Biome, Ore, RockLayer, TreeSpecies, Habitat, WaterDepth, ElementDef } from './world';
 import { ELEMENTS, elementBySymbol, CATEGORY_COLOR } from './elements';
+import {
+  MINUTES_PER_DAY,
+  DAYS_PER_SEASON,
+  phaseAt,
+  lightLevel,
+  warmFactor,
+  nightFactor,
+  sunPosition,
+  moonPosition,
+  shadowAt,
+  clockString,
+  starAt,
+} from './time';
+import type { Phase } from './time';
 
 // Seasons: 0 spring, 1 summer, 2 autumn, 3 winter. The palette
 // shifts with the season; the world data never changes.
@@ -92,6 +106,42 @@ function seedFromUrl(): number | null {
 let world = new World(seedFromUrl() ?? Math.floor(Math.random() * 2147483647));
 let camera = world.startCenter();
 
+// — Time: a 24-hour clock. Day 1 starts at noon so the world
+// boots in full daylight. Time advances while the game runs;
+// the time button cycles 1x / 6x / 24x / paused. Seasons advance
+// automatically every 30 days; the season button stays a manual
+// override. The clock never touches world data.
+let day = 1;
+let minutesOfDay = 12 * 60;
+const TIME_SPEEDS = [1, 6, 24, 0]; // game-minutes per real second
+let timeSpeedIdx = 0;
+let lastClockText = '';
+
+function updateClock(dt: number): void {
+  const speed = TIME_SPEEDS[timeSpeedIdx];
+  if (speed === 0) return;
+  minutesOfDay += dt * speed;
+  while (minutesOfDay >= MINUTES_PER_DAY) {
+    minutesOfDay -= MINUTES_PER_DAY;
+    day++;
+    // A new season every 30 days.
+    if (day > 1 && (day - 1) % DAYS_PER_SEASON === 0) {
+      season = (season + 1) % 4;
+      showSeed();
+    }
+  }
+}
+
+function updateClockText(): void {
+  const phase = phaseAt(minutesOfDay);
+  const glyph = phase === 'night' ? '🌙' : phase === 'day' ? '☀️' : '🌅';
+  const text = `${glyph} ${clockString(day, minutesOfDay)}`;
+  if (text !== lastClockText) {
+    lastClockText = text;
+    clockLabel.textContent = text;
+  }
+}
+
 const gameCanvas = document.getElementById('game') as HTMLCanvasElement;
 const gameCtx = gameCanvas.getContext('2d')!;
 const miniCanvas = document.getElementById('minimap') as HTMLCanvasElement;
@@ -104,6 +154,15 @@ const mapInfo = document.getElementById('map-info') as HTMLParagraphElement;
 const elementsBtn = document.getElementById('elements-btn') as HTMLButtonElement;
 const seedLabel = document.getElementById('seed-label') as HTMLDivElement;
 const seasonBtn = document.getElementById('season-btn') as HTMLButtonElement;
+const clockLabel = document.getElementById('clock-label') as HTMLDivElement;
+const timeBtn = document.getElementById('time-btn') as HTMLButtonElement;
+
+function cycleTimeSpeed(): void {
+  timeSpeedIdx = (timeSpeedIdx + 1) % TIME_SPEEDS.length;
+  const speed = TIME_SPEEDS[timeSpeedIdx];
+  timeBtn.textContent = speed === 0 ? '⏸ Paused' : `⏱ ${speed}×`;
+}
+timeBtn?.addEventListener('click', cycleTimeSpeed);
 
 // The Elements overlay on the world map: deposits as coloured
 // dots (colour = periodic-table category). Off by default.
@@ -332,6 +391,83 @@ function drawDecoration(px: number, py: number, kind: 'tuft' | 'bush' | 'flower'
   }
 }
 
+/** Tree shadows: one ellipse per tree, offset away from the
+ * body that is up. Each shadow is its own path — never batched
+ * into one big Path2D. Direction and length follow the clock. */
+function drawTreeShadows(
+  trees: { x: number; y: number; species: TreeSpecies; tx: number; ty: number }[],
+): void {
+  const sh = shadowAt(minutesOfDay);
+  gameCtx.fillStyle = `rgba(8, 18, 8, ${sh.strength.toFixed(3)})`;
+  for (const tr of trees) {
+    gameCtx.beginPath();
+    gameCtx.ellipse(
+      tr.x + TILE / 2 + sh.dx,
+      tr.y + TILE / 2 + 10 + sh.dy,
+      12,
+      6,
+      0,
+      0,
+      Math.PI * 2,
+    );
+    gameCtx.fill();
+  }
+}
+
+/** Sun, moon and stars in screen space — real bodies whose
+ * positions follow the clock, arcing across the top of the view. */
+function drawSky(): void {
+  const nf = nightFactor(minutesOfDay);
+  if (nf > 0.05) {
+    // Stars: deterministic positions, alpha by how night it is.
+    for (let i = 0; i < 70; i++) {
+      const s = starAt(i);
+      gameCtx.fillStyle = `rgba(255, 255, 255, ${(nf * s.twinkle * 0.9).toFixed(3)})`;
+      gameCtx.fillRect(s.x * viewW, s.y * viewH * 0.8, 2, 2);
+    }
+  }
+  const sun = sunPosition(minutesOfDay);
+  if (sun.visible) {
+    const sx = sun.x * viewW;
+    const sy = sun.y * viewH;
+    const glow = gameCtx.createRadialGradient(sx, sy, 4, sx, sy, 52);
+    glow.addColorStop(0, 'rgba(255, 214, 90, 0.9)');
+    glow.addColorStop(0.35, 'rgba(255, 190, 80, 0.45)');
+    glow.addColorStop(1, 'rgba(255, 190, 80, 0)');
+    gameCtx.fillStyle = glow;
+    gameCtx.beginPath();
+    gameCtx.arc(sx, sy, 52, 0, Math.PI * 2);
+    gameCtx.fill();
+    gameCtx.fillStyle = '#ffd65a';
+    gameCtx.beginPath();
+    gameCtx.arc(sx, sy, 16, 0, Math.PI * 2);
+    gameCtx.fill();
+  }
+  const moon = moonPosition(minutesOfDay);
+  if (moon.visible) {
+    const mx = moon.x * viewW;
+    const my = moon.y * viewH;
+    const glow = gameCtx.createRadialGradient(mx, my, 4, mx, my, 42);
+    glow.addColorStop(0, 'rgba(220, 230, 245, 0.55)');
+    glow.addColorStop(1, 'rgba(220, 230, 245, 0)');
+    gameCtx.fillStyle = glow;
+    gameCtx.beginPath();
+    gameCtx.arc(mx, my, 42, 0, Math.PI * 2);
+    gameCtx.fill();
+    gameCtx.fillStyle = '#e9edf3';
+    gameCtx.beginPath();
+    gameCtx.arc(mx, my, 13, 0, Math.PI * 2);
+    gameCtx.fill();
+    // Craters.
+    gameCtx.fillStyle = 'rgba(160, 170, 190, 0.7)';
+    gameCtx.beginPath();
+    gameCtx.arc(mx - 4, my - 3, 3, 0, Math.PI * 2);
+    gameCtx.arc(mx + 5, my + 4, 2, 0, Math.PI * 2);
+    gameCtx.arc(mx + 2, my - 6, 2, 0, Math.PI * 2);
+    gameCtx.fill();
+  }
+}
+
 function drawMain(): void {
   const x0 = Math.floor(camera.x - viewW / TILE / 2) - 1;
   const y0 = Math.floor(camera.y - viewH / TILE / 2) - 1;
@@ -368,8 +504,25 @@ function drawMain(): void {
     }
   }
   // Decorations, then tree canopies, on top of the ground.
+  // Shadows land on the ground first, under the canopies.
+  drawTreeShadows(trees);
   for (const d of decor) drawDecoration(d.x, d.y, d.kind, d.tx, d.ty);
   for (const tr of trees) drawTree(tr.x, tr.y, tr.species, tr.tx, tr.ty);
+  // Darkness: a cool blue veil that deepens as the light falls,
+  // plus a warm orange wash at dawn and dusk. Drawn over the
+  // land, under the sky bodies so the sun and moon stay bright.
+  const light = lightLevel(minutesOfDay);
+  const dark = (1 - light) * 0.62;
+  if (dark > 0.01) {
+    gameCtx.fillStyle = `rgba(6, 10, 32, ${dark.toFixed(3)})`;
+    gameCtx.fillRect(0, 0, viewW, viewH);
+  }
+  const warm = warmFactor(minutesOfDay);
+  if (warm > 0.01) {
+    gameCtx.fillStyle = `rgba(255, 140, 60, ${(warm * 0.1).toFixed(3)})`;
+    gameCtx.fillRect(0, 0, viewW, viewH);
+  }
+  drawSky();
 }
 
 // — Minimap: a circle showing the land around the view centre. —
@@ -404,6 +557,12 @@ function drawMinimap(): void {
       miniCtx.fillStyle = flatColor(world.tileAt(tx, ty), tx, ty);
       miniCtx.fillRect(px, py, 1, 1);
     }
+  }
+  // Night dims the minimap too, inside the circular clip.
+  const miniDark = (1 - lightLevel(minutesOfDay)) * 0.6;
+  if (miniDark > 0.01) {
+    miniCtx.fillStyle = `rgba(6, 10, 32, ${miniDark.toFixed(3)})`;
+    miniCtx.fillRect(0, 0, S, S);
   }
   // View centre marker.
   miniCtx.fillStyle = '#fff';
@@ -458,10 +617,18 @@ function drawMap(): void {
       )
       .join(' · ');
     mapLegend.innerHTML = `<b>${deps.length} deposits in view.</b><br>${chips}`;
-    mapInfo.textContent = 'Tap a marker to inspect a deposit.';
+    // The hint text is only a default: a redraw (e.g. the light
+    // level changing) must never wipe an inspection result.
+    if (!mapInfoTouched) mapInfo.textContent = 'Tap a marker to inspect a deposit.';
   } else {
     mapLegend.textContent = '';
-    mapInfo.textContent = 'Turn on Elements to see every deposit in view.';
+    if (!mapInfoTouched) mapInfo.textContent = 'Turn on Elements to see every deposit in view.';
+  }
+  // Night dims the world map, same as the land.
+  const mapDark = (1 - lightLevel(minutesOfDay)) * 0.55;
+  if (mapDark > 0.01) {
+    mapCtx.fillStyle = `rgba(6, 10, 32, ${mapDark.toFixed(3)})`;
+    mapCtx.fillRect(0, 0, tiles * scale, tiles * scale);
   }
   // View centre marker, on top.
   const mx = (camera.x - ox) * scale;
@@ -492,6 +659,7 @@ function openMap(): void {
   mapCanvas.style.width = `${Math.min(340, tiles * scale)}px`;
   mapCanvas.style.height = `${Math.min(340, tiles * scale)}px`;
   mapGeom = { ox: (ccx - 3) * CHUNK_TILES, oy: (ccy - 3) * CHUNK_TILES, scale, tiles };
+  mapInfoTouched = false;
   drawMap();
   mapPanel.hidden = false;
 }
@@ -503,8 +671,13 @@ function closeMap(): void {
 function setElementsOverlay(on: boolean): void {
   showElements = on;
   elementsBtn.textContent = on ? '⛏️ Elements: On' : '⛏️ Elements: Off';
+  mapInfoTouched = false;
   if (!mapPanel.hidden) drawMap();
 }
+
+// Whether the map info line currently shows an inspection
+// result (set by tapping a tile) rather than the default hint.
+let mapInfoTouched = false;
 
 // Tap a map tile to inspect what is under it.
 mapCanvas.addEventListener('click', (e) => {
@@ -516,6 +689,7 @@ mapCanvas.addEventListener('click', (e) => {
   const el = elementAt(tx, ty, world.seed);
   const layer = rockLayerAt(tx, ty, world.seed);
   const biome = biomeAt(tx, ty, world.seed);
+  mapInfoTouched = true;
   if (el) {
     const def = elementBySymbol(el)!;
     mapInfo.textContent =
@@ -535,12 +709,19 @@ seasonBtn?.addEventListener('click', () => {
 });
 
 let last = performance.now();
+let frameCount = 0;
 function frame(now: number): void {
   const dt = Math.min(0.1, (now - last) / 1000);
   last = now;
+  frameCount++;
+  updateClock(dt);
+  updateClockText();
   stepKeys(dt);
   drawMain();
   drawMinimap();
+  // While the world map is open, repaint it now and then so its
+  // light level follows the clock instead of freezing at open.
+  if (!mapPanel.hidden && frameCount % 30 === 0) drawMap();
   requestAnimationFrame(frame);
 }
 showSeed();
@@ -592,6 +773,45 @@ requestAnimationFrame(frame);
     season = ((Math.floor(n) % 4) + 4) % 4;
     showSeed();
   },
+  time: () => ({
+    day,
+    minutes: minutesOfDay,
+    hour: Math.floor(minutesOfDay / 60),
+    minute: Math.floor(minutesOfDay % 60),
+    clock: clockString(day, minutesOfDay),
+    phase: phaseAt(minutesOfDay),
+  }),
+  setTime: (m: number) => {
+    minutesOfDay = ((Math.floor(m) % MINUTES_PER_DAY) + MINUTES_PER_DAY) % MINUTES_PER_DAY;
+    updateClockText();
+  },
+  setDay: (n: number) => {
+    day = Math.max(1, Math.floor(n));
+    updateClockText();
+  },
+  timeScale: (): number => TIME_SPEEDS[timeSpeedIdx],
+  setTimeScale: (n: number) => {
+    const idx = TIME_SPEEDS.indexOf(n);
+    if (idx >= 0) {
+      timeSpeedIdx = idx;
+      timeBtn.textContent = n === 0 ? '⏸ Paused' : `⏱ ${n}×`;
+    }
+  },
+  pause: () => {
+    timeSpeedIdx = TIME_SPEEDS.indexOf(0);
+    timeBtn.textContent = '⏸ Paused';
+  },
+  resume: () => {
+    timeSpeedIdx = 0;
+    timeBtn.textContent = '⏱ 1×';
+  },
+  lightLevel: (): number => lightLevel(minutesOfDay),
+  sunPosition: () => sunPosition(minutesOfDay),
+  moonPosition: () => moonPosition(minutesOfDay),
+  starAt: (i: number) => starAt(i),
+  shadow: () => shadowAt(minutesOfDay),
+  phase: (): Phase => phaseAt(minutesOfDay),
+  isNight: (): boolean => phaseAt(minutesOfDay) === 'night',
   camera: () => ({ x: camera.x, y: camera.y }),
   panTo: (x: number, y: number) => {
     camera = { x, y };
