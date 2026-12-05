@@ -236,7 +236,7 @@ export function biomeAt(x: number, y: number, seed: number): Biome {
   if (temp < 0.3) return 'tundra';
   // Beach is a shore strip, not an elevation band: only land just
   // above sea level AND next to water.
-  if (e < SEA_LEVEL + 0.02 && waterNeighbour(x, y, seed)) return 'beach';
+  if (e < SEA_LEVEL + 0.035 && waterNeighbour(x, y, seed)) return 'beach';
   if (e < SEA_LEVEL + 0.03 && rain > 0.6) return 'wetland';
   if (rain > 0.72 && temp >= 0.3) return 'denseForest';
   if (rain > 0.55) return 'forest';
@@ -262,16 +262,16 @@ export function baseTerrainAt(x: number, y: number, seed: number): Terrain {
   const biome = biomeAt(x, y, seed);
   if (biome === 'beach') return 'sand';
   if (waterNeighbour(x, y, seed)) return 'sand';
-  if (biome === 'mountain') return e >= 0.88 || temperatureAt(x, y, seed) < 0.3 ? 'snow' : 'rock';
+  if (biome === 'mountain') return e >= 0.93 ? 'rock' : temperatureAt(x, y, seed) < 0.3 ? 'snow' : 'rock';
   if (biome === 'snow') return 'snow';
   if (biome === 'desert') return 'sand';
   if (biome === 'wetland') return 'wetland';
   if (biome === 'tundra') return 'grass';
   if (isTreeTile(x, y, seed)) return 'tree';
   // Dry dirt patches on parched grassland.
-  if (biome === 'grassland' && rainfallAt(x, y, seed) < 0.32) {
+  if (biome === 'grassland' && rainfallAt(x, y, seed) < 0.36) {
     const dirt = fbm(x * 0.06 + 31, y * 0.06 + 17, seed ^ 0xd127, 2);
-    if (dirt > 0.6) return 'dirt';
+    if (dirt > 0.56) return 'dirt';
   }
   return 'grass';
 }
@@ -292,7 +292,7 @@ const TREE_DENSITY: Record<Biome, number> = {
   denseForest: 0.72,
   desert: 0,
   tundra: 0.04,
-  snow: 0.05,
+  snow: 0.08,
   mountain: 0.02,
   wetland: 0.14,
 };

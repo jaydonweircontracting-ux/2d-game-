@@ -6,20 +6,36 @@ A detailed 2D live world, in the spirit of the video
 at a time. This repo is that idea rebuilt as its own standalone
 2D game: a huge seeded world that lives on its own.
 
-## This pass: the world only
+## This pass: world generation
 
-- **Code** — Vite + TypeScript + Canvas 2D, clean and minimal.
-- **Terrain** — procedural, seeded, flat (no fake elevation):
-  grass with variation, clustered forests, a river that runs west
-  into the sea, sand where land meets water, dirt patches.
-- **Chunks** — the world is divided into 16×16-tile chunks. Each
-  chunk generates deterministically from the seed + its chunk
-  coordinates, so the world can be huge without generating
-  everything up front, and the same seed always builds the same
-  world.
-- **Map** — a world-map view of every chunk generated so far.
-- **Minimap** — a circular minimap in the corner showing the land
-  around the current view, updating as the view moves.
+Six systems, one rule — every tile is a pure function of
+`(seed, x, y)`, so the same seed builds exactly the same world
+and a different seed builds genuinely different geography:
+
+- **Terrain** — elevation with continents, hills, ridged
+  mountains and stepped plateaus; grass, dirt, sand, stone and
+  water; natural coastlines with sand rims and shallow shelves.
+- **Rivers and water** — rivers picked per 64-tile cell and
+  walked downhill by steepest descent into sea or lake, with
+  tributaries, flow-based width and pit lakes. Lakes, ponds,
+  wetlands and oceans (deep vs shallow water).
+- **Biomes and climate** — temperature (latitude + altitude),
+  rainfall and humidity fields drive grassland, forest, dense
+  forest, desert, tundra, snow, wetland and mountain, with
+  noise-wiggled borders. Four seasons shift the palette
+  (🍂 button, bottom right).
+- **Geology** — ore veins (copper, iron, tin, coal, gold,
+  silver) and surface rock layers, queryable per tile
+  (`window.__lr.ore(x, y)`). No mining gameplay yet.
+- **Vegetation and wildlife** — tree species per biome (oak,
+  birch, pine, spruce, palm, willow), grass tufts, bushes,
+  flowers, cacti, forest density with natural clearings, and a
+  habitat class per tile (distribution data only — no animals
+  yet).
+- **Seeds** — `test/seed-test.mjs` compares real generated data
+  (elevation grids, water masks, river paths, biome maps):
+  28/28 pass. `probe/probe-world.mjs` verifies it in a real
+  phone-sized browser: 20/20 pass.
 
 No character, no simulation, no gameplay yet — those build on
 this foundation next. No save/load in this version.

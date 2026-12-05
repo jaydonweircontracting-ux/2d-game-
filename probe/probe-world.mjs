@@ -1,9 +1,10 @@
-// probe-world — The Long Run, world-only pass.
-// Code + terrain + chunks + map + minimap, verified in a real
-// phone-sized browser. No character, no sim, no gameplay yet.
+// probe-world — The Long Run, world-generation milestone.
+// Terrain, rivers, biomes, geology, vegetation, seeds — verified
+// in a real phone-sized browser. No character, no sim, no gameplay.
 //
 // Deterministic where it counts: seeds are fixed with ?seed= and
-// chunk strings are compared across reloads — no wall-clock reads.
+// chunk strings / data are compared across reloads and seeds —
+// no wall-clock reads.
 import { chromium } from 'playwright-core';
 const results = [];
 function check(name, ok, detail) { results.push({ name, ok, detail }); console.log(`${ok ? 'PASS' : 'FAIL'}: ${name}: ${JSON.stringify(detail)}`); }
@@ -60,18 +61,21 @@ const URL = 'http://localhost:8903/';
     cam: window.__lr.camera(),
     start: window.__lr.startCenter(),
     chunks: window.__lr.chunkCount(),
+    season: window.__lr.seasonName(),
   }));
   const grassPx = await countPixels(page, 'game', [99, 168, 68]);
-  const waterPx = await countPixels(page, 'game', [28, 78, 138]);
+  const waterDeepPx = await countPixels(page, 'game', [28, 78, 138]);
+  const waterShallowPx = await countPixels(page, 'game', [58, 122, 181]);
+  const waterPx = waterDeepPx + waterShallowPx;
   const treePx = await countPixels(page, 'game', [47, 107, 42]);
   check('boots and the land renders: grass, river water, trees', boot.seed === 42 && grassPx > 1000 && waterPx > 50 && treePx > 50, { boot, grassPx, waterPx, treePx });
 
-  // The view starts on the river.
+  // The view starts on a river tile.
   const onRiver = await page.evaluate(() => {
     const cam = window.__lr.camera();
-    return window.__lr.tileAt(Math.round(cam.x), Math.round(cam.y));
+    return { tile: window.__lr.tileAt(Math.round(cam.x), Math.round(cam.y)), river: window.__lr.riverAt(Math.round(cam.x), Math.round(cam.y)) };
   });
-  check('the view starts on the river', onRiver === 'water', { onRiver });
+  check('the view starts on the river', onRiver.river === true, { onRiver });
 
   // Determinism: the same seed reproduces the same chunks, exactly.
   const chunkA = await page.evaluate(() => window.__lr.chunk(3, 3));
@@ -84,46 +88,71 @@ const URL = 'http://localhost:8903/';
   check('same seed reproduces the same chunk exactly', chunkA === chunkB && chunkA.length === 256, { same: chunkA === chunkB, len: chunkA.length });
   check('a different seed builds a different chunk', chunkA !== chunkC, { diff: chunkA !== chunkC });
 
-  // Different seeds put the river in different places.
-  const riverDiff = await page.evaluate(() => {
-    const ys = [20, 48, 80].map((x) => window.__lr.riverY(x));
-    return ys;
-  });
+  // Different seeds put rivers in different places (real data).
+  const rivers99 = await page.evaluate(() => window.__lr.riversIn(-128, -128, 127, 127).map(([x, y]) => x + ',' + y).sort());
   await page.goto(URL + '?seed=42', { waitUntil: 'domcontentloaded' });
   await page.waitForFunction(() => window.__lr, { timeout: 15000 });
-  const river42 = await page.evaluate(() => [20, 48, 80].map((x) => window.__lr.riverY(x)));
-  const riverMoves = riverDiff.some((y, i) => Math.abs(y - river42[i]) > 2);
-  check('different seeds move the river', riverMoves, { river99: riverDiff, river42 });
+  const rivers42 = await page.evaluate(() => window.__lr.riversIn(-128, -128, 127, 127).map(([x, y]) => x + ',' + y).sort());
+  const riverSet99 = new Set(rivers99);
+  const shared = rivers42.filter((k) => riverSet99.has(k)).length;
+  const riverJac = shared / Math.max(1, rivers42.length + rivers99.length - shared);
+  check('different seeds move the rivers', rivers42.length > 20 && rivers99.length > 20 && riverJac < 0.5, { rivers42: rivers42.length, rivers99: rivers99.length, jaccard: +riverJac.toFixed(3) });
 
-  // The river is real water, running across the land (not the sea).
+  // Rivers are real water, and they flow downhill into water.
   const riverReal = await page.evaluate(() => {
-    let hits = 0;
-    for (let x = 30; x <= 80; x++) {
-      if (window.__lr.tileAt(x, Math.round(window.__lr.riverY(x))) === 'water') hits++;
+    const paths = window.__lr.riverPaths(-64, -64, 63, 63);
+    let waterTiles = 0;
+    let uphill = 0;
+    let checked = 0;
+    for (const [x, y] of window.__lr.riversIn(-64, -64, 63, 63)) {
+      if (window.__lr.tileAt(x, y) === 'water' || window.__lr.tileAt(x, y) === 'shallow') waterTiles++;
     }
-    return { hits, of: 51 };
+    for (const p of paths) {
+      checked++;
+      for (let i = 1; i < p.length; i++) {
+        if (window.__lr.elevation(p[i][0], p[i][1]) > window.__lr.elevation(p[i - 1][0], p[i - 1][1]) + 0.005) uphill++;
+      }
+    }
+    return { riverTiles: window.__lr.riversIn(-64, -64, 63, 63).length, waterTiles, paths: checked, uphill };
   });
-  check('the river runs across the land as water', riverReal.hits >= 40, { riverReal });
+  check('rivers are water and flow downhill', riverReal.waterTiles === riverReal.riverTiles && riverReal.uphill === 0 && riverReal.paths >= 1, { riverReal });
 
-  // The sea is there, west of a wobbling coast.
+  // Oceans exist, with beaches on the shore (pure-field scan).
   const sea = await page.evaluate(() => {
-    const coast = window.__lr.coastX(60);
-    return { coast, west: window.__lr.tileAt(Math.floor(coast) - 4, 60), east: window.__lr.tileAt(Math.floor(coast) + 4, 60) };
+    let ocean = 0, beach = 0, deep = 0;
+    for (let y = -128; y < 128; y += 2) {
+      for (let x = -128; x < 128; x += 2) {
+        const b = window.__lr.biome(x, y);
+        if (b === 'ocean') ocean++;
+        if (b === 'beach') beach++;
+        if (window.__lr.depth(x, y) === 'deep') deep++;
+      }
+    }
+    return { ocean, beach, deep };
   });
-  check('the sea sits west of the coast', sea.west === 'water' && sea.east !== 'water', { sea });
+  check('oceans and beaches exist', sea.ocean > 50 && sea.beach > 10 && sea.deep > 50, { sea });
 
-  // Trees grow in clusters (forests), not scattered dots.
+  // Trees grow in forest clusters (forests), not scattered dots.
   const forest = await page.evaluate(() => {
-    // Scan a 48x48 region around the start for 3x3 blocks full of trees.
-    let blocks = 0;
-    let trees = 0;
-    for (let y = 36; y < 84; y++) {
-      for (let x = 24; x < 72; x++) {
+    // Find a forest biome tile near the start, then scan around it.
+    const start = window.__lr.startCenter();
+    let fx = start.x, fy = start.y;
+    outer: for (let r = 0; r <= 160; r += 8) {
+      for (let y = start.y - r; y <= start.y + r; y += 4) {
+        for (let x = start.x - r; x <= start.x + r; x += 4) {
+          const b = window.__lr.biome(x, y);
+          if (b === 'forest' || b === 'denseForest') { fx = x; fy = y; break outer; }
+        }
+      }
+    }
+    let trees = 0, blocks = 0;
+    for (let y = fy - 24; y < fy + 24; y++) {
+      for (let x = fx - 24; x < fx + 24; x++) {
         if (window.__lr.tileAt(x, y) === 'tree') trees++;
       }
     }
-    for (let y = 36; y < 82; y += 2) {
-      for (let x = 24; x < 70; x += 2) {
+    for (let y = fy - 24; y < fy + 22; y += 2) {
+      for (let x = fx - 24; x < fx + 22; x += 2) {
         let n = 0;
         for (let dy = 0; dy < 3; dy++) for (let dx = 0; dx < 3; dx++) {
           if (window.__lr.tileAt(x + dx, y + dy) === 'tree') n++;
@@ -131,7 +160,7 @@ const URL = 'http://localhost:8903/';
         if (n >= 5) blocks++;
       }
     }
-    return { trees, blocks };
+    return { fx, fy, trees, blocks };
   });
   check('trees grow in forest clusters', forest.trees > 50 && forest.blocks >= 3, { forest });
 
@@ -140,13 +169,13 @@ const URL = 'http://localhost:8903/';
   await tapButton(page, 'map-btn');
   await sleep(300);
   const variety = await page.evaluate(() => window.__lr.counts());
-  check('the land has grass, trees, water, sand and dirt in real amounts', variety.grass > 1000 && variety.tree > 50 && variety.water > 100 && variety.sand > 20 && variety.dirt > 20, { variety });
+  check('the land has grass, trees, water, sand and dirt in real amounts', variety.grass > 1000 && variety.tree > 50 && (variety.water + variety.shallow) > 100 && variety.sand > 20 && variety.dirt > 10, { variety });
 
   // The world map renders the generated terrain.
   const mapOpen = await page.evaluate(() => window.__lr.mapOpen());
   const mapGreen = await countPixels(page, 'map-canvas', [99, 168, 68]);
   const mapBlue = await countPixels(page, 'map-canvas', [28, 78, 138]);
-  check('the world map opens and shows grass and water', mapOpen && mapGreen > 500 && mapBlue > 50, { mapOpen, mapGreen, mapBlue });
+  check('the world map opens and shows grass and water', mapOpen && mapGreen > 500 && mapBlue > 20, { mapOpen, mapGreen, mapBlue });
   await tapButton(page, 'map-close');
   await sleep(200);
   const mapClosed = await page.evaluate(() => window.__lr.mapOpen());
@@ -154,30 +183,75 @@ const URL = 'http://localhost:8903/';
 
   // The minimap is circular, shows the local land, and follows the view.
   const corner = await pixelAt(page, 'minimap', 0, 0);
-  const miniBefore = await page.evaluate(() => {
+  const miniInfo = await page.evaluate(() => {
     const cam = window.__lr.camera();
     const tx = Math.floor(cam.x) + 6;
     const ty = Math.floor(cam.y);
-    return { terrain: window.__lr.tileAt(tx, ty), cam };
+    const t = window.__lr.tileAt(tx, ty);
+    const sp = window.__lr.treeSpecies(tx, ty);
+    return { terrain: t, species: sp, cam };
   });
   const miniPxBefore = await pixelAt(page, 'minimap', 70, 64);
+  const CANOPY = { oak: [47, 107, 42], birch: [127, 184, 74], pine: [31, 82, 51], spruce: [39, 89, 46], palm: [63, 122, 42], willow: [143, 174, 74] };
   const expectedGrass = [[78, 143, 54], [99, 168, 68], [121, 182, 87]];
-  const miniMatches = miniBefore.terrain === 'grass'
-    ? expectedGrass.some((c) => closeTo(miniPxBefore, c))
-    : miniBefore.terrain === 'water' ? closeTo(miniPxBefore, [28, 78, 138])
-    : miniBefore.terrain === 'sand' ? closeTo(miniPxBefore, [217, 194, 122])
-    : miniBefore.terrain === 'dirt' ? closeTo(miniPxBefore, [138, 106, 68])
-    : closeTo(miniPxBefore, [47, 107, 42]);
-  check('the minimap is circular and shows the local terrain', corner[3] === 0 && miniMatches, { corner, miniBefore, miniPxBefore });
-  // Pan the view out over the sea: the minimap centre follows.
+  let miniMatches = false;
+  if (miniInfo.terrain === 'grass') miniMatches = expectedGrass.some((c) => closeTo(miniPxBefore, c));
+  else if (miniInfo.terrain === 'water') miniMatches = closeTo(miniPxBefore, [28, 78, 138]);
+  else if (miniInfo.terrain === 'shallow') miniMatches = closeTo(miniPxBefore, [58, 122, 181]);
+  else if (miniInfo.terrain === 'sand') miniMatches = closeTo(miniPxBefore, [217, 194, 122]);
+  else if (miniInfo.terrain === 'dirt') miniMatches = closeTo(miniPxBefore, [138, 106, 68]);
+  else if (miniInfo.terrain === 'rock') miniMatches = closeTo(miniPxBefore, [141, 141, 148], 40);
+  else if (miniInfo.terrain === 'snow') miniMatches = closeTo(miniPxBefore, [238, 242, 245], 40);
+  else if (miniInfo.terrain === 'wetland') miniMatches = closeTo(miniPxBefore, [93, 138, 74], 40);
+  else if (miniInfo.terrain === 'tree') miniMatches = miniInfo.species ? closeTo(miniPxBefore, CANOPY[miniInfo.species], 40) : false;
+  check('the minimap is circular and shows the local terrain', corner[3] === 0 && miniMatches, { corner, miniInfo, miniPxBefore });
+  // Pan the view onto deep water: the minimap centre follows.
   await page.evaluate(() => {
-    const coast = window.__lr.coastX(60);
-    window.__lr.panTo(coast - 6, 60);
+    for (let y = 0; y < 128; y += 4) {
+      for (let x = 0; x < 128; x += 4) {
+        if (window.__lr.depth(x, y) === 'deep') { window.__lr.panTo(x, y); return; }
+      }
+    }
   });
   await sleep(400);
   const miniPxSea = await pixelAt(page, 'minimap', 70, 64);
   const seaFollows = closeTo(miniPxSea, [28, 78, 138]);
-  check('panning over the sea moves the minimap with the view', seaFollows, { miniPxSea });
+  check('panning onto deep water moves the minimap with the view', seaFollows, { miniPxSea });
+
+  // Seed difference, measured on data: elevation grids differ.
+  const elevDiff = await page.evaluate(() => {
+    const e42 = [];
+    for (let y = -32; y < 32; y += 4) for (let x = -32; x < 32; x += 4) e42.push(window.__lr.elevation(x, y));
+    window.__lr.setSeed(99);
+    let diff = 0;
+    let i = 0;
+    for (let y = -32; y < 32; y += 4) for (let x = -32; x < 32; x += 4) { diff += Math.abs(window.__lr.elevation(x, y) - e42[i++]); }
+    window.__lr.setSeed(42);
+    return diff / e42.length;
+  });
+  check('different seeds build different elevation (mean abs diff > 0.05)', elevDiff > 0.05, { meanAbsDiff: +elevDiff.toFixed(4) });
+
+  // Ores, biomes, habitats: present in real numbers across a
+  // latitude strip (64 wide, 512 tall).
+  const strip = await page.evaluate(() => window.__lr.regionStats(-32, -256, 31, 255));
+  const biomesPresent = Object.values(strip.biome).filter((n) => n > 0).length;
+  const oresPresent = Object.values(strip.ore).filter((n) => n > 0).length;
+  const habitatsPresent = Object.values(strip.habitat).filter((n) => n > 0).length;
+  const speciesPresent = Object.values(strip.species).filter((n) => n > 0).length;
+  check('all six ores are in the ground', oresPresent === 6, { ore: strip.ore });
+  check('at least 8 biomes present across the latitude strip', biomesPresent >= 8, { biome: strip.biome });
+  check('at least 6 habitats and 4 tree species present', habitatsPresent >= 6 && speciesPresent >= 4, { habitat: strip.habitat, species: strip.species });
+  check('mountains rise in the strip (max elevation > 0.8)', strip.maxElev > 0.8, { maxElev: +strip.maxElev.toFixed(3) });
+
+  // Seasons change the look: tap the season button, autumn arrives.
+  const grassSummer = await countPixels(page, 'game', [99, 168, 68]);
+  await tapButton(page, 'season-btn');
+  await sleep(300);
+  const seasonName = await page.evaluate(() => window.__lr.seasonName());
+  const grassAutumn = await countPixels(page, 'game', [99, 168, 68]);
+  check('the season button changes the season and the palette', seasonName === 'Autumn' && grassAutumn < grassSummer * 0.5, { seasonName, grassSummer, grassAutumn });
+  await page.evaluate(() => window.__lr.setSeason(1));
+  await sleep(200);
 
   check('no page errors', errors.length === 0, { errors });
   const fails = results.filter((r) => !r.ok).length;

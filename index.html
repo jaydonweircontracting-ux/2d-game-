@@ -27,6 +27,13 @@
         border-radius: 10px; cursor: pointer; z-index: 10;
       }
       #map-btn:active { background: rgba(255, 255, 255, 0.3); }
+      #season-btn {
+        position: fixed; right: 10px; bottom: max(12px, env(safe-area-inset-bottom));
+        padding: 12px 18px; font-size: 16px; font-weight: 600; color: #fff;
+        background: rgba(0, 0, 0, 0.5); border: 2px solid rgba(255, 255, 255, 0.45);
+        border-radius: 10px; cursor: pointer; z-index: 10;
+      }
+      #season-btn:active { background: rgba(255, 255, 255, 0.3); }
       #seed-label {
         position: fixed; bottom: max(14px, env(safe-area-inset-bottom)); left: 50%;
         transform: translateX(-50%);
@@ -58,6 +65,7 @@
     <canvas id="game"></canvas>
     <canvas id="minimap" width="128" height="128"></canvas>
     <button id="map-btn">🗺️ Map</button>
+    <button id="season-btn">🍂 Summer</button>
     <div id="seed-label"></div>
     <div id="map-panel" hidden>
       <h2>WORLD MAP</h2>

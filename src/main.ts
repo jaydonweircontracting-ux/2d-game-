@@ -1,21 +1,83 @@
 // The Long Run — the world only. A seeded, chunk-based 2D land
-// on a canvas: grass, clustered forests, a river running west
-// into the sea, sand shores, dirt patches. Drag (or WASD/arrows)
-// to pan the view. The circular minimap shows the land around the
-// view; the Map button opens the world map of every chunk
-// generated so far. No character, no sim, no gameplay yet — this
-// pass is the land, and getting it right.
-import { World, TILE, CHUNK_TILES, terrainAt, grassShade, coastXAt, riverYAt } from './world';
-import type { Terrain } from './world';
+// on a canvas: elevation with hills, mountains and plateaus,
+// rivers with tributaries flowing to sea and lake, biomes driven
+// by temperature/rainfall/humidity, ore veins and rock layers
+// under every tile, tree species per biome, and seasons that
+// shift the palette. Drag (or WASD/arrows) to pan the view. The
+// circular minimap shows the land around the view; the Map button
+// opens the world map of every chunk generated so far. No
+// character, no sim, no gameplay yet — this pass is the land,
+// and getting it right.
+import {
+  World,
+  TILE,
+  CHUNK_TILES,
+  baseTerrainAt,
+  grassShade,
+  elevationAt,
+  biomeAt,
+  temperatureAt,
+  rainfallAt,
+  humidityAt,
+  oreAt,
+  rockLayerAt,
+  treeSpeciesAt,
+  habitatAt,
+  decorationAt,
+  depthAt,
+  SEA_LEVEL,
+} from './world';
+import type { Terrain, Biome, Ore, RockLayer, TreeSpecies, Habitat, WaterDepth } from './world';
 
-const COLORS: Record<Terrain, string> = {
+// Seasons: 0 spring, 1 summer, 2 autumn, 3 winter. The palette
+// shifts with the season; the world data never changes.
+const SEASON_NAMES = ['Spring', 'Summer', 'Autumn', 'Winter'];
+let season = 1;
+
+const GRASS_SHADES: string[][] = [
+  ['#5da33f', '#6fb84e', '#4c8f33'], // spring — fresh green
+  ['#4e8f36', '#63a844', '#79b657'], // summer — deep green
+  ['#a8873a', '#b89a4a', '#c2a95a'], // autumn — dry gold
+  ['#a8b89a', '#b9c4a8', '#98a88a'], // winter — pale frost
+];
+
+const SNOW_SHADES = ['#eef2f5', '#e6ecf1', '#dde6ec'];
+
+const FLAT_COLORS: Record<Terrain, string> = {
   grass: '#63a844',
   tree: '#2f6b2a',
-  water: '#1c4e8a',
+  water: '#1c4e8a', // deep water
+  shallow: '#3a7ab5', // shallow water / rivers
   sand: '#d9c27a',
   dirt: '#8a6a44',
+  rock: '#8d8d94',
+  snow: '#eef2f5',
+  wetland: '#5d8a4a',
 };
-const GRASS_SHADES = ['#4e8f36', '#63a844', '#79b657'];
+
+// Canopy colours per species per season (autumn oak/birch vary
+// per tree by hash — picked in drawTree).
+const CANOPY: Record<TreeSpecies, [string, string, string, string]> = {
+  oak: ['#3a7a33', '#2f6b2a', '#c2702e', '#6b7a5a'],
+  birch: ['#8fbf5a', '#7fb84a', '#d8b13a', '#7a8a6a'],
+  pine: ['#27592e', '#1f5233', '#245029', '#2c4a38'],
+  spruce: ['#2c5e36', '#27592e', '#2a5530', '#33493e'],
+  palm: ['#4a8a35', '#3f7a2a', '#4a7a2a', '#4a6a3a'],
+  willow: ['#9ab854', '#8fae4a', '#c2a13a', '#7a8a5a'],
+};
+const AUTUMN_OAK = ['#c2702e', '#b8542e', '#d8a03a'];
+
+function hexRgb(hex: string): [number, number, number] {
+  return [parseInt(hex.slice(1, 3), 16), parseInt(hex.slice(3, 5), 16), parseInt(hex.slice(5, 7), 16)];
+}
+
+/** Elevation shading: higher ground reads lighter, valleys
+ * darker. Kept inside [0.86, 1.14] so the base palette still
+ * reads through. */
+function shade(hex: string, f: number): string {
+  const [r, g, b] = hexRgb(hex);
+  return `rgb(${Math.min(255, Math.round(r * f))},${Math.min(255, Math.round(g * f))},${Math.min(255, Math.round(b * f))})`;
+}
 
 function seedFromUrl(): number | null {
   const raw = new URLSearchParams(location.search).get('seed');
@@ -35,6 +97,7 @@ const mapPanel = document.getElementById('map-panel') as HTMLDivElement;
 const mapCanvas = document.getElementById('map-canvas') as HTMLCanvasElement;
 const mapCtx = mapCanvas.getContext('2d')!;
 const seedLabel = document.getElementById('seed-label') as HTMLDivElement;
+const seasonBtn = document.getElementById('season-btn') as HTMLButtonElement;
 
 let viewW = 0;
 let viewH = 0;
@@ -54,7 +117,8 @@ window.addEventListener('resize', resize);
 resize();
 
 function showSeed(): void {
-  seedLabel.textContent = `Seed ${world.seed} — drag to pan`;
+  seedLabel.textContent = `Seed ${world.seed} — ${SEASON_NAMES[season]} — drag to pan`;
+  seasonBtn.textContent = `🍂 ${SEASON_NAMES[season]}`;
 }
 
 // — Camera: drag to pan, WASD/arrows held to pan. —
@@ -90,7 +154,172 @@ function stepKeys(dt: number): void {
   if (keys.has('s') || keys.has('arrowdown')) camera.y += speed;
 }
 
-// — Main view: the visible tiles, drawn flat. —
+// — Main view: the visible tiles, drawn with elevation shading,
+// species trees and ground decoration on top. —
+
+function terrainColor(t: Terrain, x: number, y: number): string {
+  if (t === 'grass') {
+    const shades = GRASS_SHADES[season];
+    const base = shades[Math.floor(grassShade(x, y, world.seed) * 3) % 3];
+    return shade(base, 0.86 + world.elevation(x, y) * 0.28);
+  }
+  if (t === 'snow') {
+    const base = SNOW_SHADES[Math.floor(grassShade(x, y, world.seed) * 3) % 3];
+    return shade(base, 0.86 + world.elevation(x, y) * 0.28);
+  }
+  if (t === 'wetland') {
+    return shade(season === 2 ? '#8a7a3a' : season === 3 ? '#7a8a72' : '#5d8a4a', 0.86 + world.elevation(x, y) * 0.28);
+  }
+  if (t === 'dirt' || t === 'sand' || t === 'rock') {
+    return shade(FLAT_COLORS[t], 0.86 + world.elevation(x, y) * 0.28);
+  }
+  return FLAT_COLORS[t];
+}
+
+// Per-tile mottle: two deterministic speckles that break the flat
+// square edge so the ground reads as texture, not a grid.
+function mottle(px: number, py: number, tx: number, ty: number, baseHex: string, snow = false): void {
+  const h = grassShade(tx, ty, world.seed);
+  const h2 = grassShade(tx + 13, ty + 29, world.seed);
+  if (snow) {
+    // Pale blue-white flecks, never dark dirt on snow.
+    gameCtx.fillStyle = 'rgba(190, 205, 220, 0.55)';
+    if (h < 0.7) gameCtx.fillRect(px + 4 + Math.floor(h * 22), py + 5 + Math.floor(h2 * 20), 2, 2);
+    gameCtx.fillStyle = 'rgba(255, 255, 255, 0.7)';
+    if (h2 < 0.5) gameCtx.fillRect(px + 6 + Math.floor(h2 * 20), py + 8 + Math.floor(h * 18), 2, 2);
+    return;
+  }
+  if (h < 0.6) {
+    gameCtx.fillStyle = shade(baseHex, 0.82);
+    gameCtx.fillRect(px + 4 + Math.floor(h * 24), py + 5 + Math.floor(h2 * 22), 2, 2);
+  }
+  if (h2 < 0.4) {
+    gameCtx.fillStyle = shade(baseHex, 1.12);
+    gameCtx.fillRect(px + 6 + Math.floor(h2 * 22), py + 8 + Math.floor(h * 20), 2, 2);
+  }
+}
+
+// Wave glints on water: short pale dashes, hash-placed.
+function waves(px: number, py: number, tx: number, ty: number): void {
+  const h = grassShade(tx, ty, world.seed);
+  gameCtx.fillStyle = 'rgba(255, 255, 255, 0.28)';
+  gameCtx.fillRect(px + 6 + Math.floor(h * 14), py + 10 + Math.floor(h * 12), 9, 2);
+  if (h > 0.5) gameCtx.fillRect(px + 4 + Math.floor(h * 10), py + 20, 7, 2);
+}
+
+function drawTree(px: number, py: number, species: TreeSpecies, tx: number, ty: number): void {
+  const cx = px + TILE / 2;
+  const cy = py + TILE / 2;
+  let canopy = CANOPY[species][season];
+  if (season === 2 && species === 'oak') {
+    canopy = AUTUMN_OAK[Math.floor(grassShade(tx, ty, world.seed) * 3) % 3];
+  }
+  if (species === 'pine' || species === 'spruce') {
+    // Conifer: stacked triangles, dark green.
+    gameCtx.fillStyle = '#5a3d24';
+    gameCtx.fillRect(cx - 2, cy + 8, 4, 6);
+    gameCtx.fillStyle = canopy;
+    for (let i = 0; i < 3; i++) {
+      const w = 13 - i * 3;
+      const yTop = cy - 12 + i * 6;
+      gameCtx.beginPath();
+      gameCtx.moveTo(cx, yTop);
+      gameCtx.lineTo(cx - w, yTop + 11);
+      gameCtx.lineTo(cx + w, yTop + 11);
+      gameCtx.closePath();
+      gameCtx.fill();
+    }
+  } else if (species === 'palm') {
+    // Palm: thin trunk, radiating fronds.
+    gameCtx.strokeStyle = '#6b4a2b';
+    gameCtx.lineWidth = 3;
+    gameCtx.beginPath();
+    gameCtx.moveTo(cx, cy + 12);
+    gameCtx.quadraticCurveTo(cx + 3, cy, cx + 6, cy - 6);
+    gameCtx.stroke();
+    gameCtx.strokeStyle = canopy;
+    gameCtx.lineWidth = 2;
+    for (let i = 0; i < 5; i++) {
+      const a = (Math.PI * (0.15 + i * 0.175));
+      gameCtx.beginPath();
+      gameCtx.moveTo(cx + 6, cy - 6);
+      gameCtx.lineTo(cx + 6 + Math.cos(a) * 13, cy - 6 - Math.sin(a) * 9);
+      gameCtx.stroke();
+    }
+  } else if (species === 'willow') {
+    // Willow: trunk, wide drooping canopy.
+    gameCtx.fillStyle = '#5a3d24';
+    gameCtx.fillRect(cx - 2, cy + 2, 4, 10);
+    gameCtx.fillStyle = canopy;
+    gameCtx.beginPath();
+    gameCtx.ellipse(cx, cy - 2, 14, 9, 0, 0, Math.PI * 2);
+    gameCtx.fill();
+    gameCtx.fillStyle = season === 2 ? '#b89a3a' : season === 3 ? '#8a9a7a' : '#a8c45e';
+    for (let i = -2; i <= 2; i++) {
+      gameCtx.fillRect(cx + i * 5 - 1, cy + 2, 2, 7);
+    }
+  } else {
+    // Oak / birch: round canopy, pale trunk on birch. Radius varies
+    // per tree so the forest is not a row of identical lollipops.
+    const r = 11 + Math.floor(grassShade(tx, ty, world.seed) * 4);
+    gameCtx.fillStyle = species === 'birch' ? '#e8e4da' : '#6b4a2b';
+    gameCtx.fillRect(cx - 2, cy + 4, 4, 8);
+    gameCtx.fillStyle = shade(canopy, 0.85);
+    gameCtx.beginPath();
+    gameCtx.arc(cx, cy - 2, r + 1, 0, Math.PI * 2);
+    gameCtx.fill();
+    gameCtx.fillStyle = canopy;
+    gameCtx.beginPath();
+    gameCtx.arc(cx, cy - 2, r, 0, Math.PI * 2);
+    gameCtx.fill();
+    gameCtx.fillStyle = season === 3 ? '#dfe8ee' : season === 1 ? '#4e8f36' : canopy;
+    gameCtx.beginPath();
+    gameCtx.arc(cx - 4, cy - 5, 7, 0, Math.PI * 2);
+    gameCtx.fill();
+  }
+  if (season === 3 && species !== 'palm') {
+    // Snow cap on the canopy.
+    gameCtx.fillStyle = 'rgba(238, 242, 245, 0.9)';
+    gameCtx.beginPath();
+    gameCtx.arc(cx, cy - 9, 7, Math.PI, 0);
+    gameCtx.fill();
+  }
+}
+
+function drawDecoration(px: number, py: number, kind: 'tuft' | 'bush' | 'flower' | 'cactus', tx: number, ty: number): void {
+  const cx = px + TILE / 2;
+  const cy = py + TILE / 2;
+  const h = grassShade(tx, ty, world.seed);
+  if (kind === 'tuft') {
+    gameCtx.strokeStyle = season === 2 ? '#8a7a3a' : season === 3 ? '#8a9a80' : '#3f7a2e';
+    gameCtx.lineWidth = 2;
+    for (let i = -1; i <= 1; i++) {
+      gameCtx.beginPath();
+      gameCtx.moveTo(cx + i * 5, cy + 6);
+      gameCtx.lineTo(cx + i * 5 + (h > 0.5 ? 2 : -2), cy - 3);
+      gameCtx.stroke();
+    }
+  } else if (kind === 'bush') {
+    gameCtx.fillStyle = season === 2 ? '#7a5a2a' : '#2a5a26';
+    gameCtx.beginPath();
+    gameCtx.arc(cx - 4, cy + 2, 5, 0, Math.PI * 2);
+    gameCtx.arc(cx + 4, cy + 2, 5, 0, Math.PI * 2);
+    gameCtx.fill();
+  } else if (kind === 'flower') {
+    const cols = ['#e86a8a', '#e8d44a', '#f2f2f2', '#a86ae8'];
+    gameCtx.fillStyle = cols[Math.floor(h * 4) % 4];
+    gameCtx.beginPath();
+    gameCtx.arc(cx - 5, cy - 2, 2, 0, Math.PI * 2);
+    gameCtx.arc(cx + 5, cy + 3, 2, 0, Math.PI * 2);
+    gameCtx.fill();
+  } else {
+    // Cactus.
+    gameCtx.fillStyle = '#3f7a3a';
+    gameCtx.fillRect(cx - 3, cy - 8, 6, 18);
+    gameCtx.fillRect(cx - 8, cy - 2, 5, 3);
+    gameCtx.fillRect(cx + 3, cy - 4, 5, 3);
+  }
+}
 
 function drawMain(): void {
   const x0 = Math.floor(camera.x - viewW / TILE / 2) - 1;
@@ -99,41 +328,54 @@ function drawMain(): void {
   const y1 = Math.floor(camera.y + viewH / TILE / 2) + 1;
   const ox = viewW / 2 - camera.x * TILE;
   const oy = viewH / 2 - camera.y * TILE;
-  const trees: { x: number; y: number }[] = [];
+  const trees: { x: number; y: number; species: TreeSpecies; tx: number; ty: number }[] = [];
+  const decor: { x: number; y: number; kind: 'tuft' | 'bush' | 'flower' | 'cactus'; tx: number; ty: number }[] = [];
   for (let ty = y0; ty <= y1; ty++) {
     for (let tx = x0; tx <= x1; tx++) {
       const t = world.tileAt(tx, ty);
       const px = ox + tx * TILE;
       const py = oy + ty * TILE;
-      if (t === 'grass') {
-        gameCtx.fillStyle = GRASS_SHADES[Math.floor(grassShade(tx, ty, world.seed) * 3) % 3];
-      } else {
-        gameCtx.fillStyle = COLORS[t];
-      }
+      const baseHex = t === 'grass' ? GRASS_SHADES[season][Math.floor(grassShade(tx, ty, world.seed) * 3) % 3]
+        : t === 'snow' ? SNOW_SHADES[Math.floor(grassShade(tx, ty, world.seed) * 3) % 3]
+        : FLAT_COLORS[t];
+      gameCtx.fillStyle = terrainColor(t, tx, ty);
       gameCtx.fillRect(px, py, TILE + 1, TILE + 1);
-      if (t === 'tree') trees.push({ x: px, y: py });
+      if (t === 'grass' || t === 'sand' || t === 'dirt' || t === 'wetland' || t === 'rock') {
+        mottle(px, py, tx, ty, baseHex);
+      } else if (t === 'snow') {
+        mottle(px, py, tx, ty, baseHex, true);
+      } else if (t === 'water' || t === 'shallow') {
+        waves(px, py, tx, ty);
+      }
+      if (t === 'tree') {
+        const sp = treeSpeciesAt(tx, ty, world.seed);
+        if (sp) trees.push({ x: px, y: py, species: sp, tx, ty });
+      } else if (t === 'grass' || t === 'wetland' || t === 'sand') {
+        const d = decorationAt(tx, ty, world.seed);
+        if (d) decor.push({ x: px, y: py, kind: d, tx, ty });
+      }
     }
   }
-  // Tree canopies sit on top of the grass, drawn second.
-  for (const tr of trees) {
-    const cx = tr.x + TILE / 2;
-    const cy = tr.y + TILE / 2;
-    gameCtx.fillStyle = '#6b4a2b';
-    gameCtx.fillRect(cx - 2, cy + 4, 4, 8);
-    gameCtx.fillStyle = '#2f6b2a';
-    gameCtx.beginPath();
-    gameCtx.arc(cx, cy - 2, 13, 0, Math.PI * 2);
-    gameCtx.fill();
-    gameCtx.fillStyle = '#4e8f36';
-    gameCtx.beginPath();
-    gameCtx.arc(cx - 4, cy - 5, 7, 0, Math.PI * 2);
-    gameCtx.fill();
-  }
+  // Decorations, then tree canopies, on top of the ground.
+  for (const d of decor) drawDecoration(d.x, d.y, d.kind, d.tx, d.ty);
+  for (const tr of trees) drawTree(tr.x, tr.y, tr.species, tr.tx, tr.ty);
 }
 
 // — Minimap: a circle showing the land around the view centre. —
 
 const MINI_R = 64; // minimap pixels == tiles sampled around the centre
+
+function flatColor(t: Terrain, x: number, y: number): string {
+  if (t === 'grass') {
+    const shades = GRASS_SHADES[season];
+    return shades[Math.floor(grassShade(x, y, world.seed) * 3) % 3];
+  }
+  if (t === 'tree') {
+    const sp = treeSpeciesAt(x, y, world.seed);
+    return sp ? CANOPY[sp][season] : FLAT_COLORS.tree;
+  }
+  return FLAT_COLORS[t];
+}
 
 function drawMinimap(): void {
   const S = miniCanvas.width;
@@ -146,8 +388,9 @@ function drawMinimap(): void {
   const cy = Math.floor(camera.y);
   for (let py = 0; py < S; py++) {
     for (let px = 0; px < S; px++) {
-      const t = world.tileAt(cx - MINI_R + px, cy - MINI_R + py);
-      miniCtx.fillStyle = t === 'grass' ? GRASS_SHADES[Math.floor(grassShade(cx - MINI_R + px, cy - MINI_R + py, world.seed) * 3) % 3] : COLORS[t];
+      const tx = cx - MINI_R + px;
+      const ty = cy - MINI_R + py;
+      miniCtx.fillStyle = flatColor(world.tileAt(tx, ty), tx, ty);
       miniCtx.fillRect(px, py, 1, 1);
     }
   }
@@ -184,8 +427,9 @@ function openMap(): void {
   const oy = (ccy - 3) * CHUNK_TILES;
   for (let ty = 0; ty < tiles; ty++) {
     for (let tx = 0; tx < tiles; tx++) {
-      const t = world.tileAt(ox + tx, oy + ty);
-      mapCtx.fillStyle = t === 'grass' ? GRASS_SHADES[Math.floor(grassShade(ox + tx, oy + ty, world.seed) * 3) % 3] : COLORS[t];
+      const x = ox + tx;
+      const y = oy + ty;
+      mapCtx.fillStyle = flatColor(world.tileAt(x, y), x, y);
       mapCtx.fillRect(tx * scale, ty * scale, scale, scale);
     }
   }
@@ -210,6 +454,10 @@ function closeMap(): void {
 
 document.getElementById('map-btn')?.addEventListener('click', openMap);
 document.getElementById('map-close')?.addEventListener('click', closeMap);
+seasonBtn?.addEventListener('click', () => {
+  season = (season + 1) % 4;
+  showSeed();
+});
 
 let last = performance.now();
 function frame(now: number): void {
@@ -233,11 +481,33 @@ requestAnimationFrame(frame);
     showSeed();
   },
   tileAt: (x: number, y: number): Terrain => world.tileAt(x, y),
+  terrainAt: (x: number, y: number): Terrain => world.tileAt(x, y),
+  baseTerrainAt: (x: number, y: number): Terrain => baseTerrainAt(x, y, world.seed),
   chunk: (cx: number, cy: number): string => world.chunkString(cx, cy),
   chunkCount: () => world.generatedChunks(),
   counts: () => world.counts(),
-  coastX: (y: number) => coastXAt(y, world.seed),
-  riverY: (x: number) => riverYAt(x, world.seed),
+  elevation: (x: number, y: number): number => world.elevation(x, y),
+  biome: (x: number, y: number): Biome => biomeAt(x, y, world.seed),
+  temperature: (x: number, y: number): number => temperatureAt(x, y, world.seed),
+  rainfall: (x: number, y: number): number => rainfallAt(x, y, world.seed),
+  humidity: (x: number, y: number): number => humidityAt(x, y, world.seed),
+  ore: (x: number, y: number): Ore | null => oreAt(x, y, world.seed),
+  rockLayer: (x: number, y: number): RockLayer => rockLayerAt(x, y, world.seed),
+  treeSpecies: (x: number, y: number): TreeSpecies | null => treeSpeciesAt(x, y, world.seed),
+  habitat: (x: number, y: number): Habitat => habitatAt(x, y, world.seed),
+  depth: (x: number, y: number): WaterDepth => depthAt(x, y, world.seed),
+  riverAt: (x: number, y: number): boolean => world.riverAt(x, y),
+  riversIn: (x0: number, y0: number, x1: number, y1: number): Array<[number, number]> =>
+    [...world.riverTilesIn(x0, y0, x1, y1).keys()].map((k) => k.split(',').map(Number) as [number, number]),
+  riverPaths: (x0: number, y0: number, x1: number, y1: number) => world.riverPaths(x0, y0, x1, y1),
+  regionStats: (x0: number, y0: number, x1: number, y1: number) => world.regionStats(x0, y0, x1, y1),
+  seaLevel: () => SEA_LEVEL,
+  season: () => season,
+  seasonName: () => SEASON_NAMES[season],
+  setSeason: (n: number) => {
+    season = ((Math.floor(n) % 4) + 4) % 4;
+    showSeed();
+  },
   camera: () => ({ x: camera.x, y: camera.y }),
   panTo: (x: number, y: number) => {
     camera = { x, y };
@@ -250,5 +520,4 @@ requestAnimationFrame(frame);
   mapOpen: () => !mapPanel.hidden,
   openMap: () => openMap(),
   closeMap: () => closeMap(),
-  terrainAt: (x: number, y: number): Terrain => terrainAt(x, y, world.seed),
 };
