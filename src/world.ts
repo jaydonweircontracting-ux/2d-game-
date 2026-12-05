@@ -1,23 +1,88 @@
-// The land — procedural, chunk-based, seeded terrain.
-// Flat world, no fake elevation: grass with variation, clustered
-// forests, a river that runs west into the sea, sand where land
-// meets water, and dirt patches. Every tile is a pure function of
+// The land — procedural, chunk-based, seeded world generation.
+//
+// Six systems, one rule: every tile is a pure function of
 // (seed, x, y), so a chunk is the same no matter when — or in
 // what order — it is generated, and the same seed always builds
-// the same world.
+// exactly the same world.
+//
+//   1. Terrain — elevation with continents, hills, ridged
+//      mountains and stepped plateaus; grass, dirt, sand, stone
+//      and water; natural coastlines.
+//   2. Rivers — sources picked per 64-tile cell, walked downhill
+//      along the steepest descent into sea or lake, with
+//      tributaries, flow-based width, and pit lakes.
+//   3. Biomes/climate — temperature (latitude + altitude),
+//      rainfall and humidity fields drive grassland, forest,
+//      dense forest, desert, tundra, snow, wetland and mountain,
+//      with noise-perturbed borders (no hard straight edges).
+//   4. Geology — mountain formations from the elevation model,
+//      ore veins (copper, iron, tin, coal, gold, silver) and
+//      surface rock layers, all queryable per tile.
+//   5. Vegetation/wildlife — tree species per biome, grass,
+//      bushes, flowers, forest density with natural clearings,
+//      and a habitat class per tile (distribution data only —
+//      nothing is simulated or rendered as animals yet).
+//   6. Seeds — same seed = byte-identical world; different seed
+//      = genuinely different geography (coasts, rivers,
+//      mountains, lakes and biomes all move). See
+//      test/seed-test.mjs, which compares real generated data.
 
 export const TILE = 32;
 export const CHUNK_TILES = 16;
 
-export type Terrain = 'grass' | 'tree' | 'water' | 'sand' | 'dirt';
+export type Terrain =
+  | 'grass'
+  | 'tree'
+  | 'water' // deep water
+  | 'shallow' // shallow water (shelf, lake edge, river)
+  | 'sand'
+  | 'dirt'
+  | 'rock'
+  | 'snow'
+  | 'wetland';
+
+export type Biome =
+  | 'ocean'
+  | 'lake'
+  | 'beach'
+  | 'grassland'
+  | 'forest'
+  | 'denseForest'
+  | 'desert'
+  | 'tundra'
+  | 'snow'
+  | 'mountain'
+  | 'wetland';
+
+export type Ore = 'copper' | 'iron' | 'tin' | 'coal' | 'gold' | 'silver';
+export type RockLayer = 'topsoil' | 'clay' | 'sandstone' | 'basalt' | 'granite';
+export type TreeSpecies = 'oak' | 'birch' | 'pine' | 'spruce' | 'palm' | 'willow';
+export type Habitat =
+  | 'ocean'
+  | 'freshwater'
+  | 'shore'
+  | 'plains'
+  | 'woodland'
+  | 'desert'
+  | 'tundra'
+  | 'alpine'
+  | 'wetland';
+export type WaterDepth = 'deep' | 'shallow' | 'land';
 
 const CODE: Record<Terrain, string> = {
   grass: 'G',
   tree: 'T',
   water: 'W',
+  shallow: 'w',
   sand: 'S',
   dirt: 'D',
+  rock: 'R',
+  snow: 'N',
+  wetland: 'M',
 };
+
+/** Sea level on the 0..1 elevation scale. */
+export const SEA_LEVEL = 0.4;
 
 /** mulberry32 — the same small seeded RNG Hollowvale uses. */
 export function mulberry32(seed: number): () => number {
@@ -38,7 +103,16 @@ function hash2(ix: number, iy: number, seed: number): number {
   return (h >>> 0) / 4294967296;
 }
 
+function clamp01(v: number): number {
+  return v < 0 ? 0 : v > 1 ? 1 : v;
+}
+
 function smooth(t: number): number {
+  return t * t * (3 - 2 * t);
+}
+
+function smoothstep(a: number, b: number, v: number): number {
+  const t = clamp01((v - a) / (b - a));
   return t * t * (3 - 2 * t);
 }
 
@@ -72,54 +146,133 @@ function fbm(x: number, y: number, seed: number, octaves = 3): number {
   return sum / norm;
 }
 
-// — Global landforms: each is a smooth function of one axis, so
-// it is continuous across chunk borders by construction. —
+// — Elevation —
 
-/** The sea's eastern edge at row y: water west of this line. */
-export function coastXAt(y: number, seed: number): number {
-  return 6 + fbm(y * 0.02, 3.7, seed ^ 0xc0a57) * 14;
+function continentAt(x: number, y: number, seed: number): number {
+  return fbm(x * 0.016 + 13.7, y * 0.016 + 7.1, seed ^ 0xc041, 3);
 }
 
-/** The river's centre row at column x: it runs west into the sea. */
-export function riverYAt(x: number, seed: number): number {
-  return 60 + (fbm(x * 0.015, 7.3, seed ^ 0x1e2) - 0.5) * 50;
+function basinAt(x: number, y: number, seed: number): number {
+  return fbm(x * 0.004 + 4.4, y * 0.004 + 8.8, seed ^ 0x0cea, 2);
 }
 
-function riverHalfWidth(x: number, seed: number): number {
-  return 1.1 + fbm(x * 0.05, 11.1, seed ^ 0x6e9) * 0.9;
+/** Elevation, 0..1. Pure function of (seed, x, y).
+ * Components are contrast-stretched first: raw value-noise fbm
+ * clusters too tightly around 0.5 (sd ~0.13) to give real relief,
+ * so each field is stretched to sd ~0.2 before it is weighted. */
+export function elevationAt(x: number, y: number, seed: number): number {
+  const stretch = (v: number): number => clamp01((v - 0.5) * 1.8 + 0.5);
+  const continent = stretch(continentAt(x, y, seed));
+  const hills = stretch(fbm(x * 0.04 + 3.1, y * 0.04 + 9.4, seed ^ 0x1111, 3));
+  const ridgeN = stretch(fbm(x * 0.03 + 5.5, y * 0.03 + 2.2, seed ^ 0x1d6, 3));
+  const ridge = 1 - Math.abs(2 * ridgeN - 1);
+  const mountain =
+    smoothstep(0.58, 0.78, ridge) * smoothstep(0.55, 0.72, continent);
+  let e = 0.14 + continent * 0.52 + hills * 0.18 + mountain * 0.38;
+  // Ocean basins: where the broad basin field runs low, the land
+  // drops well below sea level — big coherent oceans, not speckle.
+  const basin = basinAt(x, y, seed);
+  if (basin < 0.42) e -= Math.min(0.12, (0.42 - basin) * 0.5);
+  // Plateaus: gentle stair-stepping on high land.
+  if (e > 0.62) e = e * 0.7 + (Math.floor(e * 7) / 7) * 0.3;
+  return clamp01(e);
 }
 
-/** Water test without the sand rule: sea west of the coast, or
- * inside the river. Used by the shore check below. */
-function isWater(x: number, y: number, seed: number): boolean {
-  return x < coastXAt(y, seed) || Math.abs(y - riverYAt(x, seed)) <= riverHalfWidth(x, seed);
+/** True for water that belongs to an ocean basin (vs a lake). */
+export function isOceanWater(x: number, y: number, seed: number): boolean {
+  return basinAt(x, y, seed) < 0.42;
+}
+
+/** Water depth class: deep sea/lake, shallow shelf/edge, or land. */
+export function depthAt(x: number, y: number, seed: number): WaterDepth {
+  const e = elevationAt(x, y, seed);
+  if (e < SEA_LEVEL - 0.07) return 'deep';
+  if (e < SEA_LEVEL) return 'shallow';
+  return 'land';
+}
+
+// — Climate —
+
+/** The warm belt's centre row — moves with the seed. */
+export function equatorY(seed: number): number {
+  return (hash2(0, 0, seed ^ 0xe9a7) - 0.5) * 240;
+}
+
+export function temperatureAt(x: number, y: number, seed: number): number {
+  const e = elevationAt(x, y, seed);
+  const lat = Math.abs(y - equatorY(seed)) / 360;
+  const noise = (fbm(x * 0.01 + 2.2, y * 0.01 + 6.6, seed ^ 0x7e9, 2) - 0.5) * 0.3;
+  return clamp01(1 - lat * 1.5 - Math.max(0, e - 0.45) * 1.1 + noise);
+}
+
+export function rainfallAt(x: number, y: number, seed: number): number {
+  const broad = fbm(x * 0.012 + 11.1, y * 0.012 + 6.6, seed ^ 0x9a1, 3);
+  const fine = fbm(x * 0.03 + 1.3, y * 0.03 + 8.9, seed ^ 0x9a2, 2);
+  return clamp01(broad * 0.8 + fine * 0.2);
+}
+
+export function humidityAt(x: number, y: number, seed: number): number {
+  const fine = fbm(x * 0.015 + 5.5, y * 0.015 + 3.3, seed ^ 0x11, 2);
+  return clamp01(rainfallAt(x, y, seed) * 0.65 + fine * 0.35);
+}
+
+// — Biomes —
+
+/** The biome of one tile. Water biomes come from the basin field;
+ * land biomes from temperature + rainfall + elevation, with the
+ * decision borders perturbed by noise so they wander naturally
+ * instead of drawing hard straight lines. */
+export function biomeAt(x: number, y: number, seed: number): Biome {
+  const e = elevationAt(x, y, seed);
+  if (e < SEA_LEVEL) return isOceanWater(x, y, seed) ? 'ocean' : 'lake';
+  const temp =
+    temperatureAt(x, y, seed) +
+    (fbm(x * 0.05 + 4.4, y * 0.05 + 2.2, seed ^ 0xb1, 2) - 0.5) * 0.15;
+  const rain =
+    rainfallAt(x, y, seed) +
+    (fbm(x * 0.05 + 9.9, y * 0.05 + 7.7, seed ^ 0xb2, 2) - 0.5) * 0.15;
+  if (e >= 0.82) return 'mountain';
+  if (temp < 0.16) return 'snow';
+  if (temp < 0.3) return 'tundra';
+  // Beach is a shore strip, not an elevation band: only land just
+  // above sea level AND next to water.
+  if (e < SEA_LEVEL + 0.02 && waterNeighbour(x, y, seed)) return 'beach';
+  if (e < SEA_LEVEL + 0.03 && rain > 0.6) return 'wetland';
+  if (rain > 0.72 && temp >= 0.3) return 'denseForest';
+  if (rain > 0.55) return 'forest';
+  if (temp > 0.62 && rain < 0.38) return 'desert';
+  return 'grassland';
 }
 
 /** A land tile counts as shore if a cardinal neighbour is water. */
-function terrainAtWaterNeighbour(x: number, y: number, seed: number): boolean {
-  return isWater(x - 1, y, seed) || isWater(x + 1, y, seed) || isWater(x, y - 1, seed) || isWater(x, y + 1, seed);
+function waterNeighbour(x: number, y: number, seed: number): boolean {
+  return (
+    elevationAt(x - 1, y, seed) < SEA_LEVEL ||
+    elevationAt(x + 1, y, seed) < SEA_LEVEL ||
+    elevationAt(x, y - 1, seed) < SEA_LEVEL ||
+    elevationAt(x, y + 1, seed) < SEA_LEVEL
+  );
 }
 
-/** The terrain of one tile — a pure function of (seed, x, y). */
-export function terrainAt(x: number, y: number, seed: number): Terrain {
-  // Sea, west of a wobbling coastline.
-  if (x < coastXAt(y, seed)) return 'water';
-  // River, running west into the sea.
-  if (Math.abs(y - riverYAt(x, seed)) <= riverHalfWidth(x, seed)) return 'water';
-  // Sand where land meets water.
-  if (terrainAtWaterNeighbour(x, y, seed)) return 'sand';
-  // Forest: two scales of one moisture field. The mid-frequency
-  // layer draws the groves — patches about a dozen tiles across,
-  // so every view holds some trees and no view is a bare stretch.
-  // The slow layer only moves the threshold: where it runs high
-  // the groves join into a real forest, where it runs low they
-  // stay as scattered copses.
-  const grove = fbm(x * 0.08 + 51, y * 0.08 + 23, seed ^ 0xc0e5);
-  const forest = fbm(x * 0.02, y * 0.02, seed ^ 0xf0e57);
-  if (grove > 0.6 - (forest - 0.5) * 0.25 && hash2(x, y, seed ^ 0x7a55) < 0.85) return 'tree';
-  // Dirt patches.
-  const dirt = fbm(x * 0.05 + 31, y * 0.05 + 17, seed ^ 0xd127);
-  if (dirt > 0.62) return 'dirt';
+/** Base terrain without rivers — the river overlay is applied by
+ * the World class (rivers need the cached river systems). */
+export function baseTerrainAt(x: number, y: number, seed: number): Terrain {
+  const e = elevationAt(x, y, seed);
+  if (e < SEA_LEVEL) return e < SEA_LEVEL - 0.07 ? 'water' : 'shallow';
+  const biome = biomeAt(x, y, seed);
+  if (biome === 'beach') return 'sand';
+  if (waterNeighbour(x, y, seed)) return 'sand';
+  if (biome === 'mountain') return e >= 0.88 || temperatureAt(x, y, seed) < 0.3 ? 'snow' : 'rock';
+  if (biome === 'snow') return 'snow';
+  if (biome === 'desert') return 'sand';
+  if (biome === 'wetland') return 'wetland';
+  if (biome === 'tundra') return 'grass';
+  if (isTreeTile(x, y, seed)) return 'tree';
+  // Dry dirt patches on parched grassland.
+  if (biome === 'grassland' && rainfallAt(x, y, seed) < 0.32) {
+    const dirt = fbm(x * 0.06 + 31, y * 0.06 + 17, seed ^ 0xd127, 2);
+    if (dirt > 0.6) return 'dirt';
+  }
   return 'grass';
 }
 
@@ -128,12 +281,394 @@ export function grassShade(x: number, y: number, seed: number): number {
   return hash2(x, y, seed ^ 0x6a55);
 }
 
+// — Vegetation —
+
+const TREE_DENSITY: Record<Biome, number> = {
+  ocean: 0,
+  lake: 0,
+  beach: 0.06,
+  grassland: 0.1,
+  forest: 0.42,
+  denseForest: 0.72,
+  desert: 0,
+  tundra: 0.04,
+  snow: 0.05,
+  mountain: 0.02,
+  wetland: 0.14,
+};
+
+/** Is this tile a tree? Density by biome, groves from a
+ * mid-frequency field, and a slow clearing field that opens
+ * natural clearings inside forests. */
+export function isTreeTile(x: number, y: number, seed: number): boolean {
+  const biome = biomeAt(x, y, seed);
+  const density = TREE_DENSITY[biome];
+  if (density <= 0) return false;
+  if (elevationAt(x, y, seed) < SEA_LEVEL) return false;
+  const grove = fbm(x * 0.06 + 51, y * 0.06 + 23, seed ^ 0x6e9, 2);
+  const clearing = fbm(x * 0.015 + 9, y * 0.015 + 4, seed ^ 0xc1ea, 2);
+  const clearingFactor = clearing > 0.42 ? 1 : 0.25;
+  return hash2(x, y, seed ^ 0x7e55) < density * (0.55 + grove * 0.9) * clearingFactor;
+}
+
+/** The tree species on a tree tile, by biome. Null elsewhere. */
+export function treeSpeciesAt(x: number, y: number, seed: number): TreeSpecies | null {
+  if (!isTreeTile(x, y, seed)) return null;
+  const biome = biomeAt(x, y, seed);
+  const r = hash2(x, y, seed ^ 0x7e9);
+  switch (biome) {
+    case 'tundra':
+    case 'snow':
+      return r < 0.7 ? 'spruce' : 'pine';
+    case 'wetland':
+      return r < 0.8 ? 'willow' : 'oak';
+    case 'beach':
+      return r < 0.8 ? 'palm' : 'oak';
+    case 'mountain':
+      return 'pine';
+    case 'forest':
+    case 'denseForest':
+      return r < 0.6 ? 'oak' : 'birch';
+    default:
+      return r < 0.75 ? 'oak' : 'birch';
+  }
+}
+
+/** Ground decoration on a land tile: grass tufts, bushes, flowers,
+ * or nothing. Cosmetic only — the renderer draws these on top. */
+export function decorationAt(x: number, y: number, seed: number): 'tuft' | 'bush' | 'flower' | 'cactus' | null {
+  const biome = biomeAt(x, y, seed);
+  const e = elevationAt(x, y, seed);
+  if (e < SEA_LEVEL) return null;
+  if (isTreeTile(x, y, seed)) return null;
+  const r = hash2(x, y, seed ^ 0xdecc);
+  if (biome === 'desert') return r < 0.06 ? 'cactus' : null;
+  if (biome === 'snow' || biome === 'mountain') return null;
+  if (biome === 'wetland') return r < 0.12 ? 'bush' : r < 0.2 ? 'tuft' : null;
+  if (r < 0.1) return 'bush';
+  if (r < 0.2) return 'flower';
+  if (r < 0.45) return 'tuft';
+  return null;
+}
+
+// — Geology —
+
+function veinAt(x: number, y: number, seed: number, oreSeed: number, ox: number, oy: number): number {
+  return fbm(x * 0.045 + ox, y * 0.045 + oy, seed ^ oreSeed, 2);
+}
+
+/** The ore deposit under a tile, if any. Veins are blobby fbm
+ * fields; rarer ores win over common ones where they overlap.
+ * Queryable per tile — no mining gameplay yet. */
+export function oreAt(x: number, y: number, seed: number): Ore | null {
+  const e = elevationAt(x, y, seed);
+  if (e < SEA_LEVEL) return null;
+  if (e > 0.62 && veinAt(x, y, seed, 0x601d, 3.3, 7.7) > 0.71) return 'gold';
+  if (veinAt(x, y, seed, 0x511e, 9.1, 2.2) > 0.7) return 'silver';
+  if (e > 0.5 && veinAt(x, y, seed, 0x190, 5.5, 1.1) > 0.67) return 'iron';
+  if (e < 0.65 && veinAt(x, y, seed, 0xc0e, 8.8, 4.4) > 0.67) return 'copper';
+  if (veinAt(x, y, seed, 0x71, 2.2, 6.6) > 0.69) return 'tin';
+  if (veinAt(x, y, seed, 0xc04, 7.7, 9.9) > 0.64) return 'coal';
+  return null;
+}
+
+/** Surface rock layer — a proxy for the soil/rock strata under
+ * the tile, driven by elevation. */
+export function rockLayerAt(x: number, y: number, seed: number): RockLayer {
+  const e = elevationAt(x, y, seed);
+  if (e > 0.78) return 'granite';
+  if (e > 0.6) return 'basalt';
+  if (e > 0.48) return 'sandstone';
+  if (e > SEA_LEVEL + 0.05) return 'clay';
+  return 'topsoil';
+}
+
+// — Wildlife distribution (data only) —
+
+/** Habitat class of a tile — where wildlife of each kind lives.
+ * No animals are rendered or simulated yet; this is the
+ * distribution data the wildlife pass will build on. */
+export function habitatAt(x: number, y: number, seed: number): Habitat {
+  const e = elevationAt(x, y, seed);
+  if (e < SEA_LEVEL) return isOceanWater(x, y, seed) ? 'ocean' : 'freshwater';
+  const biome = biomeAt(x, y, seed);
+  switch (biome) {
+    case 'beach':
+      return 'shore';
+    case 'forest':
+    case 'denseForest':
+    case 'wetland':
+      return biome === 'wetland' ? 'wetland' : 'woodland';
+    case 'desert':
+      return 'desert';
+    case 'tundra':
+    case 'snow':
+      return 'tundra';
+    case 'mountain':
+      return 'alpine';
+    default:
+      return 'plains';
+  }
+}
+
+// — Rivers —
+//
+// A river is born in one 64-tile source cell: the highest of 24
+// seeded candidate points, if it stands above sea level + 0.14.
+// From there it walks downhill by steepest descent (8 neighbours,
+// a memoised elevation lookup) until it reaches the sea or a
+// lake, or it strands in a pit — in which case a small lake pools
+// around the pit. One or two tributaries start near the upper
+// stem and walk downhill the same way. A river system depends
+// only on (seed, cell), so every chunk that can see it builds the
+// same river tiles; systems are cached per World, never
+// recomputed. A river can run at most ~160 tiles, so a chunk only
+// needs the systems of cells within RIVER_REACH of its bounds.
+
+export const RIVER_CELL = 64;
+export const RIVER_REACH = 200;
+const MAX_WALK = 160;
+const MAX_TRIBUTARY = 80;
+
+interface RiverSystem {
+  /** "x,y" -> flow count (how many paths pass through). */
+  tiles: Map<string, number>;
+  /** "x,y" of pit lakes. */
+  lakes: Set<string>;
+  /** Main stems + tributaries, in flow order, for tests/probes. */
+  paths: Array<Array<[number, number]>>;
+}
+
+const keyOf = (x: number, y: number): string => `${x},${y}`;
+
+function walkDownhill(
+  seed: number,
+  sx: number,
+  sy: number,
+  maxSteps: number,
+  memo: Map<string, number>,
+  stopAt: (x: number, y: number) => boolean,
+): Array<[number, number]> {
+  const elev = (x: number, y: number): number => {
+    const k = keyOf(x, y);
+    let v = memo.get(k);
+    if (v === undefined) {
+      v = elevationAt(x, y, seed);
+      memo.set(k, v);
+    }
+    return v;
+  };
+  const path: Array<[number, number]> = [[sx, sy]];
+  let x = sx;
+  let y = sy;
+  for (let step = 0; step < maxSteps; step++) {
+    const here = elev(x, y);
+    if (here < SEA_LEVEL) break; // reached the sea or a lake
+    if (stopAt(x, y)) break;
+    let bestX = x;
+    let bestY = y;
+    let bestE = here;
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        if (dx === 0 && dy === 0) continue;
+        const e = elev(x + dx, y + dy);
+        if (e < bestE - 1e-9) {
+          bestE = e;
+          bestX = x + dx;
+          bestY = y + dy;
+        }
+      }
+    }
+    if (bestX === x && bestY === y) break; // pit — a lake pools here
+    x = bestX;
+    y = bestY;
+    path.push([x, y]);
+  }
+  return path;
+}
+
+function makeLake(
+  seed: number,
+  px: number,
+  py: number,
+  memo: Map<string, number>,
+): Set<string> {
+  const elev = (x: number, y: number): number => {
+    const k = keyOf(x, y);
+    let v = memo.get(k);
+    if (v === undefined) {
+      v = elevationAt(x, y, seed);
+      memo.set(k, v);
+    }
+    return v;
+  };
+  const pitE = elev(px, py);
+  const lake = new Set<string>();
+  const queue: Array<[number, number]> = [[px, py]];
+  lake.add(keyOf(px, py));
+  while (queue.length > 0 && lake.size < 60) {
+    const [cx, cy] = queue.pop()!;
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        if (dx === 0 && dy === 0) continue;
+        const nx = cx + dx;
+        const ny = cy + dy;
+        if (Math.abs(nx - px) > 10 || Math.abs(ny - py) > 10) continue;
+        const k = keyOf(nx, ny);
+        if (lake.has(k)) continue;
+        const e = elev(nx, ny);
+        if (e < SEA_LEVEL || e > pitE + 0.03) continue;
+        lake.add(k);
+        queue.push([nx, ny]);
+      }
+    }
+  }
+  return lake;
+}
+
+function generateRiverSystem(seed: number, cellX: number, cellY: number): RiverSystem {
+  const system: RiverSystem = { tiles: new Map(), lakes: new Set(), paths: [] };
+  const cellSeed = (hash2(cellX, cellY, seed ^ 0x91e9) * 2147483647) | 0;
+  const rng = mulberry32(cellSeed);
+  // Not every cell gets a river.
+  if (rng() > 0.7) return system;
+  const memo = new Map<string, number>();
+  // Highest of 24 seeded candidate points in the cell.
+  let sx = 0;
+  let sy = 0;
+  let bestE = -1;
+  for (let i = 0; i < 24; i++) {
+    const x = cellX * RIVER_CELL + Math.floor(rng() * RIVER_CELL);
+    const y = cellY * RIVER_CELL + Math.floor(rng() * RIVER_CELL);
+    const e = elevationAt(x, y, seed);
+    if (e > bestE) {
+      bestE = e;
+      sx = x;
+      sy = y;
+    }
+  }
+  if (bestE < SEA_LEVEL + 0.14) return system;
+  const addPath = (path: Array<[number, number]>): void => {
+    for (const [x, y] of path) {
+      const k = keyOf(x, y);
+      system.tiles.set(k, (system.tiles.get(k) ?? 0) + 1);
+    }
+    system.paths.push(path);
+  };
+  const main = walkDownhill(seed, sx, sy, MAX_WALK, memo, () => false);
+  addPath(main);
+  // Pit at the end of the main stem? Pool a lake there.
+  const [lx, ly] = main[main.length - 1];
+  if (elevationAt(lx, ly, seed) >= SEA_LEVEL) {
+    for (const k of makeLake(seed, lx, ly, memo)) system.lakes.add(k);
+  }
+  // Tributaries: start near the upper stem, walk downhill, join
+  // the stem (or the sea) on their own.
+  const tribCount = 1 + Math.floor(rng() * 2);
+  for (let t = 0; t < tribCount && main.length > 8; t++) {
+    const idx = Math.floor(rng() * Math.floor(main.length * 0.66)) + 2;
+    const [bx, by] = main[idx];
+    const [px, py] = main[Math.min(idx + 1, main.length - 1)];
+    // Perpendicular offset from the stem direction.
+    const dx = px - bx;
+    const dy = py - by;
+    const off = 3 + Math.floor(rng() * 4);
+    const side = rng() < 0.5 ? 1 : -1;
+    const tx = bx + -dy * off * side;
+    const ty = by + dx * off * side;
+    const trib = walkDownhill(seed, tx, ty, MAX_TRIBUTARY, memo, (x, y) =>
+      system.tiles.has(keyOf(x, y)),
+    );
+    if (trib.length > 4) addPath(trib);
+  }
+  return system;
+}
+
 export class World {
   readonly seed: number;
   private chunks = new Map<string, Terrain[][]>();
+  private riverCache = new Map<string, RiverSystem>();
+  private elevCache = new Map<string, number>();
 
   constructor(seed: number) {
     this.seed = seed;
+  }
+
+  /** Elevation with a per-World memo (render shading calls it
+   * every frame for the same tiles). */
+  elevation(x: number, y: number): number {
+    const k = keyOf(x, y);
+    let v = this.elevCache.get(k);
+    if (v === undefined) {
+      v = elevationAt(x, y, this.seed);
+      this.elevCache.set(k, v);
+    }
+    return v;
+  }
+
+  private riverSystem(cellX: number, cellY: number): RiverSystem {
+    const k = keyOf(cellX, cellY);
+    let s = this.riverCache.get(k);
+    if (!s) {
+      s = generateRiverSystem(this.seed, cellX, cellY);
+      this.riverCache.set(k, s);
+    }
+    return s;
+  }
+
+  /** River systems whose rivers could reach the given bounds. */
+  private systemsFor(x0: number, y0: number, x1: number, y1: number): RiverSystem[] {
+    const out: RiverSystem[] = [];
+    const c0x = Math.floor((x0 - RIVER_REACH) / RIVER_CELL);
+    const c1x = Math.floor((x1 + RIVER_REACH) / RIVER_CELL);
+    const c0y = Math.floor((y0 - RIVER_REACH) / RIVER_CELL);
+    const c1y = Math.floor((y1 + RIVER_REACH) / RIVER_CELL);
+    for (let cy = c0y; cy <= c1y; cy++) {
+      for (let cx = c0x; cx <= c1x; cx++) out.push(this.riverSystem(cx, cy));
+    }
+    return out;
+  }
+
+  /** River + lake water tiles in a region: "x,y" -> flow.
+   * Busy stretches (flow >= 2) widen by one tile to the side. */
+  riverTilesIn(x0: number, y0: number, x1: number, y1: number): Map<string, number> {
+    const out = new Map<string, number>();
+    for (const s of this.systemsFor(x0, y0, x1, y1)) {
+      for (const [k, flow] of s.tiles) {
+        const [x, y] = k.split(',').map(Number);
+        if (x < x0 || x > x1 || y < y0 || y > y1) continue;
+        out.set(k, flow);
+        if (flow >= 2) {
+          // Widen to one deterministic side.
+          const side = hash2(x, y, this.seed ^ 0x1d) < 0.5 ? 1 : -1;
+          const wk = keyOf(x + side, y);
+          if (!out.has(wk)) out.set(wk, 1);
+        }
+      }
+      for (const k of s.lakes) {
+        const [x, y] = k.split(',').map(Number);
+        if (x < x0 || x > x1 || y < y0 || y > y1) continue;
+        if (!out.has(k)) out.set(k, 0);
+      }
+    }
+    return out;
+  }
+
+  /** Is this tile river/lake water from a river system? */
+  riverAt(x: number, y: number): boolean {
+    return this.riverTilesIn(x, y, x, y).size > 0;
+  }
+
+  /** River paths (in flow order) clipped to a region. */
+  riverPaths(x0: number, y0: number, x1: number, y1: number): Array<Array<[number, number]>> {
+    const out: Array<Array<[number, number]>> = [];
+    for (const s of this.systemsFor(x0, y0, x1, y1)) {
+      for (const path of s.paths) {
+        const clipped = path.filter(([x, y]) => x >= x0 && x <= x1 && y >= y0 && y <= y1);
+        if (clipped.length >= 4) out.push(clipped);
+      }
+    }
+    return out;
   }
 
   tileAt(x: number, y: number): Terrain {
@@ -148,11 +683,20 @@ export class World {
     const key = `${cx},${cy}`;
     const cached = this.chunks.get(key);
     if (cached) return cached;
+    const x0 = cx * CHUNK_TILES;
+    const y0 = cy * CHUNK_TILES;
+    const rivers = this.riverTilesIn(x0, y0, x0 + CHUNK_TILES - 1, y0 + CHUNK_TILES - 1);
     const rows: Terrain[][] = [];
     for (let ty = 0; ty < CHUNK_TILES; ty++) {
       const row: Terrain[] = [];
       for (let tx = 0; tx < CHUNK_TILES; tx++) {
-        row.push(terrainAt(cx * CHUNK_TILES + tx, cy * CHUNK_TILES + ty, this.seed));
+        const x = x0 + tx;
+        const y = y0 + ty;
+        if (rivers.has(keyOf(x, y))) {
+          row.push(elevationAt(x, y, this.seed) < SEA_LEVEL - 0.07 ? 'water' : 'shallow');
+        } else {
+          row.push(baseTerrainAt(x, y, this.seed));
+        }
       }
       rows.push(row);
     }
@@ -160,16 +704,31 @@ export class World {
     return rows;
   }
 
-  /** A chunk as one 256-character string (G/T/W/S/D), row-major. */
+  /** A chunk as one 256-character string (G/T/W/w/S/D/R/N/M), row-major. */
   chunkString(cx: number, cy: number): string {
     return this.chunk(cx, cy)
       .map((row) => row.map((t) => CODE[t]).join(''))
       .join('');
   }
 
-  /** Where the view starts: on the river, east of the sea. */
+  /** Where the view starts: on a river tile near the origin if
+   * one exists, else on any water tile, else plain land. */
   startCenter(): { x: number; y: number } {
-    return { x: 48, y: Math.round(riverYAt(48, this.seed)) };
+    for (let r = 0; r <= 120; r += 8) {
+      for (let y = 48 - r; y <= 48 + r; y += 4) {
+        for (let x = 48 - r; x <= 48 + r; x += 4) {
+          if (this.riverAt(x, y)) return { x, y };
+        }
+      }
+    }
+    for (let r = 0; r <= 120; r += 8) {
+      for (let y = 48 - r; y <= 48 + r; y += 4) {
+        for (let x = 48 - r; x <= 48 + r; x += 4) {
+          if (elevationAt(x, y, this.seed) < SEA_LEVEL) return { x, y };
+        }
+      }
+    }
+    return { x: 48, y: 48 };
   }
 
   generatedChunks(): number {
@@ -178,12 +737,104 @@ export class World {
 
   /** Terrain counts across every chunk generated so far. */
   counts(): Record<Terrain, number> {
-    const out: Record<Terrain, number> = { grass: 0, tree: 0, water: 0, sand: 0, dirt: 0 };
+    const out: Record<Terrain, number> = {
+      grass: 0,
+      tree: 0,
+      water: 0,
+      shallow: 0,
+      sand: 0,
+      dirt: 0,
+      rock: 0,
+      snow: 0,
+      wetland: 0,
+    };
     for (const rows of this.chunks.values()) {
       for (const row of rows) {
         for (const t of row) out[t]++;
       }
     }
     return out;
+  }
+
+  /** Region statistics: generate every chunk in a tile rect and
+   * summarise terrain, biomes, ores, species, habitats, rivers
+   * and elevation. Used by probes and the seed test. */
+  regionStats(x0: number, y0: number, x1: number, y1: number): {
+    terrain: Record<Terrain, number>;
+    biome: Record<Biome, number>;
+    ore: Record<Ore, number>;
+    species: Record<TreeSpecies, number>;
+    habitat: Record<Habitat, number>;
+    riverTiles: number;
+    maxElev: number;
+    minElev: number;
+    tiles: number;
+  } {
+    const terrain: Record<Terrain, number> = {
+      grass: 0,
+      tree: 0,
+      water: 0,
+      shallow: 0,
+      sand: 0,
+      dirt: 0,
+      rock: 0,
+      snow: 0,
+      wetland: 0,
+    };
+    const biome: Record<Biome, number> = {
+      ocean: 0,
+      lake: 0,
+      beach: 0,
+      grassland: 0,
+      forest: 0,
+      denseForest: 0,
+      desert: 0,
+      tundra: 0,
+      snow: 0,
+      mountain: 0,
+      wetland: 0,
+    };
+    const ore: Record<Ore, number> = { copper: 0, iron: 0, tin: 0, coal: 0, gold: 0, silver: 0 };
+    const species: Record<TreeSpecies, number> = { oak: 0, birch: 0, pine: 0, spruce: 0, palm: 0, willow: 0 };
+    const habitat: Record<Habitat, number> = {
+      ocean: 0,
+      freshwater: 0,
+      shore: 0,
+      plains: 0,
+      woodland: 0,
+      desert: 0,
+      tundra: 0,
+      alpine: 0,
+      wetland: 0,
+    };
+    let maxElev = -1;
+    let minElev = 2;
+    const rivers = this.riverTilesIn(x0, y0, x1, y1);
+    for (let y = y0; y <= y1; y++) {
+      for (let x = x0; x <= x1; x++) {
+        const t = this.tileAt(x, y);
+        terrain[t]++;
+        biome[biomeAt(x, y, this.seed)]++;
+        const o = oreAt(x, y, this.seed);
+        if (o) ore[o]++;
+        const sp = treeSpeciesAt(x, y, this.seed);
+        if (sp) species[sp]++;
+        habitat[habitatAt(x, y, this.seed)]++;
+        const e = elevationAt(x, y, this.seed);
+        if (e > maxElev) maxElev = e;
+        if (e < minElev) minElev = e;
+      }
+    }
+    return {
+      terrain,
+      biome,
+      ore,
+      species,
+      habitat,
+      riverTiles: rivers.size,
+      maxElev,
+      minElev,
+      tiles: (x1 - x0 + 1) * (y1 - y0 + 1),
+    };
   }
 }
