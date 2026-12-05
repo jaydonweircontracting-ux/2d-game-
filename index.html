@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <title>The Long Run</title>
+    <link rel="icon" href="data:," />
+    <style>
+      html, body {
+        margin: 0; padding: 0; overflow: hidden; height: 100%;
+        background: #0a0e1a; touch-action: none;
+        -webkit-user-select: none; user-select: none;
+        -webkit-tap-highlight-color: transparent;
+        font-family: system-ui, -apple-system, sans-serif;
+      }
+      #game { display: block; touch-action: none; }
+      #minimap {
+        position: fixed; top: max(8px, env(safe-area-inset-top)); right: 10px;
+        width: 128px; height: 128px; border-radius: 50%;
+        border: 2px solid rgba(255, 255, 255, 0.55);
+        background: #0a0e1a; z-index: 10;
+      }
+      #map-btn {
+        position: fixed; left: 10px; bottom: max(12px, env(safe-area-inset-bottom));
+        padding: 12px 18px; font-size: 16px; font-weight: 600; color: #fff;
+        background: rgba(0, 0, 0, 0.5); border: 2px solid rgba(255, 255, 255, 0.45);
+        border-radius: 10px; cursor: pointer; z-index: 10;
+      }
+      #map-btn:active { background: rgba(255, 255, 255, 0.3); }
+      #seed-label {
+        position: fixed; bottom: max(14px, env(safe-area-inset-bottom)); left: 50%;
+        transform: translateX(-50%);
+        color: rgba(255, 255, 255, 0.6); font-size: 12px; z-index: 10;
+        pointer-events: none; white-space: nowrap;
+      }
+      #map-panel {
+        position: fixed; inset: 0; z-index: 20;
+        background: rgba(0, 0, 0, 0.85); color: #fff;
+        display: flex; flex-direction: column; align-items: center; justify-content: center;
+        gap: 14px; padding: 20px;
+      }
+      #map-panel[hidden] { display: none; }
+      #map-panel h2 { margin: 0; font-size: 20px; letter-spacing: 0.12em; }
+      #map-canvas {
+        border: 2px solid rgba(255, 255, 255, 0.5); border-radius: 8px;
+        max-width: 92vw; max-height: 70vh;
+      }
+      #map-panel p { margin: 0; color: rgba(255, 255, 255, 0.7); font-size: 13px; text-align: center; }
+      #map-close {
+        padding: 12px 28px; font-size: 16px; font-weight: 600; color: #fff;
+        background: rgba(255, 255, 255, 0.16); border: 2px solid rgba(255, 255, 255, 0.45);
+        border-radius: 10px; cursor: pointer;
+      }
+      #map-close:active { background: rgba(255, 255, 255, 0.35); }
+    </style>
+  </head>
+  <body>
+    <canvas id="game"></canvas>
+    <canvas id="minimap" width="128" height="128"></canvas>
+    <button id="map-btn">🗺️ Map</button>
+    <div id="seed-label"></div>
+    <div id="map-panel" hidden>
+      <h2>WORLD MAP</h2>
+      <canvas id="map-canvas"></canvas>
+      <p>Every chunk generated so far. The white dot is where you are looking.</p>
+      <button id="map-close">Close</button>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
