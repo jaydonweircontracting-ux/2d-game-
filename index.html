@@ -59,6 +59,14 @@
         border-radius: 10px; cursor: pointer;
       }
       #map-close:active { background: rgba(255, 255, 255, 0.35); }
+      #elements-btn {
+        padding: 10px 22px; font-size: 15px; font-weight: 600; color: #fff;
+        background: rgba(255, 255, 255, 0.16); border: 2px solid rgba(255, 255, 255, 0.45);
+        border-radius: 10px; cursor: pointer;
+      }
+      #elements-btn:active { background: rgba(255, 255, 255, 0.35); }
+      #map-legend { margin: 0; color: rgba(255, 255, 255, 0.75); font-size: 12px; text-align: center; line-height: 1.6; max-width: 92vw; }
+      #map-info { margin: 0; color: #fff; font-size: 13px; text-align: center; min-height: 18px; }
     </style>
   </head>
   <body>
@@ -71,6 +79,9 @@
       <h2>WORLD MAP</h2>
       <canvas id="map-canvas"></canvas>
       <p>Every chunk generated so far. The white dot is where you are looking.</p>
+      <button id="elements-btn">⛏️ Elements: Off</button>
+      <div id="map-legend"></div>
+      <p id="map-info">Turn on Elements to see every deposit in view.</p>
       <button id="map-close">Close</button>
     </div>
     <script type="module" src="/src/main.ts"></script>

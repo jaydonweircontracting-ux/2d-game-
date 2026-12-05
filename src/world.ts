@@ -16,8 +16,10 @@
 //      dense forest, desert, tundra, snow, wetland and mountain,
 //      with noise-perturbed borders (no hard straight edges).
 //   4. Geology — mountain formations from the elevation model,
-//      ore veins (copper, iron, tin, coal, gold, silver) and
-//      surface rock layers, all queryable per tile.
+//      the full 118-element periodic table as deposits (plus air,
+//      seawater, rock and decay presence), the six legacy ore
+//      veins (copper, iron, tin, coal, gold, silver) kept as a
+//      subset, and surface rock layers, all queryable per tile.
 //   5. Vegetation/wildlife — tree species per biome, grass,
 //      bushes, flowers, forest density with natural clearings,
 //      and a habitat class per tile (distribution data only —
@@ -29,6 +31,33 @@
 
 export const TILE = 32;
 export const CHUNK_TILES = 16;
+
+import {
+  ELEMENTS,
+  DEPOSIT_ELEMENTS,
+  NATURAL_ELEMENTS,
+  SYNTHETIC_ELEMENTS,
+  SEAWATER_ELEMENTS,
+  AIR_ELEMENTS,
+  DECAY_ELEMENTS,
+  elementBySymbol,
+  pickElement,
+} from './elements';
+import type { ElementDef, BiomeGate } from './elements';
+
+// Re-exported so the Node seed test can read the table through
+// the same bundle as the world module.
+export {
+  ELEMENTS,
+  DEPOSIT_ELEMENTS,
+  NATURAL_ELEMENTS,
+  SYNTHETIC_ELEMENTS,
+  SEAWATER_ELEMENTS,
+  AIR_ELEMENTS,
+  DECAY_ELEMENTS,
+  elementBySymbol,
+};
+export type { ElementDef };
 
 export type Terrain =
   | 'grass'
@@ -359,16 +388,19 @@ function veinAt(x: number, y: number, seed: number, oreSeed: number, ox: number,
 
 /** The ore deposit under a tile, if any. Veins are blobby fbm
  * fields; rarer ores win over common ones where they overlap.
- * Queryable per tile — no mining gameplay yet. */
+ * Thresholds are high on purpose: a deposit is a concentrated
+ * pocket of ore, not a wash over the whole landscape (at the old
+ * 0.64–0.71 thresholds 84% of all land held an ore). Queryable
+ * per tile — no mining gameplay yet. */
 export function oreAt(x: number, y: number, seed: number): Ore | null {
   const e = elevationAt(x, y, seed);
   if (e < SEA_LEVEL) return null;
-  if (e > 0.62 && veinAt(x, y, seed, 0x601d, 3.3, 7.7) > 0.71) return 'gold';
-  if (veinAt(x, y, seed, 0x511e, 9.1, 2.2) > 0.7) return 'silver';
-  if (e > 0.5 && veinAt(x, y, seed, 0x190, 5.5, 1.1) > 0.67) return 'iron';
-  if (e < 0.65 && veinAt(x, y, seed, 0xc0e, 8.8, 4.4) > 0.67) return 'copper';
-  if (veinAt(x, y, seed, 0x71, 2.2, 6.6) > 0.69) return 'tin';
-  if (veinAt(x, y, seed, 0xc04, 7.7, 9.9) > 0.64) return 'coal';
+  if (e > 0.62 && veinAt(x, y, seed, 0x601d, 3.3, 7.7) > 0.85) return 'gold';
+  if (veinAt(x, y, seed, 0x511e, 9.1, 2.2) > 0.86) return 'silver';
+  if (e > 0.5 && veinAt(x, y, seed, 0x190, 5.5, 1.1) > 0.84) return 'iron';
+  if (e < 0.65 && veinAt(x, y, seed, 0xc0e, 8.8, 4.4) > 0.84) return 'copper';
+  if (veinAt(x, y, seed, 0x71, 2.2, 6.6) > 0.85) return 'tin';
+  if (veinAt(x, y, seed, 0xc04, 7.7, 9.9) > 0.8) return 'coal';
   return null;
 }
 
@@ -381,6 +413,85 @@ export function rockLayerAt(x: number, y: number, seed: number): RockLayer {
   if (e > 0.48) return 'sandstone';
   if (e > SEA_LEVEL + 0.05) return 'clay';
   return 'topsoil';
+}
+
+// — Elements: the full periodic table as world deposits —
+//
+// The six legacy ores stay exactly as they were (same fields,
+// same hooks): they are the elements Fe, Cu, Sn, C, Au, Ag.
+// Everything else comes from one shared vein field: a tile holds
+// a deposit when the field runs high, and which element it holds
+// is a weighted roll (rarity-tiered) over the elements that can
+// occur in that tile's host rock and setting. Gases, seawater
+// ions and decay products never form veins — they are present in
+// air, water, rock and uranium ore instead (elementPresenceAt).
+
+const ORE_ELEMENT: Record<Ore, string> = {
+  copper: 'Cu',
+  iron: 'Fe',
+  tin: 'Sn',
+  coal: 'C',
+  gold: 'Au',
+  silver: 'Ag',
+};
+const ELEMENT_TO_ORE: Record<string, Ore> = {
+  Cu: 'copper',
+  Fe: 'iron',
+  Sn: 'tin',
+  C: 'coal',
+  Au: 'gold',
+  Ag: 'silver',
+};
+
+/** The concentrated element deposit under a tile, by symbol, or
+ * null. Legacy ores first (unchanged behaviour), then the shared
+ * vein field with a rarity-weighted pick. Land only. */
+export function elementAt(x: number, y: number, seed: number): string | null {
+  const legacy = oreAt(x, y, seed);
+  if (legacy) return ORE_ELEMENT[legacy];
+  const e = elevationAt(x, y, seed);
+  if (e < SEA_LEVEL) return null;
+  if (veinAt(x, y, seed, 0xE1E9, 11.1, 3.3) <= 0.7) return null;
+  const layer = rockLayerAt(x, y, seed);
+  const biome = biomeAt(x, y, seed);
+  let gate: '' | BiomeGate = '';
+  if (biome === 'desert' || biome === 'beach') gate = 'desert';
+  else if (biome === 'mountain') gate = 'mountain';
+  else if (biome === 'denseForest' || biome === 'forest') gate = 'warm-wet';
+  // Evaporites also form on dry open ground, not just desert.
+  else if (biome === 'grassland' && rainfallAt(x, y, seed) < 0.38) gate = 'desert';
+  return pickElement(layer, gate, hash2(x, y, seed ^ 0xE1E));
+}
+
+/** Everything present at one tile: a concentrated deposit (if
+ * any), plus what the air, the water, the rock underfoot and —
+ * on uranium/thorium ground — the decay chain hold. */
+export function elementPresenceAt(x: number, y: number, seed: number): string[] {
+  const found = new Set<string>();
+  const dep = elementAt(x, y, seed);
+  if (dep) found.add(dep);
+  const e = elevationAt(x, y, seed);
+  if (e >= SEA_LEVEL) {
+    for (const s of AIR_ELEMENTS) found.add(s);
+    found.add('Si');
+    found.add('Al');
+    if (dep === 'U' || dep === 'Th') {
+      for (const s of DECAY_ELEMENTS) found.add(s);
+      found.add('Rn');
+    }
+  } else {
+    found.add('H');
+    found.add('O');
+    if (isOceanWater(x, y, seed)) {
+      for (const s of SEAWATER_ELEMENTS) found.add(s);
+    } else {
+      found.add('Ca');
+      found.add('Mg');
+      found.add('Na');
+      found.add('Si');
+    }
+  }
+  return [...found];
 }
 
 // — Wildlife distribution (data only) —
@@ -671,6 +782,26 @@ export class World {
     return out;
   }
 
+  /** Concentrated element deposits in a region: one entry per
+   * tile that holds one. Capped — the map overlay only ever asks
+   * for its own neighbourhood. */
+  depositsIn(
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+    max = 5000,
+  ): Array<{ x: number; y: number; element: string }> {
+    const out: Array<{ x: number; y: number; element: string }> = [];
+    for (let y = y0; y <= y1 && out.length < max; y++) {
+      for (let x = x0; x <= x1 && out.length < max; x++) {
+        const el = elementAt(x, y, this.seed);
+        if (el) out.push({ x, y, element: el });
+      }
+    }
+    return out;
+  }
+
   tileAt(x: number, y: number): Terrain {
     const cx = Math.floor(x / CHUNK_TILES);
     const cy = Math.floor(y / CHUNK_TILES);
@@ -757,12 +888,15 @@ export class World {
   }
 
   /** Region statistics: generate every chunk in a tile rect and
-   * summarise terrain, biomes, ores, species, habitats, rivers
-   * and elevation. Used by probes and the seed test. */
+   * summarise terrain, biomes, ores, elements and their presence,
+   * species, habitats, rivers and elevation. Used by probes and
+   * the seed test. */
   regionStats(x0: number, y0: number, x1: number, y1: number): {
     terrain: Record<Terrain, number>;
     biome: Record<Biome, number>;
     ore: Record<Ore, number>;
+    elements: Record<string, number>;
+    presence: string[];
     species: Record<TreeSpecies, number>;
     habitat: Record<Habitat, number>;
     riverTiles: number;
@@ -795,6 +929,8 @@ export class World {
       wetland: 0,
     };
     const ore: Record<Ore, number> = { copper: 0, iron: 0, tin: 0, coal: 0, gold: 0, silver: 0 };
+    const elements: Record<string, number> = {};
+    for (const def of DEPOSIT_ELEMENTS) elements[def.symbol] = 0;
     const species: Record<TreeSpecies, number> = { oak: 0, birch: 0, pine: 0, spruce: 0, palm: 0, willow: 0 };
     const habitat: Record<Habitat, number> = {
       ocean: 0,
@@ -809,26 +945,54 @@ export class World {
     };
     let maxElev = -1;
     let minElev = 2;
+    let hasLand = false;
+    let hasOcean = false;
+    let hasUranium = false;
     const rivers = this.riverTilesIn(x0, y0, x1, y1);
     for (let y = y0; y <= y1; y++) {
       for (let x = x0; x <= x1; x++) {
         const t = this.tileAt(x, y);
         terrain[t]++;
-        biome[biomeAt(x, y, this.seed)]++;
-        const o = oreAt(x, y, this.seed);
-        if (o) ore[o]++;
+        const b = biomeAt(x, y, this.seed);
+        biome[b]++;
+        const el = elementAt(x, y, this.seed);
+        if (el) {
+          elements[el]++;
+          const o = ELEMENT_TO_ORE[el];
+          if (o) ore[o]++;
+          if (el === 'U' || el === 'Th') hasUranium = true;
+        }
         const sp = treeSpeciesAt(x, y, this.seed);
         if (sp) species[sp]++;
         habitat[habitatAt(x, y, this.seed)]++;
         const e = elevationAt(x, y, this.seed);
         if (e > maxElev) maxElev = e;
         if (e < minElev) minElev = e;
+        if (e >= SEA_LEVEL) hasLand = true;
+        else if (b === 'ocean') hasOcean = true;
       }
+    }
+    // Presence across the region: deposits found, plus the air
+    // over any land, the seawater of any ocean, and the decay
+    // chain wherever uranium/thorium ore turned up.
+    const presenceSet = new Set<string>();
+    for (const [sym, n] of Object.entries(elements)) if (n > 0) presenceSet.add(sym);
+    if (hasLand) {
+      for (const s of AIR_ELEMENTS) presenceSet.add(s);
+      presenceSet.add('Si');
+      presenceSet.add('Al');
+    }
+    if (hasOcean) for (const s of SEAWATER_ELEMENTS) presenceSet.add(s);
+    if (hasUranium) {
+      for (const s of DECAY_ELEMENTS) presenceSet.add(s);
+      presenceSet.add('Rn');
     }
     return {
       terrain,
       biome,
       ore,
+      elements,
+      presence: [...presenceSet].sort(),
       species,
       habitat,
       riverTiles: rivers.size,

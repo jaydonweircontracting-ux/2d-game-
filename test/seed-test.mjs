@@ -169,6 +169,53 @@ check('sand sits on shores or in desert (no stray blocks)', sandTotal > 0 && san
 const landFrac = 1 - water1.size / s1.terrain.length;
 check('land fraction is 40-80%', landFrac > 0.4 && landFrac < 0.8, { landFrac: +landFrac.toFixed(3) });
 
+// 8. Elements — the full periodic table as world deposits.
+function elementGrid(world, x0, y0, x1, y1) {
+  const out = [];
+  for (let y = y0; y <= y1; y++) {
+    for (let x = x0; x <= x1; x++) out.push(W.elementAt(x, y, world.seed));
+  }
+  return out;
+}
+function depositKeySet(world, x0, y0, x1, y1) {
+  const s = new Set();
+  for (let y = y0; y <= y1; y++) {
+    for (let x = x0; x <= x1; x++) {
+      if (W.elementAt(x, y, world.seed)) s.add(x + ',' + y);
+    }
+  }
+  return s;
+}
+function median(arr) {
+  const a = [...arr].sort((x, y) => x - y);
+  return a[Math.floor(a.length / 2)];
+}
+const e1 = elementGrid(a1, X0, Y0, X1, Y1);
+const e2 = elementGrid(a2, X0, Y0, X1, Y1);
+check('same seed: identical element deposit grid', fracDiff(e1, e2) === 0, { diff: fracDiff(e1, e2) });
+const d1 = depositKeySet(a1, X0, Y0, X1, Y1);
+const d3 = depositKeySet(b, X0, Y0, X1, Y1);
+const depJac = jaccard(d1, d3);
+check('different seed: deposit placement moves (Jaccard < 0.8)', depJac < 0.8, { jaccard: +depJac.toFixed(3), deposits42: d1.size, deposits99: d3.size });
+const distinctDeposits = Object.entries(stats.elements).filter(([, n]) => n > 0).length;
+check('all 72 deposit elements appear in a large scan', distinctDeposits === W.DEPOSIT_ELEMENTS.length, { distinct: distinctDeposits, expected: W.DEPOSIT_ELEMENTS.length });
+const naturalSymbols = new Set(W.NATURAL_ELEMENTS.map((e) => e.symbol));
+const presenceSet = new Set(stats.presence);
+check('all 92 naturally occurring elements are present somewhere', stats.presence.length === W.NATURAL_ELEMENTS.length && [...naturalSymbols].every((s) => presenceSet.has(s)), { presence: stats.presence.length });
+const syntheticPresent = W.SYNTHETIC_ELEMENTS.filter((e) => presenceSet.has(e.symbol));
+check('no synthetic element ever appears (Tc, Pm, transuranics)', syntheticPresent.length === 0, { syntheticPresent: syntheticPresent.map((e) => e.symbol) });
+const LEGACY_SYMS = new Set(['Fe', 'Cu', 'Sn', 'C', 'Au', 'Ag']);
+const medians = {};
+for (const tier of ['abundant', 'common', 'uncommon', 'rare']) {
+  medians[tier] = median(
+    W.DEPOSIT_ELEMENTS.filter((d) => d.tier === tier && !LEGACY_SYMS.has(d.symbol)).map((d) => stats.elements[d.symbol] ?? 0),
+  );
+}
+check('rarity ordering: median deposits fall abundant > common > uncommon > rare', medians.abundant > 2 * medians.common && medians.common > 1.5 * medians.uncommon && medians.uncommon > 2 * medians.rare, { medians });
+const minDeposit = Math.min(...W.DEPOSIT_ELEMENTS.map((d) => stats.elements[d.symbol] ?? 0));
+check('rarest deposit element still appears', minDeposit >= 1, { minDeposit });
+check('element table is the full 118', W.ELEMENTS.length === 118, { elements: W.ELEMENTS.length });
+
 const fails = results.filter((r) => !r.ok).length;
 console.log(`\n${results.length - fails}/${results.length} seed checks passed`);
 process.exit(fails ? 1 : 0);

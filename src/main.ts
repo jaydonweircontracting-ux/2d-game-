@@ -25,9 +25,12 @@ import {
   habitatAt,
   decorationAt,
   depthAt,
+  elementAt,
+  elementPresenceAt,
   SEA_LEVEL,
 } from './world';
-import type { Terrain, Biome, Ore, RockLayer, TreeSpecies, Habitat, WaterDepth } from './world';
+import type { Terrain, Biome, Ore, RockLayer, TreeSpecies, Habitat, WaterDepth, ElementDef } from './world';
+import { ELEMENTS, elementBySymbol, CATEGORY_COLOR } from './elements';
 
 // Seasons: 0 spring, 1 summer, 2 autumn, 3 winter. The palette
 // shifts with the season; the world data never changes.
@@ -96,8 +99,16 @@ const miniCtx = miniCanvas.getContext('2d')!;
 const mapPanel = document.getElementById('map-panel') as HTMLDivElement;
 const mapCanvas = document.getElementById('map-canvas') as HTMLCanvasElement;
 const mapCtx = mapCanvas.getContext('2d')!;
+const mapLegend = document.getElementById('map-legend') as HTMLDivElement;
+const mapInfo = document.getElementById('map-info') as HTMLParagraphElement;
+const elementsBtn = document.getElementById('elements-btn') as HTMLButtonElement;
 const seedLabel = document.getElementById('seed-label') as HTMLDivElement;
 const seasonBtn = document.getElementById('season-btn') as HTMLButtonElement;
+
+// The Elements overlay on the world map: deposits as coloured
+// dots (colour = periodic-table category). Off by default.
+let showElements = false;
+let mapGeom = { ox: 0, oy: 0, scale: 2, tiles: 0 };
 
 let viewW = 0;
 let viewH = 0;
@@ -409,6 +420,63 @@ function drawMinimap(): void {
 
 // — World map: every chunk generated so far, at a glance. —
 
+/** Paint the world map: terrain, and — when the Elements
+ * overlay is on — a coloured dot on every deposit tile
+ * (colour = periodic-table category), plus a legend. */
+function drawMap(): void {
+  const { ox, oy, scale, tiles } = mapGeom;
+  for (let ty = 0; ty < tiles; ty++) {
+    for (let tx = 0; tx < tiles; tx++) {
+      const x = ox + tx;
+      const y = oy + ty;
+      mapCtx.fillStyle = flatColor(world.tileAt(x, y), x, y);
+      mapCtx.fillRect(tx * scale, ty * scale, scale, scale);
+    }
+  }
+  if (showElements) {
+    const deps = world.depositsIn(ox, oy, ox + tiles - 1, oy + tiles - 1);
+    const byCat = new Map<string, number>();
+    for (const d of deps) {
+      const def = elementBySymbol(d.element);
+      if (!def) continue;
+      byCat.set(def.category, (byCat.get(def.category) ?? 0) + 1);
+      mapCtx.fillStyle = CATEGORY_COLOR[def.category];
+      const s = Math.max(2, scale - 1);
+      mapCtx.fillRect(
+        (d.x - ox) * scale + (scale - s) / 2,
+        (d.y - oy) * scale + (scale - s) / 2,
+        s,
+        s,
+      );
+    }
+    // Legend: category chips with counts, most common first.
+    const chips = [...byCat.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .map(
+        ([cat, n]) =>
+          `<span style="color:${CATEGORY_COLOR[cat as keyof typeof CATEGORY_COLOR]}">●</span> ${cat} ${n}`,
+      )
+      .join(' · ');
+    mapLegend.innerHTML = `<b>${deps.length} deposits in view.</b><br>${chips}`;
+    mapInfo.textContent = 'Tap a marker to inspect a deposit.';
+  } else {
+    mapLegend.textContent = '';
+    mapInfo.textContent = 'Turn on Elements to see every deposit in view.';
+  }
+  // View centre marker, on top.
+  const mx = (camera.x - ox) * scale;
+  const my = (camera.y - oy) * scale;
+  mapCtx.fillStyle = '#fff';
+  mapCtx.beginPath();
+  mapCtx.arc(mx, my, 5, 0, Math.PI * 2);
+  mapCtx.fill();
+  mapCtx.strokeStyle = '#000';
+  mapCtx.lineWidth = 2;
+  mapCtx.beginPath();
+  mapCtx.arc(mx, my, 5, 0, Math.PI * 2);
+  mapCtx.stroke();
+}
+
 function openMap(): void {
   // Generate a neighbourhood around the view so the map is a
   // real map, not one lonely chunk.
@@ -423,28 +491,8 @@ function openMap(): void {
   mapCanvas.height = tiles * scale;
   mapCanvas.style.width = `${Math.min(340, tiles * scale)}px`;
   mapCanvas.style.height = `${Math.min(340, tiles * scale)}px`;
-  const ox = (ccx - 3) * CHUNK_TILES;
-  const oy = (ccy - 3) * CHUNK_TILES;
-  for (let ty = 0; ty < tiles; ty++) {
-    for (let tx = 0; tx < tiles; tx++) {
-      const x = ox + tx;
-      const y = oy + ty;
-      mapCtx.fillStyle = flatColor(world.tileAt(x, y), x, y);
-      mapCtx.fillRect(tx * scale, ty * scale, scale, scale);
-    }
-  }
-  // View centre marker, on top.
-  const mx = (camera.x - ox) * scale;
-  const my = (camera.y - oy) * scale;
-  mapCtx.fillStyle = '#fff';
-  mapCtx.beginPath();
-  mapCtx.arc(mx, my, 5, 0, Math.PI * 2);
-  mapCtx.fill();
-  mapCtx.strokeStyle = '#000';
-  mapCtx.lineWidth = 2;
-  mapCtx.beginPath();
-  mapCtx.arc(mx, my, 5, 0, Math.PI * 2);
-  mapCtx.stroke();
+  mapGeom = { ox: (ccx - 3) * CHUNK_TILES, oy: (ccy - 3) * CHUNK_TILES, scale, tiles };
+  drawMap();
   mapPanel.hidden = false;
 }
 
@@ -452,8 +500,35 @@ function closeMap(): void {
   mapPanel.hidden = true;
 }
 
+function setElementsOverlay(on: boolean): void {
+  showElements = on;
+  elementsBtn.textContent = on ? '⛏️ Elements: On' : '⛏️ Elements: Off';
+  if (!mapPanel.hidden) drawMap();
+}
+
+// Tap a map tile to inspect what is under it.
+mapCanvas.addEventListener('click', (e) => {
+  const rect = mapCanvas.getBoundingClientRect();
+  const px = (e.clientX - rect.left) * (mapCanvas.width / rect.width);
+  const py = (e.clientY - rect.top) * (mapCanvas.height / rect.height);
+  const tx = mapGeom.ox + Math.floor(px / mapGeom.scale);
+  const ty = mapGeom.oy + Math.floor(py / mapGeom.scale);
+  const el = elementAt(tx, ty, world.seed);
+  const layer = rockLayerAt(tx, ty, world.seed);
+  const biome = biomeAt(tx, ty, world.seed);
+  if (el) {
+    const def = elementBySymbol(el)!;
+    mapInfo.textContent =
+      `${def.symbol} · ${def.name} — ${def.category} · Z ${def.z} · ` +
+      `${def.ppm >= 1 ? `${def.ppm.toLocaleString()} ppm` : `${def.ppm} ppm`} in crust · vein in ${layer} (${biome})`;
+  } else {
+    mapInfo.textContent = `${layer} · ${biome} — no concentrated deposit here.`;
+  }
+});
+
 document.getElementById('map-btn')?.addEventListener('click', openMap);
 document.getElementById('map-close')?.addEventListener('click', closeMap);
+elementsBtn?.addEventListener('click', () => setElementsOverlay(!showElements));
 seasonBtn?.addEventListener('click', () => {
   season = (season + 1) % 4;
   showSeed();
@@ -492,6 +567,15 @@ requestAnimationFrame(frame);
   rainfall: (x: number, y: number): number => rainfallAt(x, y, world.seed),
   humidity: (x: number, y: number): number => humidityAt(x, y, world.seed),
   ore: (x: number, y: number): Ore | null => oreAt(x, y, world.seed),
+  elementDepositAt: (x: number, y: number): string | null => elementAt(x, y, world.seed),
+  elementsAt: (x: number, y: number): string[] => elementPresenceAt(x, y, world.seed),
+  elementInfo: (sym: string): ElementDef | null => elementBySymbol(sym) ?? null,
+  elementsList: (): ElementDef[] => ELEMENTS,
+  depositsIn: (x0: number, y0: number, x1: number, y1: number) => world.depositsIn(x0, y0, x1, y1),
+  elementsOverlay: (): boolean => showElements,
+  setElementsOverlay: (on: boolean) => setElementsOverlay(on),
+  mapGeom: () => ({ ...mapGeom }),
+  mapInfo: (): string => mapInfo.textContent ?? '',
   rockLayer: (x: number, y: number): RockLayer => rockLayerAt(x, y, world.seed),
   treeSpecies: (x: number, y: number): TreeSpecies | null => treeSpeciesAt(x, y, world.seed),
   habitat: (x: number, y: number): Habitat => habitatAt(x, y, world.seed),
