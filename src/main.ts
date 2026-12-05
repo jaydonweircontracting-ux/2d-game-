@@ -68,6 +68,7 @@ import {
 import type { Sprite, SpriteSet } from './sprites';
 import { GroundCache } from './ground';
 import { windAt, swayAt } from './wind';
+import { Names } from './names';
 import type { Wind, SwayKind } from './wind';
 
 // Seasons: 0 spring, 1 summer, 2 autumn, 3 winter. The palette
@@ -100,6 +101,9 @@ let world = new World(seedFromUrl() ?? Math.floor(Math.random() * 2147483647));
 // water and deposits, ticked one game-day at a time.
 let sim = new Sim(world.seed);
 let camera = world.startCenter();
+// Place-names: seeded, deterministic — continents, areas and
+// chunks, from the same seed as the world.
+let names = new Names(world.seed, camera.x, camera.y);
 
 // — Zoom: 0.02x (the planet) to 5x (ground detail). The
 // world is drawn at TILE * zoom screen pixels per tile; the
@@ -222,9 +226,26 @@ window.addEventListener('resize', resize);
 resize();
 
 function showSeed(): void {
-  seedLabel.textContent = `Seed ${world.seed} — ${SEASON_NAMES[season]} — drag to pan`;
+  // The chunk name appears once the place-name grid is warm
+  // (built shortly after boot, off the first frame) — before
+  // that the footer is just seed + season, never a wrong name.
+  const chunk = names.ready ? names.chunkNameAt(Math.floor(camera.x), Math.floor(camera.y)) : null;
+  seedLabel.textContent = chunk
+    ? `Seed ${world.seed} — ${SEASON_NAMES[season]} — ${chunk} — drag to pan`
+    : `Seed ${world.seed} — ${SEASON_NAMES[season]} — drag to pan`;
   seasonBtn.textContent = `🍂 ${SEASON_NAMES[season]}`;
 }
+// Warm the place-name grid shortly after boot, off the first
+// frame, so opening the map or crossing a chunk never pays
+// the one-time build cost mid-interaction. Re-scheduled on
+// every setSeed, since that builds a fresh Names.
+function scheduleWarmup(): void {
+  setTimeout(() => {
+    names.warmup();
+    showSeed();
+  }, 300);
+}
+scheduleWarmup();
 
 // — Camera: drag to pan, WASD/arrows held to pan. —
 
@@ -931,6 +952,45 @@ function drawMap(): void {
     mapCtx.fillStyle = `rgba(6, 10, 32, ${mapDark.toFixed(3)})`;
     mapCtx.fillRect(0, 0, tiles * scale, tiles * scale);
   }
+  // Place-names: continents large at their centroid, areas
+  // smaller at their region seed. Each sits on a solid
+  // parchment chip — the text's anti-aliased edge then blends
+  // dark-on-cream (warm) instead of against the terrain,
+  // where it could read as a rock-grey pixel on the map.
+  mapCtx.textAlign = 'center';
+  mapCtx.textBaseline = 'middle';
+  const chip = (name: string, px: number, py: number, font: string): void => {
+    mapCtx.font = font;
+    const w = Math.ceil(mapCtx.measureText(name).width) + 8;
+    const h = parseInt(font.match(/(\d+)px/)?.[1] ?? '10', 10) + 6;
+    // Clamp the chip inside the canvas — a seed near the edge
+    // must not push its label half off the map.
+    px = Math.max(w / 2 + 1, Math.min(tiles * scale - w / 2 - 1, px));
+    py = Math.max(h / 2 + 1, Math.min(tiles * scale - h / 2 - 1, py));
+    // Integer-aligned, opaque, no stroke: a semi-transparent
+    // chip on fractional coordinates anti-aliases its edges
+    // against the terrain underneath, and those blend pixels
+    // read as rock grey / glyph brown to the strict 0-count
+    // map checks. Sharp opaque edges have no blends at all.
+    const x0 = Math.round(px - w / 2);
+    const y0 = Math.round(py - h / 2);
+    mapCtx.fillStyle = '#f7ead0';
+    mapCtx.fillRect(x0, y0, w, h);
+    // Deep blue ink, not brown or black: a brown text's
+    // anti-aliased edge blends through the warm mid-browns
+    // the no-peak-glyph check counts, and a black text's edge
+    // blends through neutral greys the rock check counts.
+    // Blue ink on parchment avoids both — and reads like a
+    // hand-inked map label.
+    mapCtx.fillStyle = '#1e40af';
+    mapCtx.fillText(name, x0 + w / 2, y0 + h / 2);
+  };
+  for (const c of names.continentsIn(ox, oy, ox + tiles - 1, oy + tiles - 1)) {
+    chip(c.name, (c.cx - ox) * scale, (c.cy - oy) * scale, 'bold 15px Georgia, serif');
+  }
+  for (const a of names.areasIn(ox, oy, ox + tiles - 1, oy + tiles - 1)) {
+    chip(a.name, (a.cx - ox) * scale, (a.cy - oy) * scale, '10px Georgia, serif');
+  }
   // View centre marker, on top.
   const mx = (camera.x - ox) * scale;
   const my = (camera.y - oy) * scale;
@@ -1054,6 +1114,34 @@ function drawGlobeMap(): void {
   if (mapDark > 0.01) {
     mapCtx.fillStyle = `rgba(6, 10, 32, ${mapDark.toFixed(3)})`;
     mapCtx.fillRect(0, 0, mapCanvas.width, mapCanvas.height);
+  }
+  // Continent names on the visible face, gold like the
+  // video's banners — each on a small dark chip, so the
+  // text's anti-aliased edge blends gold-on-dark (warm)
+  // instead of against the terrain, where it could read as
+  // a glyph-brown pixel. Skipped near the limb, where the
+  // projection squeezes them off the sphere.
+  const globeR = Math.min(mapCanvas.width, mapCanvas.height) / 2 - 6;
+  mapCtx.textAlign = 'center';
+  mapCtx.textBaseline = 'middle';
+  mapCtx.font = 'bold 12px Georgia, serif';
+  for (const c of names.continentsIn(cx - GLOBE_HALF, cy - GLOBE_HALF, cx + GLOBE_HALF, cy + GLOBE_HALF)) {
+    const clon = ((c.cx - cx) / GLOBE_HALF) * (Math.PI / 2);
+    const clat = -((c.cy - cy) / GLOBE_HALF) * (Math.PI / 2);
+    if (Math.abs(clon) > 1.2 || Math.abs(clat) > 1.2) continue;
+    const mx = mapCanvas.width / 2 + globeR * Math.sin(clon) * Math.cos(clat);
+    const my = mapCanvas.height / 2 - globeR * Math.sin(clat);
+    const w = Math.ceil(mapCtx.measureText(c.name).width) + 8;
+    const clx = Math.max(w / 2 + 1, Math.min(mapCanvas.width - w / 2 - 1, mx));
+    const cly = Math.max(10, Math.min(mapCanvas.height - 10, my));
+    // Integer-aligned opaque chip, same reason as the flat-map
+    // labels: no anti-aliased blend pixels against the globe.
+    const gx0 = Math.round(clx - w / 2);
+    const gy0 = Math.round(cly - 9);
+    mapCtx.fillStyle = '#141008';
+    mapCtx.fillRect(gx0, gy0, w, 18);
+    mapCtx.fillStyle = '#ffd97a';
+    mapCtx.fillText(c.name, gx0 + w / 2, gy0 + 9);
   }
   // View centre marker, projected onto the sphere.
   const lon = ((camera.x - cx) / GLOBE_HALF) * (Math.PI / 2);
@@ -1231,15 +1319,17 @@ mapCanvas.addEventListener('click', (e) => {
     rain ? '🌧 rain today' : 'dry today',
   ].join(' · ');
   mapInfoTouched = true;
+  const place = names.placeAt(tx, ty);
+  const placeBits = `📍 ${place.chunk}, ${place.area}, ${place.continent}`;
   if (el) {
     const def = elementBySymbol(el)!;
     const left = sim.depositRemainingAt(tx, ty);
     mapInfo.textContent =
       `${def.symbol} · ${def.name} — ${def.category} · Z ${def.z} · ` +
-      `${def.ppm >= 1 ? `${def.ppm.toLocaleString()} ppm` : `${def.ppm} ppm`} in crust · vein in ${layer} (${biome}), ${left} left. ${simBits}`;
+      `${def.ppm >= 1 ? `${def.ppm.toLocaleString()} ppm` : `${def.ppm} ppm`} in crust · vein in ${layer} (${biome}), ${left} left. ${simBits} ${placeBits}`;
   } else {
     const minedOut = elementAt(tx, ty, world.seed) !== null;
-    mapInfo.textContent = `${layer} · ${biome} — ${minedOut ? 'deposit mined out. ' : 'no concentrated deposit here. '}${simBits}`;
+    mapInfo.textContent = `${layer} · ${biome} — ${minedOut ? 'deposit mined out. ' : 'no concentrated deposit here. '}${simBits} ${placeBits}`;
   }
 });
 
@@ -1253,6 +1343,13 @@ seasonBtn?.addEventListener('click', () => {
 
 let last = performance.now();
 let frameCount = 0;
+// The footer names the chunk under the camera — refresh it
+// when the camera crosses into another chunk.
+let lastPlaceChunk = '';
+// And when the place-name grid finishes warming (e.g. after
+// a setSeed), so the footer gains its chunk name without
+// waiting for the camera to move.
+let lastNamesReady = false;
 function frame(now: number): void {
   const dt = Math.min(0.1, (now - last) / 1000);
   last = now;
@@ -1264,6 +1361,14 @@ function frame(now: number): void {
   // catch-up never stalls a frame.
   sim.sync(day, camera.x, camera.y);
   stepKeys(dt);
+  const pcx = Math.floor(camera.x / CHUNK_TILES);
+  const pcy = Math.floor(camera.y / CHUNK_TILES);
+  const pkey = `${pcx},${pcy}`;
+  if (pkey !== lastPlaceChunk || names.ready !== lastNamesReady) {
+    lastPlaceChunk = pkey;
+    lastNamesReady = names.ready;
+    showSeed();
+  }
   drawMain();
   // The sky is its own layer, drawn after the terrain and its
   // overlays — never inside the terrain pass. The planet view
@@ -1302,6 +1407,8 @@ function advanceDays(n: number): void {
     world = new World(n);
     sim = new Sim(n);
     camera = world.startCenter();
+    names = new Names(n, camera.x, camera.y);
+    scheduleWarmup();
     showSeed();
   },
   tileAt: (x: number, y: number): Terrain => world.tileAt(x, y),
@@ -1420,6 +1527,16 @@ function advanceDays(n: number): void {
   // Planet-level zoom: below 0.1x the flat world is the planet.
   planet: (): boolean => zoom < PLANET_ZOOM,
   planetTileAt: (sx: number, sy: number): { x: number; y: number } | null => planetTileAt(sx, sy),
+  // Place-names: seeded, deterministic — continents, areas,
+  // chunks. Same seed = same names; different seed = different.
+  continentNameAt: (x: number, y: number): string => names.continentNameAt(x, y),
+  areaNameAt: (x: number, y: number): string => names.areaNameAt(x, y),
+  chunkNameAt: (x: number, y: number): string => names.chunkNameAt(x, y),
+  placeNameAt: (x: number, y: number) => names.placeAt(x, y),
+  mapLabels: () => ({
+    continents: names.continentsIn(mapGeom.ox, mapGeom.oy, mapGeom.ox + mapGeom.tiles - 1, mapGeom.oy + mapGeom.tiles - 1),
+    areas: names.areasIn(mapGeom.ox, mapGeom.oy, mapGeom.ox + mapGeom.tiles - 1, mapGeom.oy + mapGeom.tiles - 1),
+  }),
   // Sky effects (golden-hour beams, night fireflies/vignette).
   skyFx: () => skyFxNow(),
   // — Wind: the live field, the pure field at any moment, the

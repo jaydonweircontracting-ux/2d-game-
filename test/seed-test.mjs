@@ -474,6 +474,41 @@ const wsWest = Wi.swayAt(42, tree.x, tree.y, 100, { dir: Math.PI, speed: 0.9, gu
 check('sway is deterministic, neighbours differ, calm and dead plants still', JSON.stringify(ws1) === JSON.stringify(ws1b) && Math.abs(ws1.dx - wsNeighbour.dx) > 0.01 && Math.abs(wsCalm.dx) < 1 && wsDead.dx === 0 && wsDead.lean === 0, { ws1, wsNeighbour, wsCalm, wsDead });
 check('sway follows the wind direction: east leans east, west leans west', ws1.dx > 1 && wsWest.dx < -1 && ws1.lean < 0 && wsWest.lean > 0, { ws1, wsWest });
 
+// — 11. Place-names: continents, areas, chunks. —
+//
+// Same seed = same names; different seeds = different names;
+// neighbouring chunks never share a name.
+const { build: buildNames } = require('esbuild');
+await buildNames({ entryPoints: ['src/names.ts'], bundle: true, format: 'esm', outfile: '/tmp/lr-names-test.mjs', logLevel: 'silent' });
+const N = await import('/tmp/lr-names-test.mjs');
+const sc42 = new W.World(42).startCenter();
+const sc99 = new W.World(99).startCenter();
+const names42a = new N.Names(42, sc42.x, sc42.y);
+const names42b = new N.Names(42, sc42.x, sc42.y);
+const names99 = new N.Names(99, sc99.x, sc99.y);
+const namePts = [[0, 0], [40, 60], [-80, 120], [200, -150], [-200, -200], [64, 64]];
+const sameNames = namePts.every(
+  ([x, y]) =>
+    names42a.continentNameAt(x, y) === names42b.continentNameAt(x, y) &&
+    names42a.areaNameAt(x, y) === names42b.areaNameAt(x, y) &&
+    names42a.chunkNameAt(x, y) === names42b.chunkNameAt(x, y),
+);
+check('same seed = same place-names', sameNames, { sample: names42a.placeAt(0, 0) });
+const diffChunk = namePts.filter(([x, y]) => names42a.chunkNameAt(x, y) !== names99.chunkNameAt(x, y)).length;
+const diffCont = namePts.filter(([x, y]) => names42a.continentNameAt(x, y) !== names99.continentNameAt(x, y)).length;
+check('different seeds = different place-names', diffChunk >= 4 && diffCont >= 1, { diffChunk, diffCont });
+const chunkBlock = [];
+for (let cy = -2; cy <= 2; cy++) {
+  for (let cx = -2; cx <= 2; cx++) chunkBlock.push(names42a.chunkName(cx, cy));
+}
+const chunkUnique = new Set(chunkBlock).size === chunkBlock.length;
+check('no two adjacent chunks share a name (5x5 block, all distinct)', chunkUnique, { names: chunkBlock.slice(0, 5) });
+const conts42 = names42a.continentsIn(-512, -512, 512, 512);
+const areas42 = names42a.areasIn(-256, -256, 256, 256);
+check('continents and areas exist with non-empty names', conts42.length >= 1 && areas42.length >= 1 && conts42.every((c) => c.name.length >= 3) && areas42.every((a) => a.name.length >= 3), { continents: conts42.length, areas: areas42.length, firstContinent: conts42[0]?.name });
+const chunkNeArea = namePts.every(([x, y]) => names42a.chunkNameAt(x, y) !== names42a.areaNameAt(x, y));
+check('a chunk never shares its area name', chunkNeArea, {});
+
 const simFails = results.filter((r) => !r.ok).length;
 console.log(`\n${results.length - simFails}/${results.length} seed checks passed (incl. sim)`);
 process.exit(simFails ? 1 : 0);

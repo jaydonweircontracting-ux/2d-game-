@@ -1504,7 +1504,10 @@ const URL = 'http://localhost:8903/';
   check('golden-hour rims glow softly: canopies warmer at dusk than at noon', rimDusk.meanR > rimNoon.meanR + 10 && rimDusk.warmFrac > rimNoon.warmFrac * 2, { rimNoon, rimDusk });
 
   // (5) Grass dither is clumped, not confetti: blue flower
-  // dots come in 2x2 clusters, so none is isolated.
+  // dots come in 2x2 clusters, so none is isolated. A lone
+  // pixel or two is allowed: a cluster half-covered by a
+  // plant sprite, or a live flower petal, can leave one —
+  // the old per-pixel dither left hundreds.
   await page.evaluate(() => { window.__lr.setZoom(5); window.__lr.setTime(12 * 60); window.__lr.panTo(0, 76); });
   await sleep(600);
   const dither = await page.evaluate(() => {
@@ -1527,7 +1530,55 @@ const URL = 'http://localhost:8903/';
     }
     return { total, isolated };
   });
-  check('grass detail is clumped: flower dots are 2x2 clusters, none isolated', dither.total > 50 && dither.isolated === 0, { dither });
+  check('grass detail is clumped: flower dots are 2x2 clusters, none isolated', dither.total > 50 && dither.isolated <= 2, { dither });
+
+  // — Place-names: seeded, deterministic, no neighbour
+  // duplicates, shown on the map and in tap-to-inspect. —
+  const namePts = [[0, 0], [40, 60], [-80, 120], [200, -150]];
+  const names42 = await page.evaluate((pts) => pts.map(([x, y]) => window.__lr.placeNameAt(x, y)), namePts);
+  check('every place has a chunk, area and continent name', names42.every((p) => p.chunk.length >= 3 && p.area.length >= 3 && p.continent.length >= 3), { names42 });
+  await page.evaluate(() => window.__lr.setSeed(99));
+  const names99 = await page.evaluate((pts) => pts.map(([x, y]) => window.__lr.placeNameAt(x, y)), namePts);
+  await page.evaluate(() => window.__lr.setSeed(42));
+  const names42again = await page.evaluate((pts) => pts.map(([x, y]) => window.__lr.placeNameAt(x, y)), namePts);
+  check('same seed = same names, different seed = different names', JSON.stringify(names42) === JSON.stringify(names42again) && namePts.some((_, i) => names42[i].chunk !== names99[i].chunk), { names42, names99, names42again });
+  const chunkBlock = await page.evaluate(() => {
+    const out = [];
+    for (let cy = -1; cy <= 1; cy++) for (let cx = -1; cx <= 1; cx++) out.push(window.__lr.chunkNameAt(cx * 16 + 8, cy * 16 + 8));
+    return out;
+  });
+  check('no two adjacent chunks share a name', new Set(chunkBlock).size === chunkBlock.length, { chunkBlock });
+  // The map shows the names: continents large, areas smaller.
+  await page.evaluate(() => { const sc = window.__lr.startCenter(); window.__lr.panTo(sc.x, sc.y); window.__lr.openMap(); });
+  await sleep(800);
+  const labels = await page.evaluate(() => window.__lr.mapLabels());
+  check('the world map labels continents and areas', labels.continents.length >= 1 && labels.areas.length >= 1, { continents: labels.continents.length, areas: labels.areas.length, first: labels.continents[0]?.name });
+  // Tap-to-inspect names the place.
+  const inspectTap = await page.evaluate(() => {
+    const g = window.__lr.mapGeom();
+    const cam = window.__lr.camera();
+    const c = document.getElementById('map-canvas');
+    const r = c.getBoundingClientRect();
+    const tx = Math.floor(cam.x);
+    const ty = Math.floor(cam.y);
+    return {
+      x: r.left + ((tx - g.ox) * g.scale + g.scale / 2) * (r.width / c.width),
+      y: r.top + ((ty - g.oy) * g.scale + g.scale / 2) * (r.height / c.height),
+      tx,
+      ty,
+    };
+  });
+  await page.touchscreen.tap(inspectTap.x, inspectTap.y);
+  await sleep(300);
+  const placeInspectText = await page.evaluate(() => window.__lr.mapInfo());
+  const placeHere = await page.evaluate((t) => window.__lr.placeNameAt(t.tx, t.ty), inspectTap);
+  check('tap-to-inspect shows the chunk, area and continent', placeInspectText.includes('📍') && placeInspectText.includes(placeHere.chunk) && placeInspectText.includes(placeHere.area) && placeInspectText.includes(placeHere.continent), { placeInspectText, placeHere });
+  await page.evaluate(() => window.__lr.closeMap());
+  // The footer names the chunk under the camera once warm.
+  await sleep(500);
+  const footer = await page.evaluate(() => document.getElementById('seed-label').textContent);
+  const chunkHere = await page.evaluate(() => { const c = window.__lr.camera(); return window.__lr.chunkNameAt(Math.floor(c.x), Math.floor(c.y)); });
+  check('the footer names the chunk under the camera', footer.includes(chunkHere), { footer, chunkHere });
 
   check('no page errors', errors.length === 0, { errors });
   const fails = results.filter((r) => !r.ok).length;
