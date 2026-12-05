@@ -52,7 +52,9 @@ import type { CropVariety, PlantState } from './sim';
 import { seasonOfDay, FRUIT_SEASON } from './sim';
 import { Farm } from './farm';
 import type { GranaryKind } from './farm';
-import { Knowledge, makeTraits, skillLevel, DISCOVERIES } from './knowledge';
+import { Industry, SMELT_RECIPES } from './industry';
+import type { Furnace, MetalKind, MetalStockKind, OreKind, SmeltKind } from './industry';
+import { Knowledge, makeTraits, skillLevel, DISCOVERIES, SKILL_IDS } from './knowledge';
 import type { SkillId, Traits } from './knowledge';
 
 /** What people.ts needs from the world — a narrow interface
@@ -67,6 +69,13 @@ export interface PeopleWorld {
   sowAt?(x: number, y: number, kind: 'crop' | 'tree', opts?: { species?: TreeSpecies | null; variety?: CropVariety | null; cultivated?: boolean }): PlantState | null;
   /** Pick fruit from a tree — the real Sim's pickFruitAt. */
   pickFruitAt?(x: number, y: number): { food: number; species: string } | null;
+  /** The deposit under a tile (sim view: null once mined
+   * out) — the real Sim's simElementAt + depositRemainingAt.
+   * Optional: stub worlds in tests do not have it. */
+  depositAt?(x: number, y: number): { element: string; remaining: number } | null;
+  /** Take ore from a deposit — the real Sim's extractAt.
+   * Optional: stub worlds in tests do not have it. */
+  mineAt?(x: number, y: number, amount: number): { element: string | null; extracted: number; remaining: number };
   /** Ground temperature 0..1 — the real world's
    * temperatureAt. Optional: stub worlds in tests do not
    * have it, and then 0.5 is assumed (warm enough to farm). */
@@ -97,7 +106,15 @@ export type PersonState =
   | 'mill'
   | 'bake'
   | 'toOrchard'
-  | 'plantTree';
+  | 'plantTree'
+  | 'toDeposit'
+  | 'mine'
+  | 'toRock'
+  | 'gatherStone'
+  | 'toFurnace'
+  | 'smelt'
+  | 'buildFurnace'
+  | 'makeTool';
 
 /** A person's needs, 0–100. Hunger and thirst fall over
  * game time; energy falls while active and restores while
@@ -114,8 +131,22 @@ export interface Needs {
 
 /** A tool a person carries: 'stone' is knapped flakes,
  * 'wood' is a wooden axe (shaped wood + a stone edge). Both
- * make chopping faster; the axe also cuts plants faster. */
-export type Tool = 'none' | 'stone' | 'wood';
+ * make chopping faster; the axe also cuts plants faster.
+ * Metal axes (Milestone 6) are faster still — and they wear
+ * out, unlike stone and wood. */
+export type Tool = 'none' | 'stone' | 'wood' | 'copper' | 'bronze' | 'iron';
+
+/** A pick for mining (Milestone 6): metal only — before
+ * copper, ore is chipped out by hand, slowly. */
+export type Pick = 'none' | 'copper' | 'bronze' | 'iron';
+
+/** Ore carried from a deposit (Milestone 6). */
+export interface OreCarried {
+  copper: number;
+  tin: number;
+  iron: number;
+  coal: number;
+}
 
 export interface Person {
   id: number;
@@ -159,6 +190,14 @@ export interface Person {
   /** Steps left milling grain / baking bread. */
   millLeft: number;
   bakeLeft: number;
+  /** Mining steps left for the current unit of ore, and
+   * steps left gathering stone / building a furnace /
+   * making a metal tool (Milestone 6). */
+  mineLeft: number;
+  makeLeft: number;
+  /** What the furnace trip is for: smelting a load, or
+   * making a tool at the furnace. */
+  furnaceErrand: 'smelt' | 'tool' | null;
   carried: number;
   /** Carried food units (bush berries, wild grain) — eaten,
    * shared, or cooked by a fire. Separate from wood. */
@@ -170,6 +209,10 @@ export interface Person {
   grain: number;
   flour: number;
   bread: number;
+  /** Carried stone for building a furnace, and ore carried
+   * home from a deposit (Milestone 6). */
+  stone: number;
+  ore: OreCarried;
   /** Grain seeds for planting, by variety — gathered with a
    * wild crop (2 seeds per harvest). */
   seeds: { wheat: number; barley: number };
@@ -186,6 +229,12 @@ export interface Person {
   skills: Record<SkillId, number>;
   knowledge: Knowledge;
   tool: Tool;
+  /** The pick carried for mining (Milestone 6): metal only. */
+  pick: Pick;
+  /** Durability left on a metal axe / pick (0 for stone,
+   * wood and bare hands, which do not wear). */
+  toolWear: number;
+  pickWear: number;
   /** Observation progress toward the discovery this person
    * is currently watching (rock, wood in hand, ...). */
   observeProg: number;
@@ -227,6 +276,9 @@ export interface Hut {
    * asymmetric (chimney right, lit window left), so a flip
    * visibly varies the hut's orientation. */
   flip: boolean;
+  /** A stone-and-timber house (Milestone 6): built by
+   * someone carrying a bronze or iron tool. */
+  sturdy?: boolean;
 }
 
 /** Short first names, picked by hash — the video's people are
@@ -308,10 +360,40 @@ const FRUIT_SEEDS_PER_PICK = 1;
 // enforces it too — this is the brain's copy for planning).
 const FRUIT_REGROW_DAYS = 25;
 // Chops to fell a tree by tool: bare hands 3, stone flakes 2,
-// wooden axe 1. This is the measurable benefit of a tool.
-const CHOPS_BY_TOOL: Record<Tool, number> = { none: 3, stone: 2, wood: 1 };
+// wooden axe 1. Metal axes also fell in one chop — their
+// advantage is speed (CHOP_SPEED), not fewer swings.
+const CHOPS_BY_TOOL: Record<Tool, number> = { none: 3, stone: 2, wood: 1, copper: 1, bronze: 1, iron: 1 };
 // Steps to gather a bush/crop by tool (the axe cuts faster).
-const GATHER_STEPS_BY_TOOL: Record<Tool, number> = { none: 2, stone: 2, wood: 1 };
+const GATHER_STEPS_BY_TOOL: Record<Tool, number> = { none: 2, stone: 2, wood: 1, copper: 1, bronze: 1, iron: 1 };
+// — Industry (Milestone 6). —
+// How fast a person walks while chopping: a metal axe bites
+// and clears a tree faster, so the whole job takes fewer
+// game-minutes. Bare hands are the baseline.
+export const CHOP_SPEED: Record<Tool, number> = { none: 1, stone: 1.5, wood: 2, copper: 3, bronze: 4, iron: 6 };
+// Metal tools wear out with use: every chop or mine costs
+// one point of durability. Stone and wood tools do not wear
+// — they are crude, but they last.
+export const TOOL_DURABILITY: Record<'copper' | 'bronze' | 'iron', number> = { copper: 40, bronze: 80, iron: 150 };
+export const PICK_DURABILITY: Record<'copper' | 'bronze' | 'iron', number> = { copper: 30, bronze: 60, iron: 120 };
+// Mining steps per unit of ore with each pick: bare hands
+// are slow, a metal pick is quick.
+export const MINE_STEPS_BY_PICK: Record<Pick, number> = { none: 4, copper: 3, bronze: 2, iron: 1 };
+// Metal tier rank, for comparing tools and picks.
+export const TOOL_TIER: Record<Tool | Pick, number> = { none: 0, stone: 1, wood: 2, copper: 3, bronze: 4, iron: 5 };
+// A metal tool (axe or pick) is made one ingot at a time.
+export const TOOL_INGOT_COST = 1;
+// A furnace takes 5 stone and 5 wood.
+export const FURNACE_STONE = 5;
+export const FURNACE_WOOD = 5;
+// Mining: how much ore a person hauls home in one trip, and
+// how far from home they will walk to a deposit. Gathering
+// stone: 2 stone per gather, cap 10.
+export const ORE_CAP = 10;
+export const MINE_RADIUS = 24;
+export const STONE_CAP = 10;
+export const STONE_STEPS = 2;
+export const STONE_PER_GATHER = 2;
+export const ROCK_RADIUS = 20;
 
 const key = (x: number, y: number): string => `${x},${y}`;
 
@@ -332,6 +414,11 @@ export class People {
   bones: Bones[] = [];
   /** The settlement food system: fields, granaries, orchards. */
   farm = new Farm();
+  /** The settlement metal system: furnaces and stored ore,
+   * ingots and charcoal (Milestone 6). */
+  industry = new Industry();
+  /** Game-hours accumulated toward the next furnace tick. */
+  private furnaceClock = 0;
   /** Tile key -> wear 0..1. */
   private trails = new Map<string, number>();
   private claimed = new Map<string, number>();
@@ -404,11 +491,16 @@ export class People {
       buildLeft: 0,
       millLeft: 0,
       bakeLeft: 0,
+      mineLeft: 0,
+      makeLeft: 0,
+      furnaceErrand: null,
       carried: 0,
       food: 0,
       grain: 0,
       flour: 0,
       bread: 0,
+      stone: 0,
+      ore: { copper: 0, tin: 0, iron: 0, coal: 0 },
       seeds: { wheat: 0, barley: 0 },
       fruitSeed: null,
       wait: 0,
@@ -418,9 +510,12 @@ export class People {
       // arrive as settlers, not as the starving.
       needs: { hunger: 70, thirst: 70, energy: 90, warmth: 80, health: 100 },
       traits: makeTraits(mulberry32(this.seed ^ (id * 40503 + 7))),
-      skills: { gathering: 0, woodworking: 0, toolmaking: 0, cooking: 0, farming: 0 },
+      skills: { gathering: 0, woodworking: 0, toolmaking: 0, cooking: 0, farming: 0, mining: 0, smelting: 0, smithing: 0 },
       knowledge: new Knowledge(),
       tool: 'none',
+      pick: 'none',
+      toolWear: 0,
+      pickWear: 0,
       observeProg: 0,
       cookedMeals: 0,
       experimentsAttempted: 0,
@@ -523,6 +618,7 @@ export class People {
     if (t === 'water' || t === 'shallow' || t === 'tree') return false;
     if (this.huts.some((h) => h.x === x && h.y === y)) return false;
     if (this.fires.some((f) => f.x === x && f.y === y)) return false;
+    if (this.industry.furnaces.some((f) => f.x === x && f.y === y)) return false;
     return true;
   }
 
@@ -589,6 +685,13 @@ export class People {
         this.fireClock -= 60;
         this.burnFires();
       }
+      // Furnaces smelt on game time too: one game-hour of
+      // heat per tick, whether or not anyone is watching.
+      this.furnaceClock += dt * gameMinutesPerSecond;
+      while (this.furnaceClock >= 60) {
+        this.furnaceClock -= 60;
+        this.tickFurnaces();
+      }
     }
     // The render glide runs on REAL time, before the paused
     // check below: when the clock pauses mid-step, figures
@@ -607,27 +710,34 @@ export class People {
     if (gameMinutesPerSecond <= 0) return;
     for (const p of this.people) {
       p.timer += dt * gameMinutesPerSecond;
-      const interval = STEP_MINUTES / (this.speedMul * p.speed);
+      const interval = this.stepInterval(p);
       if (p.timer >= interval) {
         p.timer -= interval;
-        this.step(p);
+        this.step(p, interval);
       }
     }
+  }
+
+  /** Game-minutes between steps for this person: a metal
+   * axe chops faster, so a chopping step is shorter.
+   * (Other states walk at the person's own pace.) */
+  private stepInterval(p: Person): number {
+    let mul = p.speed;
+    if (p.state === 'chop') mul *= CHOP_SPEED[p.tool];
+    return STEP_MINUTES / (this.speedMul * mul);
   }
 
   /** Fraction of the current step interval elapsed — kept
    * for the step timer; the render position no longer uses
    * it (rx/ry glide instead). */
   stepFrac(p: Person): number {
-    const interval = STEP_MINUTES / (this.speedMul * p.speed);
+    const interval = this.stepInterval(p);
     return Math.max(0, Math.min(1, p.timer / interval));
   }
 
-  private step(p: Person): void {
-    // Needs tick first: every step is STEP_MINUTES of game
-    // time (divided by the probe speed multiplier), so decay
+  private step(p: Person, mins: number): void {
+    // Needs tick first: every step is game time, so decay
     // is per game-minute and independent of step rate.
-    const mins = STEP_MINUTES / (this.speedMul * p.speed);
     this.decayNeeds(p, mins);
     if (p.needs.health <= 0) {
       this.die(p);
@@ -667,6 +777,16 @@ export class People {
       }
       case 'chop': {
         p.chopLeft--;
+        // A metal axe wears with every chop; when it gives
+        // out, the person drops back to the best non-metal
+        // tool they actually know how to make.
+        if (p.tool === 'copper' || p.tool === 'bronze' || p.tool === 'iron') {
+          p.toolWear--;
+          if (p.toolWear <= 0) {
+            p.tool = this.fallbackTool(p);
+            p.toolWear = 0;
+          }
+        }
         if (p.chopLeft <= 0) this.finishChop(p);
         break;
       }
@@ -784,6 +904,64 @@ export class People {
       case 'plantTree': {
         this.finishPlantTree(p);
         this.decide(p);
+        break;
+      }
+      case 'toDeposit': {
+        // Already beside the deposit (no path to follow).
+        if (!this.beginMine(p)) this.decide(p);
+        break;
+      }
+      case 'mine': {
+        p.mineLeft--;
+        // A metal pick wears with every mining step; when
+        // it gives out, the person chips by hand.
+        if (p.pick === 'copper' || p.pick === 'bronze' || p.pick === 'iron') {
+          p.pickWear--;
+          if (p.pickWear <= 0) {
+            p.pick = 'none';
+            p.pickWear = 0;
+          }
+        }
+        if (p.mineLeft <= 0) this.finishMineUnit(p);
+        break;
+      }
+      case 'toRock': {
+        // Already on the rock (no path to follow).
+        p.state = 'gatherStone';
+        p.gatherLeft = STONE_STEPS;
+        break;
+      }
+      case 'gatherStone': {
+        p.gatherLeft--;
+        if (p.gatherLeft <= 0) this.finishGatherStone(p);
+        break;
+      }
+      case 'toFurnace': {
+        // Already beside the furnace (no path to follow).
+        this.arriveFurnace(p);
+        break;
+      }
+      case 'smelt': {
+        // doSmeltStep returns true when it sent the person
+        // off to do something else itself (chop wood for
+        // fuel); otherwise the brain picks the next job.
+        if (!this.doSmeltStep(p)) this.decide(p);
+        break;
+      }
+      case 'buildFurnace': {
+        p.buildLeft--;
+        if (p.buildLeft <= 0) {
+          this.finishBuildFurnace(p);
+          this.decide(p);
+        }
+        break;
+      }
+      case 'makeTool': {
+        p.makeLeft--;
+        if (p.makeLeft <= 0) {
+          this.doMakeTool(p);
+          this.decide(p);
+        }
         break;
       }
       case 'idle': {
@@ -939,6 +1117,40 @@ export class People {
       if (this.startField(p)) return;
       if (this.goPlantOrchard(p)) return;
     }
+    // Industry (Milestone 6): stone, furnace, mining,
+    // smelting, tools — the settlement's metal age, in
+    // dependency order. Fire and mining must be known
+    // before any of it opens.
+    const furnace = this.industry.furnaceAtSite(p.site);
+    const canIndustry = p.knowledge.levelOf('fire') >= 3 && p.knowledge.levelOf('mining') >= 3;
+    if (!furnace && canIndustry) {
+      // No furnace yet: gather stone, then build it.
+      if (p.stone >= FURNACE_STONE && p.carried >= FURNACE_WOOD) {
+        if (this.buildFurnace(p)) return;
+      } else if (p.stone < FURNACE_STONE) {
+        if (this.goGatherStone(p)) return;
+      }
+      // (Wood short: the work branch below chops.)
+    }
+    if (furnace && p.knowledge.levelOf('smelting') >= 3) {
+      // A stalled furnace needs fuel before anything else.
+      if (this.industry.jobStalled(furnace) && (p.carried > 0 || this.industry.stock(p.site).charcoal > 0 || this.industry.stock(p.site).oreCoal > 0)) {
+        if (this.goFurnace(p, 'smelt')) return;
+      }
+      // Load a smelt when the store holds the ore for it.
+      if (!furnace.job && this.smeltJobFor(p) !== null) {
+        if (this.goFurnace(p, 'smelt')) return;
+      }
+      // Make a better tool at the furnace, when the store
+      // holds an ingot for it.
+      if (this.toolJobFor(p) !== null) {
+        if (this.goFurnace(p, 'tool')) return;
+      }
+    }
+    // Mine ore when the store is running low.
+    if (p.knowledge.levelOf('mining') >= 3 && this.industry.totalOre(p.site) < 6) {
+      if (this.goMine(p)) return;
+    }
     // Mill grain to flour, at home (hand-milling is a
     // sit-down job, not a walk).
     if (
@@ -991,6 +1203,17 @@ export class People {
     if (wt >= 1 && wt <= 2 && p.carried < 2) return true;
     if (sc >= 4 && fr === 0 && p.carried < FIRE_WOOD) return true;
     if (sc >= 3 && wt === 0 && p.carried < 2) return true;
+    // A furnace takes 5 wood: chop for it while the stone
+    // is already gathered and the furnace is not built.
+    if (
+      fr >= 3 &&
+      p.knowledge.levelOf('mining') >= 3 &&
+      !this.industry.furnaceAtSite(p.site) &&
+      p.stone >= FURNACE_STONE &&
+      p.carried < FURNACE_WOOD
+    ) {
+      return true;
+    }
     return false;
   }
 
@@ -1702,6 +1925,88 @@ export class People {
       p.wait = 1;
       return true;
     }
+    // Mining: a deposit underfoot is worth noticing, then
+    // trying — but only once stone tools are known.
+    const mn = p.knowledge.levelOf('mining');
+    const dep = this.nearDeposit(p);
+    if (dep && sc >= 3 && mn === 0) {
+      p.observeProg++;
+      if (p.observeProg >= this.observeThreshold(p)) {
+        p.knowledge.observe('mining');
+        p.observeProg = 0;
+      }
+      p.state = 'idle';
+      p.wait = 1;
+      return true;
+    }
+    if (dep && mn >= 1 && mn <= 2 && sc >= 3) {
+      if (this.rng() < this.experimentRate(p)) this.runExperiment(p, 'mining');
+      p.state = 'idle';
+      p.wait = 1;
+      return true;
+    }
+    // Smelting: at the furnace, with ore in hand or stored
+    // and fire known. The furnace stands near home.
+    const sm = p.knowledge.levelOf('smelting');
+    const furnace = this.industry.furnaceAtSite(p.site);
+    if (furnace && mn >= 3 && fr >= 3 && (this.oreTotal(p) > 0 || this.industry.totalOre(p.site) > 0) && this.nearHome(p, 8)) {
+      if (sm === 0) {
+        p.observeProg++;
+        if (p.observeProg >= this.observeThreshold(p)) {
+          p.knowledge.observe('smelting');
+          p.observeProg = 0;
+        }
+        p.state = 'idle';
+        p.wait = 1;
+        return true;
+      }
+      if (sm >= 1 && sm <= 2) {
+        if (this.rng() < this.experimentRate(p)) this.runExperiment(p, 'smelting');
+        p.state = 'idle';
+        p.wait = 1;
+        return true;
+      }
+    }
+    // Bronze: copper and tin ore together, smelting known.
+    const br = p.knowledge.levelOf('bronze');
+    if (furnace && sm >= 3 && this.hasOre(p, 'copper') && this.hasOre(p, 'tin') && this.nearHome(p, 8)) {
+      if (br === 0) {
+        p.observeProg++;
+        if (p.observeProg >= this.observeThreshold(p)) {
+          p.knowledge.observe('bronze');
+          p.observeProg = 0;
+        }
+        p.state = 'idle';
+        p.wait = 1;
+        return true;
+      }
+      if (br >= 1 && br <= 2) {
+        if (this.rng() < this.experimentRate(p)) this.runExperiment(p, 'bronze');
+        p.state = 'idle';
+        p.wait = 1;
+        return true;
+      }
+    }
+    // Iron smelting: iron ore in hand, smelting practiced.
+    const ir = p.knowledge.levelOf('iron-smelting');
+    if (furnace && sm >= 4 && this.hasOre(p, 'iron') && this.nearHome(p, 8)) {
+      if (ir === 0) {
+        p.observeProg++;
+        if (p.observeProg >= this.observeThreshold(p)) {
+          p.knowledge.observe('iron-smelting');
+          p.observeProg = 0;
+        }
+        p.state = 'idle';
+        p.wait = 1;
+        return true;
+      }
+      if (ir >= 1 && ir <= 2) {
+        if (this.rng() < this.experimentRate(p)) this.runExperiment(p, 'iron-smelting');
+        p.state = 'idle';
+        p.wait = 1;
+        return true;
+      }
+    }
     return false;
   }
 
@@ -1738,6 +2043,14 @@ export class People {
     } else if (disc === 'farming') {
       this.startField(p);
       p.knowledge.practice('farming', 10);
+    } else if (disc === 'mining') {
+      p.knowledge.practice('mining', 10);
+    } else if (disc === 'smelting') {
+      p.knowledge.practice('smelting', 10);
+    } else if (disc === 'bronze') {
+      p.knowledge.practice('bronze', 10);
+    } else if (disc === 'iron-smelting') {
+      p.knowledge.practice('iron-smelting', 10);
     }
     return res;
   }
@@ -1822,6 +2135,19 @@ export class People {
         p.state = 'plantTree';
         break;
       }
+      case 'toDeposit': {
+        if (!this.beginMine(p)) this.decide(p);
+        break;
+      }
+      case 'toRock': {
+        p.state = 'gatherStone';
+        p.gatherLeft = STONE_STEPS;
+        break;
+      }
+      case 'toFurnace': {
+        this.arriveFurnace(p);
+        break;
+      }
       case 'walk': {
         p.state = 'idle';
         if (p.wait <= 0) p.wait = 2;
@@ -1830,6 +2156,447 @@ export class People {
       default:
         break;
     }
+  }
+
+  // — Industry (Milestone 6): mining, furnaces, smelting,
+  // metal tools, professions —
+
+  /** The deposit element name (Cu, Sn, Fe, C) this person
+   * can mine as ore, or null for other elements. */
+  private oreKindFor(element: string): OreKind | null {
+    if (element === 'Cu') return 'copper';
+    if (element === 'Sn') return 'tin';
+    if (element === 'Fe') return 'iron';
+    if (element === 'C') return 'coal';
+    return null;
+  }
+
+  /** Ore this person carries, all kinds together. */
+  private oreTotal(p: Person): number {
+    return p.ore.copper + p.ore.tin + p.ore.iron + p.ore.coal;
+  }
+
+  /** Ore of a kind the person carries or the site has stored. */
+  private hasOre(p: Person, kind: OreKind): boolean {
+    if (p.ore[kind] > 0) return true;
+    const key = (`ore${kind[0].toUpperCase()}${kind.slice(1)}`) as MetalStockKind;
+    return this.industry.stock(p.site)[key] > 0;
+  }
+
+  /** A mineable deposit within 3 tiles of the person, or null. */
+  private nearDeposit(p: Person): { element: string; remaining: number } | null {
+    if (!this.w.depositAt) return null;
+    for (let dy = -3; dy <= 3; dy++) {
+      for (let dx = -3; dx <= 3; dx++) {
+        const dep = this.w.depositAt(p.x + dx, p.y + dy);
+        if (dep && dep.remaining > 0 && this.oreKindFor(dep.element)) return dep;
+      }
+    }
+    return null;
+  }
+
+  /** The nearest mineable deposit of a needed kind within
+   * MINE_RADIUS of home, preferring copper, then tin, then
+   * iron, then coal. Copper stops the search as soon as it
+   * is found — nothing outranks it. */
+  private findDepositNear(hx: number, hy: number): { x: number; y: number; element: string } | null {
+    if (!this.w.depositAt) return null;
+    const order: OreKind[] = ['copper', 'tin', 'iron', 'coal'];
+    const byKind = new Map<OreKind, { x: number; y: number; element: string }>();
+    for (let r = 1; r <= MINE_RADIUS; r++) {
+      for (let dy = -r; dy <= r; dy++) {
+        for (let dx = -r; dx <= r; dx++) {
+          if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
+          const dep = this.w.depositAt(hx + dx, hy + dy);
+          if (!dep || dep.remaining <= 0) continue;
+          const kind = this.oreKindFor(dep.element);
+          if (!kind || byKind.has(kind)) continue;
+          byKind.set(kind, { x: hx + dx, y: hy + dy, element: dep.element });
+        }
+      }
+      if (byKind.has('copper')) return byKind.get('copper')!;
+    }
+    for (const kind of order) {
+      if (byKind.has(kind)) return byKind.get(kind)!;
+    }
+    return null;
+  }
+
+  /** Walk to a deposit and start mining it. */
+  private goMine(p: Person): boolean {
+    const dep = this.findDepositNear(p.homeX, p.homeY);
+    if (!dep) return false;
+    const dirs = [{ x: 1, y: 0 }, { x: -1, y: 0 }, { x: 0, y: 1 }, { x: 0, y: -1 }];
+    for (let i = dirs.length - 1; i > 0; i--) {
+      const j = Math.floor(this.rng() * (i + 1));
+      [dirs[i], dirs[j]] = [dirs[j], dirs[i]];
+    }
+    for (const d of dirs) {
+      const ax = dep.x + d.x;
+      const ay = dep.y + d.y;
+      if (!this.walkable(ax, ay)) continue;
+      const path = this.findPath({ x: p.x, y: p.y }, { x: ax, y: ay });
+      if (!path) continue;
+      p.target = { x: dep.x, y: dep.y };
+      p.path = path;
+      p.pathI = 0;
+      p.state = 'toDeposit';
+      if (path.length === 0) this.beginMine(p);
+      return true;
+    }
+    return false;
+  }
+
+  /** Start mining the deposit in p.target (called on
+   * arrival beside it, or immediately when already there). */
+  private beginMine(p: Person): boolean {
+    if (!p.target || !this.w.depositAt) return false;
+    const dep = this.w.depositAt(p.target.x, p.target.y);
+    if (!dep || dep.remaining <= 0 || !this.oreKindFor(dep.element)) return false;
+    p.state = 'mine';
+    p.mineLeft = MINE_STEPS_BY_PICK[p.pick];
+    return true;
+  }
+
+  /** One unit of ore comes out of the deposit. */
+  private finishMineUnit(p: Person): void {
+    if (!p.target || !this.w.mineAt) {
+      this.decide(p);
+      return;
+    }
+    const res = this.w.mineAt(p.target.x, p.target.y, 1);
+    if (res.element && res.extracted > 0) {
+      const kind = this.oreKindFor(res.element);
+      if (kind) p.ore[kind] += res.extracted;
+      p.skills.mining += 25;
+      p.knowledge.practice('mining', 10);
+    }
+    const dep = this.w.depositAt ? this.w.depositAt(p.target.x, p.target.y) : null;
+    if (this.oreTotal(p) >= ORE_CAP || !dep || dep.remaining <= 0) {
+      p.target = null;
+      this.goHome(p);
+      return;
+    }
+    p.mineLeft = MINE_STEPS_BY_PICK[p.pick];
+  }
+
+  /** Walk to rock terrain and gather stone for the furnace. */
+  private goGatherStone(p: Person): boolean {
+    for (let r = 1; r <= ROCK_RADIUS; r++) {
+      for (let dy = -r; dy <= r; dy++) {
+        for (let dx = -r; dx <= r; dx++) {
+          if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
+          const x = p.homeX + dx;
+          const y = p.homeY + dy;
+          if (this.w.terrainAt(x, y) !== 'rock') continue;
+          const path = this.findPath({ x: p.x, y: p.y }, { x, y });
+          if (!path) continue;
+          p.target = { x, y };
+          p.path = path;
+          p.pathI = 0;
+          p.state = 'toRock';
+          if (path.length === 0) {
+            p.state = 'gatherStone';
+            p.gatherLeft = STONE_STEPS;
+          }
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /** Stone comes off the rock: 2 per gather, cap 10. */
+  private finishGatherStone(p: Person): void {
+    p.stone = Math.min(STONE_CAP, p.stone + STONE_PER_GATHER);
+    if (p.stone >= STONE_CAP) {
+      this.decide(p);
+      return;
+    }
+    p.gatherLeft = STONE_STEPS;
+  }
+
+  /** A furnace spot: walkable ground near home, not a field
+   * or the granary spot, and not a tree. */
+  private findFurnaceSpot(site: number): { x: number; y: number } | null {
+    const home = this.sites[site];
+    if (!home) return null;
+    const gran = this.farm.granarySpot(site);
+    for (let r = 2; r <= 6; r++) {
+      for (let dy = -r; dy <= r; dy++) {
+        for (let dx = -r; dx <= r; dx++) {
+          if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
+          const x = home.x + dx;
+          const y = home.y + dy;
+          if (!this.walkable(x, y)) continue;
+          if (this.farm.fieldAt(x, y)) continue;
+          if (gran && gran.x === x && gran.y === y) continue;
+          return { x, y };
+        }
+      }
+    }
+    return null;
+  }
+
+  /** Can this person build a furnace now? Fire and mining
+   * known, stone and wood in hand, no furnace at the site. */
+  private canBuildFurnace(p: Person): boolean {
+    return (
+      p.knowledge.levelOf('fire') >= 3 &&
+      p.knowledge.levelOf('mining') >= 3 &&
+      !this.industry.furnaceAtSite(p.site) &&
+      p.stone >= FURNACE_STONE &&
+      p.carried >= FURNACE_WOOD
+    );
+  }
+
+  /** Start building a furnace at the site. */
+  private buildFurnace(p: Person): boolean {
+    if (!this.canBuildFurnace(p)) return false;
+    if (!this.findFurnaceSpot(p.site)) return false;
+    p.state = 'buildFurnace';
+    p.buildLeft = 3;
+    return true;
+  }
+
+  /** The furnace is built: stone and wood are spent, the
+   * furnace stands. */
+  private finishBuildFurnace(p: Person): void {
+    if (!this.canBuildFurnace(p)) return;
+    const spot = this.findFurnaceSpot(p.site);
+    if (!spot) return;
+    p.stone -= FURNACE_STONE;
+    p.carried -= FURNACE_WOOD;
+    this.industry.addFurnace(p.site, spot.x, spot.y);
+    p.knowledge.practice('smelting', 5);
+    this.version++;
+  }
+
+  /** Walk to the site furnace for a smelt or a tool. */
+  private goFurnace(p: Person, errand: 'smelt' | 'tool'): boolean {
+    const f = this.industry.furnaceAtSite(p.site);
+    if (!f) return false;
+    const dirs = [{ x: 1, y: 0 }, { x: -1, y: 0 }, { x: 0, y: 1 }, { x: 0, y: -1 }];
+    for (let i = dirs.length - 1; i > 0; i--) {
+      const j = Math.floor(this.rng() * (i + 1));
+      [dirs[i], dirs[j]] = [dirs[j], dirs[i]];
+    }
+    for (const d of dirs) {
+      const ax = f.x + d.x;
+      const ay = f.y + d.y;
+      if (!this.walkable(ax, ay)) continue;
+      const path = this.findPath({ x: p.x, y: p.y }, { x: ax, y: ay });
+      if (!path) continue;
+      p.target = { x: f.x, y: f.y };
+      p.path = path;
+      p.pathI = 0;
+      p.furnaceErrand = errand;
+      p.state = 'toFurnace';
+      if (path.length === 0) this.arriveFurnace(p);
+      return true;
+    }
+    return false;
+  }
+
+  /** Beside the furnace: smelt a load, or make a tool. */
+  private arriveFurnace(p: Person): void {
+    if (p.furnaceErrand === 'tool') {
+      p.state = 'makeTool';
+      p.makeLeft = 2;
+    } else {
+      p.state = 'smelt';
+    }
+    p.furnaceErrand = null;
+  }
+
+  /** Which smelt this person would load, by what the store
+   * holds and what they know: iron first (when the hot fuel
+   * is there), then bronze, copper, tin — charcoal last,
+   * only when iron ore is waiting for a hot fire. */
+  private smeltJobFor(p: Person): SmeltKind | null {
+    const stock = this.industry.stock(p.site);
+    if (p.knowledge.levelOf('iron-smelting') >= 3 && stock.oreIron > 0 && stock.charcoal >= 4) return 'iron';
+    if (p.knowledge.levelOf('bronze') >= 3 && stock.oreCopper > 0 && stock.oreTin > 0) return 'bronze';
+    if (p.knowledge.levelOf('smelting') >= 3 && stock.oreCopper > 0) return 'copper';
+    if (p.knowledge.levelOf('smelting') >= 3 && stock.oreTin > 0) return 'tin';
+    if (p.knowledge.levelOf('smelting') >= 3 && stock.charcoal < 2 && stock.oreIron > 0 && p.carried >= 4) return 'charcoal';
+    return null;
+  }
+
+  /** Which tool this person would make: the best metal tier
+   * the store holds an ingot for and they know, when their
+   * axe or pick is behind that tier. Picks first — the mine
+   * needs them more than the forest does. */
+  private toolJobFor(p: Person): { kind: 'axe' | 'pick'; tier: 'copper' | 'bronze' | 'iron' } | null {
+    const stock = this.industry.stock(p.site);
+    let best: 'copper' | 'bronze' | 'iron' | null = null;
+    if (p.knowledge.levelOf('iron-smelting') >= 3 && stock.iron > 0) best = 'iron';
+    else if (p.knowledge.levelOf('bronze') >= 3 && stock.bronze > 0) best = 'bronze';
+    else if (p.knowledge.levelOf('smelting') >= 3 && stock.copper > 0) best = 'copper';
+    if (!best) return null;
+    if (p.knowledge.levelOf('mining') >= 3 && TOOL_TIER[p.pick] < TOOL_TIER[best]) return { kind: 'pick', tier: best };
+    if (TOOL_TIER[p.tool] < TOOL_TIER[best]) return { kind: 'axe', tier: best };
+    return null;
+  }
+
+  /** Load a smelt job into the furnace (the real load path
+   * — the probe hook calls this directly, the brain calls
+   * it after walking to the furnace). Fuel first (the whole
+   * job's hours; hot fuel for iron), then the ore. Returns
+   * true when a job started. */
+  private loadSmelt(p: Person, f: Furnace, kind: SmeltKind): boolean {
+    const r = SMELT_RECIPES[kind];
+    if (kind === 'charcoal' && p.carried < r.chargeWood) return false;
+    const need = r.hours;
+    const hotOnly = r.needsHot;
+    let loaded = 0;
+    if (!hotOnly && p.carried > 0) {
+      const wood = Math.min(p.carried, need);
+      p.carried -= wood;
+      loaded += this.industry.addFuel(f, 'wood', wood);
+    }
+    if (loaded < need) {
+      const ch = this.industry.take(p.site, 'charcoal', Math.ceil((need - loaded) / 3));
+      if (ch > 0) loaded += this.industry.addFuel(f, 'charcoal', ch);
+    }
+    if (loaded < need) {
+      const coal = this.industry.take(p.site, 'oreCoal', Math.ceil((need - loaded) / 3));
+      if (coal > 0) loaded += this.industry.addFuel(f, 'coal', coal);
+    }
+    if (loaded < need) return false;
+    for (const [ore, n] of Object.entries(r.ore) as Array<[OreKind, number]>) {
+      const key = (`ore${ore[0].toUpperCase()}${ore.slice(1)}`) as MetalStockKind;
+      if (this.industry.stock(p.site)[key] < n) return false;
+    }
+    if (kind === 'charcoal') p.carried -= r.chargeWood;
+    const res = this.industry.loadJob(f, kind, p.id);
+    if (!res.ok) return false;
+    p.skills.smelting += 10;
+    p.knowledge.practice('smelting', 10);
+    return true;
+  }
+
+  /** One step beside the furnace: refuel a stalled job, or
+   * load a new one. Returns true when it sent the person
+   * off to do something else itself (chop wood for fuel);
+   * false when the brain should pick the next job. */
+  private doSmeltStep(p: Person): boolean {
+    const f = this.industry.furnaceAtSite(p.site);
+    if (!f) return false;
+    // A stalled job: feed it from stored charcoal and coal
+    // ore first (a hot job takes hot fuel only), then from
+    // carried wood.
+    if (this.industry.jobStalled(f)) {
+      const hotOnly = !!f.job && SMELT_RECIPES[f.job.kind].needsHot;
+      const need = f.job ? f.job.stepsLeft : 0;
+      let loaded = 0;
+      if (loaded < need) {
+        const ch = this.industry.take(p.site, 'charcoal', Math.ceil((need - loaded) / 3));
+        if (ch > 0) loaded += this.industry.addFuel(f, 'charcoal', ch);
+      }
+      if (loaded < need) {
+        const coal = this.industry.take(p.site, 'oreCoal', Math.ceil((need - loaded) / 3));
+        if (coal > 0) loaded += this.industry.addFuel(f, 'coal', coal);
+      }
+      if (!hotOnly && loaded < need && p.carried > 0) {
+        const wood = Math.min(p.carried, need - loaded);
+        p.carried -= wood;
+        loaded += this.industry.addFuel(f, 'wood', wood);
+      }
+      if (loaded <= 0) {
+        // Nothing to feed it with: go chop wood.
+        this.pickTree(p);
+        return true;
+      }
+      return false;
+    }
+    // No job running: load the best one the store supports.
+    const kind = this.smeltJobFor(p);
+    if (!kind) return false;
+    if (!this.loadSmelt(p, f, kind)) {
+      // The ore is there but the fuel is not: go chop wood.
+      this.pickTree(p);
+      return true;
+    }
+    return false;
+  }
+
+  /** Make the tool this person needs, at the furnace. */
+  private doMakeTool(p: Person): void {
+    const job = this.toolJobFor(p);
+    if (!job) return;
+    if (this.industry.take(p.site, job.tier, TOOL_INGOT_COST) < TOOL_INGOT_COST) return;
+    if (job.kind === 'pick') {
+      p.pick = job.tier;
+      p.pickWear = PICK_DURABILITY[job.tier];
+    } else {
+      p.tool = job.tier;
+      p.toolWear = TOOL_DURABILITY[job.tier];
+    }
+    p.skills.smithing += 25;
+    const disc = job.tier === 'bronze' ? 'bronze' : job.tier === 'iron' ? 'iron-smelting' : 'smelting';
+    p.knowledge.practice(disc, 10);
+    p.knowledge.practice('toolmaking', 5);
+  }
+
+  /** One game-hour of heat for every furnace; the loader
+   * earns smelting practice when their job completes. */
+  private tickFurnaces(): void {
+    for (const f of this.industry.furnaces) {
+      const kind = f.job?.kind ?? null;
+      const loaderId = this.industry.tickHour(f);
+      if (loaderId !== null && kind) {
+        const loader = this.people.find((q) => q.id === loaderId);
+        if (loader) {
+          loader.skills.smelting += 10;
+          const disc = kind === 'bronze' ? 'bronze' : kind === 'iron' ? 'iron-smelting' : 'smelting';
+          loader.knowledge.practice(disc, 10);
+        }
+        this.version++;
+      }
+    }
+  }
+
+  /** Advance every furnace by n game-hours (probe only):
+   * the same tickHour the frame loop runs, just faster. */
+  advanceFurnaceHours(n: number): void {
+    for (let i = 0; i < Math.max(0, Math.floor(n)); i++) this.tickFurnaces();
+  }
+
+  /** The best non-metal tool this person actually knows
+   * how to make: a wooden axe if they know wooden tools,
+   * stone flakes if they know stone-cutting, bare hands
+   * otherwise. A worn-out metal tool falls back to this. */
+  private fallbackTool(p: Person): Tool {
+    if (p.knowledge.levelOf('wooden-tools') >= 3) return 'wood';
+    if (p.knowledge.levelOf('stone-cutting') >= 3) return 'stone';
+    return 'none';
+  }
+
+  /** This person's profession: the skill they have
+   * practiced most, once it reaches level 1. Professions
+   * emerge from practice, never from assignment. */
+  professionOf(p: Person): string {
+    const names: Record<SkillId, string> = {
+      gathering: 'Gatherer',
+      woodworking: 'Woodworker',
+      toolmaking: 'Toolmaker',
+      cooking: 'Cook',
+      farming: 'Farmer',
+      mining: 'Miner',
+      smelting: 'Smelter',
+      smithing: 'Blacksmith',
+    };
+    let best: SkillId | null = null;
+    let bestLevel = 0;
+    for (const sid of SKILL_IDS) {
+      const lv = skillLevel(p.skills[sid]);
+      if (lv > bestLevel) {
+        bestLevel = lv;
+        best = sid;
+      }
+    }
+    return best && bestLevel >= 1 ? names[best] : 'Settler';
   }
 
   /** Wander: pick a random walkable spot near home, walk
@@ -1855,6 +2622,18 @@ export class People {
   }
 
   private arriveHome(p: Person): void {
+    // Ore goes into the site metal store — the furnace
+    // draws on it, and the map overlay reads it.
+    let storedOre = 0;
+    for (const kind of ['copper', 'tin', 'iron', 'coal'] as const) {
+      if (p.ore[kind] > 0) {
+        const key = (`ore${kind[0].toUpperCase()}${kind.slice(1)}`) as MetalStockKind;
+        this.industry.store(p.site, key, p.ore[kind]);
+        storedOre += p.ore[kind];
+        p.ore[kind] = 0;
+      }
+    }
+    if (storedOre > 0) this.version++;
     // The harvest goes into the granary first — a granary
     // appears at the site the first time grain is stored.
     if (p.grain > 0) {
@@ -1865,7 +2644,7 @@ export class People {
     }
     if (p.carried >= HUT_WOOD && this.hutsAt(p.site) < HUTS_PER_SITE) {
       p.state = 'build';
-      p.buildLeft = BUILD_STEPS;
+      p.buildLeft = this.buildStepsFor(p);
     } else if (p.carried >= this.carryCap(p)) {
       // Hands full and nowhere to build: rest at home until
       // the site grows (or a new site opens).
@@ -2053,6 +2832,14 @@ export class People {
     this.decide(p);
   }
 
+  /** Build steps for a hut: metal tools raise a house
+   * faster — copper or bronze in two steps, iron in one. */
+  private buildStepsFor(p: Person): number {
+    if (p.tool === 'iron') return 1;
+    if (p.tool === 'copper' || p.tool === 'bronze') return 2;
+    return BUILD_STEPS;
+  }
+
   private finishBuild(p: Person): void {
     let filled = false;
     const spot = this.findHutSpot(p.homeX, p.homeY, p.site);
@@ -2061,7 +2848,16 @@ export class People {
       // flower under the hut is harvested away.
       const pl = this.w.plantAt(spot.x, spot.y);
       if (pl && pl.kind !== 'tree') this.w.harvestAt(spot.x, spot.y);
-      this.huts.push({ id: this.nextHut++, x: spot.x, y: spot.y, site: p.site, flip: spot.flip });
+      this.huts.push({
+        id: this.nextHut++,
+        x: spot.x,
+        y: spot.y,
+        site: p.site,
+        flip: spot.flip,
+        // A bronze or iron tool builds a stone-and-timber
+        // house instead of a log hut.
+        sturdy: p.tool === 'bronze' || p.tool === 'iron',
+      });
       this.version++;
       p.carried = Math.max(0, p.carried - HUT_WOOD);
       // A full site moves the tribe on (siteFull walks them
@@ -2301,7 +3097,7 @@ export class People {
     return this.wander(p);
   }
 
-  peopleList(): Array<{ id: number; name: string; x: number; y: number; state: PersonState; carried: number; homeX: number; homeY: number; site: number; food: number; grain: number; flour: number; bread: number; seeds: { wheat: number; barley: number }; tool: Tool; needs: Needs }> {
+  peopleList(): Array<{ id: number; name: string; x: number; y: number; state: PersonState; carried: number; homeX: number; homeY: number; site: number; food: number; grain: number; flour: number; bread: number; seeds: { wheat: number; barley: number }; tool: Tool; pick: Pick; ore: OreCarried; stone: number; profession: string; needs: Needs }> {
     return this.people.map((p) => ({
       id: p.id,
       name: p.name,
@@ -2318,6 +3114,10 @@ export class People {
       bread: p.bread,
       seeds: { ...p.seeds },
       tool: p.tool,
+      pick: p.pick,
+      ore: { ...p.ore },
+      stone: p.stone,
+      profession: this.professionOf(p),
       needs: { ...p.needs },
     }));
   }
@@ -2356,6 +3156,12 @@ export class People {
     seeds: { wheat: number; barley: number };
     fruitSeed: { species: string; n: number } | null;
     tool: Tool;
+    pick: Pick;
+    toolWear: number;
+    pickWear: number;
+    stone: number;
+    ore: OreCarried;
+    profession: string;
     needs: Needs;
     traits: Traits;
     skills: Array<{ id: SkillId; xp: number; level: number }>;
@@ -2385,6 +3191,12 @@ export class People {
       seeds: { ...p.seeds },
       fruitSeed: p.fruitSeed ? { ...p.fruitSeed } : null,
       tool: p.tool,
+      pick: p.pick,
+      toolWear: p.toolWear,
+      pickWear: p.pickWear,
+      stone: p.stone,
+      ore: { ...p.ore },
+      profession: this.professionOf(p),
       needs: { ...p.needs },
       traits: { ...p.traits },
       skills: (Object.keys(p.skills) as SkillId[]).map((sid) => ({ id: sid, xp: p.skills[sid], level: skillLevel(p.skills[sid]) })),
@@ -2471,6 +3283,48 @@ export class People {
     return true;
   }
 
+  /** Set the ore a person carries (probe only). */
+  setPersonOre(id: number, patch: Partial<OreCarried>): boolean {
+    const p = this.people.find((q) => q.id === id);
+    if (!p) return false;
+    for (const k of Object.keys(patch) as Array<keyof OreCarried>) {
+      p.ore[k] = Math.max(0, Math.floor(patch[k] ?? 0));
+    }
+    return true;
+  }
+
+  /** Set the stone a person carries (probe only). */
+  setPersonStone(id: number, n: number): boolean {
+    const p = this.people.find((q) => q.id === id);
+    if (!p) return false;
+    p.stone = Math.max(0, Math.floor(n));
+    return true;
+  }
+
+  /** Set a person's axe and pick (probe only): a metal
+   * tool starts at full durability unless given. */
+  setPersonTool(id: number, tool: Tool, toolWear?: number, pick?: Pick, pickWear?: number): boolean {
+    const p = this.people.find((q) => q.id === id);
+    if (!p) return false;
+    p.tool = tool;
+    p.toolWear = toolWear ?? (tool === 'copper' ? TOOL_DURABILITY.copper : tool === 'bronze' ? TOOL_DURABILITY.bronze : tool === 'iron' ? TOOL_DURABILITY.iron : 0);
+    if (pick !== undefined) {
+      p.pick = pick;
+      p.pickWear = pickWear ?? (pick === 'copper' ? PICK_DURABILITY.copper : pick === 'bronze' ? PICK_DURABILITY.bronze : pick === 'iron' ? PICK_DURABILITY.iron : 0);
+    }
+    return true;
+  }
+
+  /** Set a person's skill XP (probe only). */
+  setPersonSkills(id: number, patch: Partial<Record<SkillId, number>>): boolean {
+    const p = this.people.find((q) => q.id === id);
+    if (!p) return false;
+    for (const k of Object.keys(patch) as SkillId[]) {
+      p.skills[k] = Math.max(0, Math.floor(patch[k] ?? 0));
+    }
+    return true;
+  }
+
   /** Add stock to a site granary (probe only). */
   addGranary(site: number, kind: GranaryKind, n: number): boolean {
     if (site < 0 || site >= this.sites.length) return false;
@@ -2483,6 +3337,23 @@ export class People {
   /** The farm's fields, granaries and orchards (probe/inspect). */
   farmSummary(): ReturnType<Farm['summary']> {
     return this.farm.summary();
+  }
+
+  /** Add stock to a site metal store (probe only). */
+  addMetal(site: number, kind: MetalStockKind, n: number): boolean {
+    if (site < 0 || site >= this.sites.length) return false;
+    this.industry.store(site, kind, n);
+    this.version++;
+    return true;
+  }
+
+  /** The industry's furnaces and metal stores (probe/inspect). */
+  industrySummary(): ReturnType<Industry['summary']> {
+    return this.industry.summary();
+  }
+
+  furnacesList(): Furnace[] {
+    return this.industry.furnaces.map((f) => ({ ...f, job: f.job ? { ...f.job } : null }));
   }
 
   fieldAt(x: number, y: number): { site: number; variety: CropVariety } | null {
@@ -2508,6 +3379,38 @@ export class People {
     const p = this.people.find((q) => q.id === id);
     if (!p) return false;
     return this.doBake(p);
+  }
+
+  /** Build a furnace for a person (probe only): the same
+   * cost, spot and knowledge checks the brain runs, placed
+   * at once. Returns the furnace, or null. */
+  buildFurnacePerson(id: number): Furnace | null {
+    const p = this.people.find((q) => q.id === id);
+    if (!p || !this.canBuildFurnace(p)) return null;
+    this.finishBuildFurnace(p);
+    return this.industry.furnaceAtSite(p.site);
+  }
+
+  /** Load one real smelt for a person (probe only): the
+   * same loadSmelt the brain runs at the furnace — fuel
+   * first, then the ore. Returns null with no furnace. */
+  smeltPerson(id: number, kind: SmeltKind): { ok: boolean; job: SmeltKind | null } | null {
+    const p = this.people.find((q) => q.id === id);
+    if (!p) return null;
+    const f = this.industry.furnaceAtSite(p.site);
+    if (!f) return null;
+    const ok = this.loadSmelt(p, f, kind);
+    return { ok, job: f.job ? f.job.kind : null };
+  }
+
+  /** Make one real metal tool for a person (probe only):
+   * the same doMakeTool the brain runs at the furnace. */
+  makeToolPerson(id: number): { tool: Tool; pick: Pick; toolWear: number; pickWear: number } | null {
+    const p = this.people.find((q) => q.id === id);
+    if (!p) return null;
+    if (!this.industry.furnaceAtSite(p.site)) return null;
+    this.doMakeTool(p);
+    return { tool: p.tool, pick: p.pick, toolWear: p.toolWear, pickWear: p.pickWear };
   }
 
   /** One real experiment attempt for a person (probe only):

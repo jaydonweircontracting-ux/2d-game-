@@ -1695,10 +1695,14 @@ const URL = 'http://localhost:8903/';
   check('the footer names the chunk under the camera', footer.includes(chunkHere), { footer, chunkHere });
 
   // — Place-names on the ground view, zoom-dependent. —
-  // Far zoom shows continents, mid zoom-out shows areas,
-  // closer zoom-out shows chunks, close ground zoom shows
-  // nothing. The hook reports exactly what the draw code
-  // placed, and the chip pixels prove it painted.
+  // Labels appear only far out: nothing at the screenshot's
+  // zoom (0.75x) or closer, chunk names at far zoom-out
+  // (0.12x), area names on the planet (0.06x), continent
+  // names on the smallest planet (0.03x). At most a handful
+  // ever show, they are pinned to their place on the world
+  // (panning moves them by exactly the pan), and they
+  // disappear when their anchor scrolls off-screen — never
+  // clamped to the viewport edge, never following the camera.
   await page.evaluate(() => { window.__lr.setTime(12 * 60); window.__lr.pause(); const sc = window.__lr.startCenter(); window.__lr.panTo(sc.x, sc.y); });
   await sleep(300);
   const PARCHMENT = [247, 234, 208];
@@ -1718,29 +1722,78 @@ const URL = 'http://localhost:8903/';
       Math.abs(a.x - b.x) < (a.w + b.w) / 2 + 4 && Math.abs(a.y - b.y) < (a.h + b.h) / 2 + 4));
     return { tier: wl.tier, n: wl.labels.length, names: wl.labels.map((l) => l.name), namesOk, overlap, parchment, gold };
   };
-  // Far view (0.15x): continent names on parchment chips.
-  const farLabels = await readLabels(0.15);
-  check('far zoom-out shows continent names on the world', farLabels.tier === 'continent' && farLabels.n >= 1 && farLabels.namesOk && !farLabels.overlap && farLabels.parchment > 100, { farLabels });
-  // Mid zoom-out (0.35x): area names.
-  const areaLabels = await readLabels(0.35);
-  check('mid zoom-out shows area names on the world', areaLabels.tier === 'area' && areaLabels.n >= 1 && areaLabels.namesOk && !areaLabels.overlap && areaLabels.parchment > 100, { areaLabels });
-  // Closer zoom-out (0.75x): chunk names.
-  const chunkLabels = await readLabels(0.75);
-  check('closer zoom-out shows chunk names on the world', chunkLabels.tier === 'chunk' && chunkLabels.n >= 1 && chunkLabels.namesOk && !chunkLabels.overlap && chunkLabels.parchment > 100, { chunkLabels });
+  // The screenshot's zoom (0.75x): no labels at all — this
+  // is the reported bug (twelve chunk names at close zoom).
+  const shotLabels = await readLabels(0.75);
+  check('screenshot zoom (0.75x) shows no name labels', shotLabels.tier === 'none' && shotLabels.n === 0 && shotLabels.parchment === 0, { shotLabels });
+  // Mid zoom-out (0.35x): still no labels.
+  const midLabels = await readLabels(0.35);
+  check('mid zoom-out (0.35x) still shows no name labels', midLabels.tier === 'none' && midLabels.n === 0 && midLabels.parchment === 0, { midLabels });
   // Close ground zoom (1.5x): no labels at all.
   const closeLabels = await readLabels(1.5);
   check('close ground zoom shows no name labels', closeLabels.tier === 'none' && closeLabels.n === 0 && closeLabels.parchment === 0, { closeLabels });
-  // Planet view (0.05x): continent names on gold chips.
-  const planetLabels = await readLabels(0.05);
-  check('planet zoom shows continent names on the sphere', planetLabels.tier === 'continent' && planetLabels.n >= 1 && planetLabels.namesOk && !planetLabels.overlap && planetLabels.gold > 20, { planetLabels });
+  // Far zoom-out (0.12x): chunk names, a handful at most.
+  const chunkLabels = await readLabels(0.12);
+  check('far zoom-out shows chunk names on the world, at most a handful', chunkLabels.tier === 'chunk' && chunkLabels.n >= 1 && chunkLabels.n <= 6 && chunkLabels.namesOk && !chunkLabels.overlap && chunkLabels.parchment > 100, { chunkLabels });
+  // Planet view (0.06x): area names on gold chips.
+  const areaLabels = await readLabels(0.06);
+  check('planet zoom shows area names on the sphere', areaLabels.tier === 'area' && areaLabels.n >= 1 && areaLabels.n <= 6 && areaLabels.namesOk && !areaLabels.overlap && areaLabels.gold > 20, { areaLabels });
+  // Smallest planet (0.03x): continent names.
+  const planetLabels = await readLabels(0.03);
+  check('smallest planet zoom shows continent names on the sphere', planetLabels.tier === 'continent' && planetLabels.n >= 1 && planetLabels.n <= 6 && planetLabels.namesOk && !planetLabels.overlap && planetLabels.gold > 20, { planetLabels });
+  // Deepest zoom-out (0.005x): the planet is too small to
+  // carry labels.
+  const deepLabels = await readLabels(0.005);
+  check('deepest zoom-out shows no labels (planet too small)', deepLabels.n === 0, { deepLabels });
+  // Pinned to the world: pan 2 tiles at 0.12x and every
+  // label that survives moves by exactly the pan (2 tiles *
+  // 32px * 0.12 = 7.7px left, no vertical drift); pan an
+  // anchor off-screen and it disappears instead of clamping
+  // to the edge.
+  await page.evaluate(() => { const sc = window.__lr.startCenter(); window.__lr.panTo(sc.x, sc.y); window.__lr.setZoom(0.12); });
+  await sleep(500);
+  const beforePan = await page.evaluate(() => window.__lr.worldLabels());
+  await page.evaluate(() => window.__lr.panBy(2, 0));
+  await sleep(500);
+  const afterPan = await page.evaluate(() => window.__lr.worldLabels());
+  const labelKey = (l) => `${l.name}|${l.wx}|${l.wy}`;
+  const beforeMap = new Map(beforePan.labels.map((l) => [labelKey(l), l]));
+  const survivors = afterPan.labels.filter((l) => beforeMap.has(labelKey(l)));
+  const pinned = survivors.every((l) => {
+    const b = beforeMap.get(labelKey(l));
+    return Math.abs((b.x - l.x) - 2 * 32 * 0.12) < 2 && Math.abs(b.y - l.y) < 2;
+  });
+  check('panning moves labels by exactly the pan (pinned to the world)', survivors.length >= 1 && pinned, { survivors: survivors.map((l) => ({ name: l.name, dx: beforeMap.get(labelKey(l)).x - l.x, dy: beforeMap.get(labelKey(l)).y - l.y })), nBefore: beforePan.labels.length, nAfter: afterPan.labels.length });
+  await page.evaluate(() => window.__lr.panBy(200, 0));
+  await sleep(500);
+  const goneLabels = await page.evaluate(() => window.__lr.worldLabels());
+  const stillThere = goneLabels.labels.some((l) => beforeMap.has(labelKey(l)));
+  check('panning label anchors off-screen removes them (never clamped to the edge)', !stillThere, { stillThere, n: goneLabels.labels.length });
+  // Globe: labels rotate with the surface and vanish on the
+  // far side, never floating over the starfield — every
+  // label centre sits on the disc (within 92% of its
+  // radius), and spinning the globe 320 tiles carries the
+  // centre label to the far side.
+  await page.evaluate(() => { const sc = window.__lr.startCenter(); window.__lr.panTo(sc.x, sc.y); window.__lr.setZoom(0.06); });
+  await sleep(500);
+  const globeBefore = await page.evaluate(() => window.__lr.worldLabels());
+  const globeCentre = globeBefore.labels.slice().sort((a, b) => Math.hypot(a.x - 195, a.y - 422) - Math.hypot(b.x - 195, b.y - 422))[0];
+  const discR = (0.06 / 0.1) * 844 / 2 * (106 / 110);
+  const onDisc = globeBefore.labels.every((l) => Math.hypot(l.x - 195, l.y - 422) <= 0.92 * discR + 10);
+  await page.evaluate(() => window.__lr.panBy(320, 0));
+  await sleep(500);
+  const globeAfter = await page.evaluate(() => window.__lr.worldLabels());
+  const rotatedAway = !globeAfter.labels.some((l) => l.name === globeCentre.name && l.wx === globeCentre.wx && l.wy === globeCentre.wy);
+  const onDiscAfter = globeAfter.labels.every((l) => Math.hypot(l.x - 195, l.y - 422) <= 0.92 * discR + 10);
+  check('globe labels sit on the disc and rotate away on the far side', onDisc && rotatedAway && onDiscAfter, { globeBefore: globeBefore.labels.map((l) => l.name), globeAfter: globeAfter.labels.map((l) => l.name), onDisc, rotatedAway, onDiscAfter });
   // Different seeds label different names on the world.
-  const far42 = farLabels.names.slice().sort();
+  const far42 = chunkLabels.names.slice().sort();
   await page.evaluate(() => { window.__lr.setSeed(99); window.__lr.setTime(12 * 60); window.__lr.pause(); const sc = window.__lr.startCenter(); window.__lr.panTo(sc.x, sc.y); });
   await sleep(500);
-  const far99 = await readLabels(0.15);
+  const far99 = await readLabels(0.12);
   await page.evaluate(() => { window.__lr.setSeed(42); window.__lr.setTime(12 * 60); window.__lr.pause(); const sc = window.__lr.startCenter(); window.__lr.panTo(sc.x, sc.y); });
   await sleep(500);
-  const far42again = await readLabels(0.15);
+  const far42again = await readLabels(0.12);
   check('in-world labels differ across seeds and repeat on the same seed', far99.names.slice().sort().join('|') !== far42.join('|') && far42again.names.slice().sort().join('|') === far42.join('|'), { far42, far99: far99.names, far42again: far42again.names });
   // Back to ground zoom for the sections below.
   await page.evaluate(() => window.__lr.setZoom(1));
@@ -2935,6 +2988,312 @@ const URL = 'http://localhost:8903/';
     }
   }
   check('farming knowledge spreads by teaching', farmTeachSetup !== null && farmTaught.found && farmTaught.level === 3, { farmTeachSetup, farmTaught });
+
+  // — Milestone 6: industry — mining, furnaces, smelting,
+  // metal tools, professions. —
+  await page.evaluate(() => { window.__lr.setTimeScale(6); window.__lr.setPeopleSpeed(20); });
+  // A copper deposit near a site: the miner's workplace.
+  const cuDepot = await page.evaluate(() => {
+    const list = window.__lr.people();
+    const industry = window.__lr.industry();
+    for (const p of list) {
+      // The store must be low, or this miner has no reason
+      // to go mining — other miners already stocked it.
+      const store = industry.stores.find((s) => s.site === p.site)?.stock;
+      const totalOre = store ? store.oreCopper + store.oreTin + store.oreIron + store.oreCoal : 0;
+      if (totalOre >= 6) continue;
+      const deps = window.__lr.depositsIn(p.homeX - 24, p.homeY - 24, p.homeX + 24, p.homeY + 24)
+        .filter((d) => d.element === 'Cu' && window.__lr.depositRemaining(d.x, d.y) > 0);
+      if (deps.length === 0) continue;
+      // A walkable approach tile beside the deposit.
+      for (const d of deps) {
+        for (const dir of [{ x: 1, y: 0 }, { x: -1, y: 0 }, { x: 0, y: 1 }, { x: 0, y: -1 }]) {
+          const ax = d.x + dir.x;
+          const ay = d.y + dir.y;
+          const t = window.__lr.tileAt(ax, ay);
+          if (t === 'water' || t === 'shallow' || t === 'tree') continue;
+          return { miner: p.id, site: p.site, home: { x: p.homeX, y: p.homeY }, dep: d, at: { x: ax, y: ay } };
+        }
+      }
+    }
+    return null;
+  });
+  // Mining observed the natural way: a curious person with
+  // stone tools, standing beside a copper deposit.
+  let mineObserved = { found: false, last: null };
+  if (cuDepot) {
+    await page.evaluate((t) => {
+      const p = t.miner;
+      window.__lr.setPersonKnowledge(p, 'stone-cutting', 3);
+      window.__lr.setPersonKnowledge(p, 'mining', 0);
+      window.__lr.setPersonTraits(p, { curiosity: 95, ambition: 60, caution: 10 });
+      window.__lr.setPersonNeeds(p, { hunger: 90, thirst: 90, energy: 90, warmth: 80, health: 100 });
+      window.__lr.directPerson(p, t.at.x, t.at.y);
+    }, cuDepot);
+    mineObserved = await waitForPerson(cuDepot.miner, (d) => d.knowledge.some((k) => k.id === 'mining' && k.level >= 1), 40000, 500);
+  }
+  check('a curious person beside a copper deposit observes mining', cuDepot !== null && mineObserved.found, { cuDepot, mineObserved: mineObserved.last });
+  // The miner goes to work: ore in hand, and the deposit
+  // depletes. Four units make a Miner (100 mining XP). The
+  // deposit is re-found from the miner's current home — the
+  // site may have migrated since the observation test.
+  let mined = { found: false, last: null };
+  if (cuDepot) {
+    const mineTarget = await page.evaluate((t) => {
+      const d = window.__lr.personDetail(t.miner);
+      if (!d) return null;
+      const deps = window.__lr.depositsIn(d.homeX - 24, d.homeY - 24, d.homeX + 24, d.homeY + 24)
+        .filter((dep) => dep.element === 'Cu' && window.__lr.depositRemaining(dep.x, dep.y) > 0);
+      if (deps.length === 0) return null;
+      const dep = deps[0];
+      for (const dir of [{ x: 1, y: 0 }, { x: -1, y: 0 }, { x: 0, y: 1 }, { x: 0, y: -1 }]) {
+        const ax = dep.x + dir.x;
+        const ay = dep.y + dir.y;
+        const tile = window.__lr.tileAt(ax, ay);
+        if (tile === 'water' || tile === 'shallow' || tile === 'tree') continue;
+        return { dep, at: { x: ax, y: ay } };
+      }
+      return null;
+    }, cuDepot);
+    if (mineTarget) {
+      await page.evaluate((t) => {
+        window.__lr.setPersonKnowledge(t.miner, 'mining', 3);
+        window.__lr.setPersonNeeds(t.miner, { hunger: 90, thirst: 90, energy: 90, warmth: 80, health: 100 });
+        window.__lr.directPerson(t.miner, t.at.x, t.at.y);
+      }, { miner: cuDepot.miner, at: mineTarget.at });
+      mined = await waitForPerson(cuDepot.miner, (d) => d.ore.copper >= 4, 60000, 500);
+    }
+  }
+  check('a miner walks to a deposit and carries ore home', cuDepot !== null && mined.found, { mined: mined.last });
+  // The profession emerges from the practice: mining a lot
+  // makes a Miner, shown on tap-to-inspect.
+  const minerDetail = cuDepot ? await personById(cuDepot.miner) : null;
+  check('a person who mines a lot shows the Miner profession', minerDetail !== null && minerDetail.profession === 'Miner', { profession: minerDetail?.profession, miningXp: minerDetail?.skills.find((s) => s.id === 'mining')?.xp });
+  // A mined-out deposit reads as gone.
+  const depleted = await page.evaluate(() => {
+    const deps = window.__lr.depositsIn(-64, -64, 63, 63).filter((d) => d.element === 'Cu');
+    if (deps.length === 0) return null;
+    const d = deps[0];
+    const before = window.__lr.depositRemaining(d.x, d.y);
+    window.__lr.extractAt(d.x, d.y, 100000);
+    return { d, before, after: window.__lr.depositRemaining(d.x, d.y), elAfter: window.__lr.simElementAt(d.x, d.y) };
+  });
+  check('a mined-out deposit reads as gone (no element, 0 remaining)', depleted !== null && depleted.after === 0 && depleted.elAfter === null, { depleted });
+  // The furnace: built from stone + wood by someone who
+  // knows fire and mining, then lit by a copper smelt.
+  const furnaceProbe = await page.evaluate(() => {
+    const list = window.__lr.people();
+    const p = list[0];
+    window.__lr.setPersonKnowledge(p.id, 'fire', 3);
+    window.__lr.setPersonKnowledge(p.id, 'mining', 3);
+    window.__lr.setPersonKnowledge(p.id, 'smelting', 3);
+    window.__lr.setPersonStone(p.id, 5);
+    window.__lr.setPersonCarried(p.id, 5, 0);
+    window.__lr.setPersonNeeds(p.id, { hunger: 90, thirst: 90, energy: 90, warmth: 80, health: 100 });
+    const f = window.__lr.buildFurnacePerson(p.id);
+    return { id: p.id, site: p.site, furnace: f };
+  });
+  check('a furnace is built from 5 stone + 5 wood', furnaceProbe.furnace !== null && furnaceProbe.furnace.site === furnaceProbe.site, { furnaceProbe });
+  // The furnace glows when lit: orange flame pixels appear
+  // at the furnace tile once a smelt is loaded, and vanish
+  // from the count when it is cold.
+  let furnaceGlow = { before: -1, after: -1, lit: false };
+  if (furnaceProbe.furnace) {
+    const ORANGE = [255, 140, 26];
+    await page.evaluate((f) => {
+      window.__lr.panTo(f.x, f.y);
+      window.__lr.setZoom(2);
+      window.__lr.setTimeScale(0);
+    }, furnaceProbe.furnace);
+    await sleep(500);
+    furnaceGlow.before = await countPixels(page, 'game', ORANGE, 40);
+    const loaded = await page.evaluate((t) => {
+      window.__lr.addMetal(t.site, 'oreCopper', 2);
+      window.__lr.setPersonCarried(t.id, 10, 0);
+      return window.__lr.smeltPerson(t.id, 'copper');
+    }, furnaceProbe);
+    await sleep(500);
+    furnaceGlow.after = await countPixels(page, 'game', ORANGE, 40);
+    const fNow = await page.evaluate(() => window.__lr.furnaces());
+    furnaceGlow.lit = loaded?.ok === true && fNow.some((f) => f.lit && f.job?.kind === 'copper');
+  }
+  check('a loaded furnace glows when lit (orange flame pixels appear)', furnaceGlow.lit && furnaceGlow.after > furnaceGlow.before + 20, { furnaceGlow });
+  // Copper smelts to an ingot in the site store.
+  let copperIngot = { copper: -1 };
+  if (furnaceProbe.furnace) {
+    await page.evaluate(() => window.__lr.advanceFurnaceHours(6));
+    copperIngot = await page.evaluate((site) => window.__lr.industry().stores.find((s) => s.site === site)?.stock ?? { copper: -1 }, furnaceProbe.site);
+  }
+  check('copper ore smelts to a copper ingot at the furnace', copperIngot.copper >= 1, { copperIngot });
+  // Bronze is made from copper + tin.
+  let bronzeIngot = { bronze: -1 };
+  if (furnaceProbe.furnace) {
+    await page.evaluate((t) => {
+      window.__lr.setPersonKnowledge(t.id, 'bronze', 3);
+      window.__lr.addMetal(t.site, 'oreCopper', 1);
+      window.__lr.addMetal(t.site, 'oreTin', 1);
+      window.__lr.setPersonCarried(t.id, 10, 0);
+      window.__lr.smeltPerson(t.id, 'bronze');
+    }, furnaceProbe);
+    await page.evaluate(() => window.__lr.advanceFurnaceHours(8));
+    bronzeIngot = await page.evaluate((site) => window.__lr.industry().stores.find((s) => s.site === site)?.stock ?? { bronze: -1 }, furnaceProbe.site);
+  }
+  check('copper + tin smelt to a bronze ingot', bronzeIngot.bronze >= 1, { bronzeIngot });
+  // Iron needs a hot fire: wood alone will not load it,
+  // charcoal will.
+  let ironGate = { woodOk: null, charOk: null, iron: -1 };
+  if (furnaceProbe.furnace) {
+    ironGate = await page.evaluate((t) => {
+      window.__lr.setPersonKnowledge(t.id, 'iron-smelting', 3);
+      window.__lr.addMetal(t.site, 'oreIron', 1);
+      window.__lr.setPersonCarried(t.id, 12, 0);
+      const woodTry = window.__lr.smeltPerson(t.id, 'iron');
+      window.__lr.addMetal(t.site, 'charcoal', 4);
+      const charTry = window.__lr.smeltPerson(t.id, 'iron');
+      return { woodOk: woodTry?.ok ?? null, charOk: charTry?.ok ?? null, iron: -1 };
+    }, furnaceProbe);
+    await page.evaluate(() => window.__lr.advanceFurnaceHours(10));
+    ironGate.iron = await page.evaluate((site) => window.__lr.industry().stores.find((s) => s.site === site)?.stock.iron ?? -1, furnaceProbe.site);
+  }
+  check('iron smelts only with charcoal (hot fire), not wood alone', ironGate.woodOk === false && ironGate.charOk === true && ironGate.iron >= 1, { ironGate });
+  // Charcoal is made in the furnace from wood.
+  let charcoalMade = { charcoal: -1 };
+  if (furnaceProbe.furnace) {
+    await page.evaluate((t) => {
+      window.__lr.setPersonCarried(t.id, 6, 0);
+      window.__lr.smeltPerson(t.id, 'charcoal');
+    }, furnaceProbe);
+    await page.evaluate(() => window.__lr.advanceFurnaceHours(2));
+    charcoalMade = await page.evaluate((site) => window.__lr.industry().stores.find((s) => s.site === site)?.stock ?? { charcoal: -1 }, furnaceProbe.site);
+  }
+  check('wood smelts to charcoal in the furnace', charcoalMade.charcoal >= 1, { charcoalMade });
+  // Metal tools: a copper axe chops faster than a stone
+  // axe, an iron axe faster than copper — measured in real
+  // time, one chop each, at 1x speed so the difference
+  // reads (stone 2 chops, copper 1, iron 1, faster steps).
+  const chopTimes = {};
+  const chopProbe = await page.evaluate(() => {
+    const list = window.__lr.people();
+    const p = list[1];
+    window.__lr.setPersonKnowledge(p.id, 'stone-cutting', 3);
+    window.__lr.setPersonKnowledge(p.id, 'fire', 1);
+    return { id: p.id, home: { x: p.homeX, y: p.homeY } };
+  });
+  const findTree = async (hx, hy) => page.evaluate(({ x, y }) => {
+    for (let r = 1; r <= 12; r++) {
+      for (let dy = -r; dy <= r; dy++) {
+        for (let dx = -r; dx <= r; dx++) {
+          if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
+          const pl = window.__lr.plantAt(x + dx, y + dy);
+          if (!pl || pl.kind !== 'tree' || pl.stage === 'seed' || pl.stage === 'dead') continue;
+          for (const d of [{ x: 1, y: 0 }, { x: -1, y: 0 }, { x: 0, y: 1 }, { x: 0, y: -1 }]) {
+            const ax = x + dx + d.x;
+            const ay = y + dy + d.y;
+            const t = window.__lr.tileAt(ax, ay);
+            if (t === 'water' || t === 'shallow' || t === 'tree') continue;
+            return { tree: { x: x + dx, y: y + dy }, at: { x: ax, y: ay } };
+          }
+        }
+      }
+    }
+    return null;
+  }, { x: hx, y: hy });
+  if (chopProbe) {
+    await page.evaluate(() => { window.__lr.setTimeScale(1); window.__lr.setPeopleSpeed(1); });
+    for (const tool of ['stone', 'copper', 'iron']) {
+      const tree = await findTree(chopProbe.home.x, chopProbe.home.y);
+      if (!tree) break;
+      await page.evaluate((t) => {
+        window.__lr.setPersonTool(t.id, t.tool);
+        window.__lr.setPersonCarried(t.id, 0, 0);
+        window.__lr.setPersonNeeds(t.id, { hunger: 90, thirst: 90, energy: 90, warmth: 80, health: 100 });
+        window.__lr.directPerson(t.id, t.at.x, t.at.y);
+      }, { id: chopProbe.id, tool, at: tree.at });
+      // Wait for the chop to start, then time it to the end.
+      // 50ms polls: an iron chop lasts ~330ms, so the
+      // start/end times read within a poll of the truth.
+      const started = await waitForPerson(chopProbe.id, (d) => d.state === 'chop', 30000, 50);
+      if (!started.found) break;
+      const t0 = Date.now();
+      const done = await waitForPerson(chopProbe.id, (d) => d.state !== 'chop', 30000, 50);
+      chopTimes[tool] = done.found ? Date.now() - t0 : null;
+    }
+    await page.evaluate(() => { window.__lr.setTimeScale(6); window.__lr.setPeopleSpeed(20); });
+  }
+  check('a copper axe chops faster than a stone axe, iron faster than copper', chopTimes.stone != null && chopTimes.copper != null && chopTimes.iron != null && chopTimes.copper < chopTimes.stone && chopTimes.iron < chopTimes.copper, { chopTimes });
+  // Tools wear out: a copper axe with 1 durability left
+  // breaks on its next chop and falls back to the best
+  // non-metal tool the person knows (stone flakes here —
+  // wooden tools are zeroed first, so the fallback is
+  // deterministic).
+  let wornOut = { tool: null };
+  if (chopProbe) {
+    const tree = await findTree(chopProbe.home.x, chopProbe.home.y);
+    if (tree) {
+      await page.evaluate((t) => {
+        window.__lr.setPersonKnowledge(t.id, 'wooden-tools', 0);
+        window.__lr.setPersonTool(t.id, 'copper', 1);
+        window.__lr.setPersonCarried(t.id, 0, 0);
+        window.__lr.setPersonNeeds(t.id, { hunger: 90, thirst: 90, energy: 90, warmth: 80, health: 100 });
+        window.__lr.directPerson(t.id, t.at.x, t.at.y);
+      }, { id: chopProbe.id, at: tree.at });
+      const worn = await waitForPerson(chopProbe.id, (d) => d.tool === 'stone' && d.state !== 'chop', 30000, 200);
+      wornOut = { tool: worn.last?.tool ?? null, state: worn.last?.state };
+    }
+  }
+  check('a worn-out copper axe breaks and falls back to stone flakes', wornOut.tool === 'stone', { wornOut });
+  // Metal tools are made at the furnace from ingots — the
+  // best tier the store holds, picks before axes.
+  let madeTool = { tool: null, pick: null };
+  if (furnaceProbe.furnace) {
+    madeTool = await page.evaluate((t) => {
+      window.__lr.addMetal(t.site, 'copper', 1);
+      window.__lr.setPersonKnowledge(t.id, 'smelting', 3);
+      return window.__lr.makeToolPerson(t.id);
+    }, furnaceProbe) ?? { tool: null, pick: null };
+  }
+  check('a metal tool is made at the furnace from an ingot', ['copper', 'bronze', 'iron'].includes(madeTool.tool) || ['copper', 'bronze', 'iron'].includes(madeTool.pick), { madeTool });
+  // Industry knowledge spreads by teaching: a Mastered
+  // miner shares mining with a nearby learner.
+  const mineTeachSetup = await page.evaluate(() => {
+    const list = window.__lr.people();
+    const teacher = list[2] ?? list[0];
+    const learner = list.find((q) => q.site === teacher.site && q.id !== teacher.id) ?? list[1];
+    if (!teacher || !learner) return null;
+    window.__lr.setPersonKnowledge(teacher.id, 'mining', 5);
+    window.__lr.setPersonKnowledge(teacher.id, 'smelting', 5);
+    window.__lr.setPersonTraits(teacher.id, { sociability: 95 });
+    window.__lr.setPersonKnowledge(learner.id, 'mining', 0);
+    window.__lr.setPersonKnowledge(learner.id, 'smelting', 0);
+    window.__lr.setPersonTraits(learner.id, { memory: 90 });
+    for (const p of [teacher, learner]) {
+      window.__lr.setPersonNeeds(p.id, { hunger: 90, thirst: 90, energy: 90, warmth: 80, health: 100 });
+    }
+    const spot = { x: teacher.x, y: teacher.y };
+    window.__lr.directPerson(teacher.id, spot.x, spot.y);
+    window.__lr.directPerson(learner.id, spot.x + 1, spot.y);
+    return { teacher: teacher.id, learner: learner.id, spot };
+  });
+  let mineTaught = { mining: 0, smelting: 0 };
+  if (mineTeachSetup) {
+    for (let i = 0; i < 12; i++) {
+      await sleep(3000);
+      const lv = await page.evaluate((t) => {
+        const d = window.__lr.personDetail(t.learner);
+        return {
+          mining: d?.knowledge.find((k) => k.id === 'mining')?.level ?? 0,
+          smelting: d?.knowledge.find((k) => k.id === 'smelting')?.level ?? 0,
+        };
+      }, mineTeachSetup);
+      mineTaught = lv;
+      if (lv.mining >= 3 && lv.smelting >= 3) break;
+      await page.evaluate((t) => {
+        window.__lr.directPerson(t.teacher, t.spot.x, t.spot.y);
+        window.__lr.directPerson(t.learner, t.spot.x + 1, t.spot.y);
+      }, mineTeachSetup);
+    }
+  }
+  check('mining and smelting knowledge spread by teaching', mineTeachSetup !== null && mineTaught.mining === 3 && mineTaught.smelting === 3, { mineTeachSetup, mineTaught });
 
   check('no page errors', errors.length === 0, { errors });
   const fails = results.filter((r) => !r.ok).length;

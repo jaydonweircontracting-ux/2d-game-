@@ -670,46 +670,46 @@ check('a chunk never shares its area name', chunkNeArea, {});
 // practice climbs Discovered -> Practiced -> Mastered.
 const { build: buildKnow } = require('esbuild');
 await buildKnow({ entryPoints: ['src/knowledge.ts'], bundle: true, format: 'esm', outfile: '/tmp/lr-know-test.mjs', logLevel: 'silent' });
-const K = await import('/tmp/lr-know-test.mjs');
+const KN = await import('/tmp/lr-know-test.mjs');
 const rngA = W.mulberry32(7);
 const rngB = W.mulberry32(7);
 const traitsMid = { curiosity: 50, intelligence: 50, creativity: 50, memory: 50, strength: 50, sociability: 50, cooperation: 50, caution: 50, ambition: 50 };
-const kA = new K.Knowledge();
-const kB = new K.Knowledge();
+const kA = new KN.Knowledge();
+const kB = new KN.Knowledge();
 kA.observe('stone-cutting');
 kB.observe('stone-cutting');
 const attA = kA.attempt('stone-cutting', traitsMid, 0, rngA);
 const attB = kB.attempt('stone-cutting', traitsMid, 0, rngB);
 check('same rng sequence = same experiment outcome', attA.success === attB.success && attA.level === attB.level, { attA, attB });
-const kObs = new K.Knowledge();
+const kObs = new KN.Knowledge();
 check('observation moves Unknown -> Observed', kObs.observe('stone-cutting') && kObs.levelOf('stone-cutting') === 1, {});
-const kPre = new K.Knowledge();
+const kPre = new KN.Knowledge();
 kPre.observe('fire');
 const attPre = kPre.attempt('fire', traitsMid, 0, W.mulberry32(1));
 check('an experiment without its prerequisite cannot succeed', attPre.success === false && kPre.levelOf('fire') === 1, { attPre });
-const teacher = new K.Knowledge();
-const learner = new K.Knowledge();
-const bystander = new K.Knowledge();
+const teacher = new KN.Knowledge();
+const learner = new KN.Knowledge();
+const bystander = new KN.Knowledge();
 teacher.setLevel('stone-cutting', 5);
 const taught = learner.teachFrom(teacher, 'stone-cutting', 90, W.mulberry32(3));
 check('teaching copies a discovery to the learner, not to everyone', taught.taught && learner.levelOf('stone-cutting') === 3 && bystander.levelOf('stone-cutting') === 0, { taught });
 check('a Mastered teacher who teaches becomes Taught', teacher.levelOf('stone-cutting') === 7, { level: teacher.levelOf('stone-cutting') });
-const kPrac = new K.Knowledge();
+const kPrac = new KN.Knowledge();
 kPrac.setLevel('stone-cutting', 3);
 const l4 = kPrac.practice('stone-cutting', 50);
 const l5 = kPrac.practice('stone-cutting', 150);
 check('practice climbs Discovered -> Practiced -> Mastered', l4 === 4 && l5 === 5, { l4, l5 });
-check('skill levels rise 100xp at a time, capped at 5', K.skillLevel(0) === 0 && K.skillLevel(99) === 0 && K.skillLevel(100) === 1 && K.skillLevel(500) === 5 && K.skillLevel(999) === 5, {});
-const tA = K.makeTraits(W.mulberry32(42));
-const tB = K.makeTraits(W.mulberry32(42));
-const tC = K.makeTraits(W.mulberry32(99));
+check('skill levels rise 100xp at a time, capped at 5', KN.skillLevel(0) === 0 && KN.skillLevel(99) === 0 && KN.skillLevel(100) === 1 && KN.skillLevel(500) === 5 && KN.skillLevel(999) === 5, {});
+const tA = KN.makeTraits(W.mulberry32(42));
+const tB = KN.makeTraits(W.mulberry32(42));
+const tC = KN.makeTraits(W.mulberry32(99));
 check('traits are deterministic per seed and differ across seeds', JSON.stringify(tA) === JSON.stringify(tB) && JSON.stringify(tA) !== JSON.stringify(tC), { tA, tC });
 // Farming is a discovery like any other: observed, then
 // experimented with, with no prerequisite — a person who
 // notices wild grain can try planting it.
-const kFarm = new K.Knowledge();
+const kFarm = new KN.Knowledge();
 check('farming is a discovery with no prerequisite', kFarm.observe('farming') && kFarm.levelOf('farming') === 1, {});
-const kFarmPre = new K.Knowledge();
+const kFarmPre = new KN.Knowledge();
 kFarmPre.observe('farming');
 const attFarm = kFarmPre.attempt('farming', traitsMid, 0, W.mulberry32(11));
 check('a farming experiment moves Observed forward (to Experimented or Discovered)', attFarm.level >= 2, { attFarm });
@@ -818,6 +818,133 @@ function fieldForms(temp) {
 const warmFields = fieldForms(0.6);
 const coldFields = fieldForms(0.1);
 check('a farmer tills a field on warm ground but not on freezing ground', warmFields >= 1 && coldFields === 0, { warm: warmFields, cold: coldFields });
+
+// — 14. Industry (Milestone 6): knowledge prerequisites,
+// chop speed, mining, furnaces, smelting, sturdy huts. —
+// The discovery chain is gated by prerequisites: mining
+// needs stone-cutting, smelting needs mining, bronze needs
+// smelting, iron smelting needs practiced smelting.
+const { build: buildKnowledge } = require('esbuild');
+await buildKnowledge({ entryPoints: ['src/knowledge.ts'], bundle: true, format: 'esm', outfile: '/tmp/lr-knowledge-test.mjs', logLevel: 'silent' });
+const KI = await import('/tmp/lr-knowledge-test.mjs');
+const midTraits = { curiosity: 50, intelligence: 50, creativity: 50, memory: 50, strength: 50, sociability: 50, cooperation: 50, caution: 50, ambition: 50 };
+const alwaysSucceed = () => 0;
+const kChain = new KI.Knowledge();
+kChain.setLevel('stone-cutting', 3);
+kChain.setLevel('mining', 1);
+kChain.setLevel('smelting', 1);
+const smeltNoMine = kChain.attempt('smelting', midTraits, 0, alwaysSucceed);
+kChain.setLevel('mining', 3);
+const smeltOk = kChain.attempt('smelting', midTraits, 0, alwaysSucceed);
+kChain.setLevel('smelting', 1);
+kChain.setLevel('bronze', 1);
+const bronzeNoSmelt = kChain.attempt('bronze', midTraits, 0, alwaysSucceed);
+kChain.setLevel('smelting', 3);
+const bronzeOk = kChain.attempt('bronze', midTraits, 0, alwaysSucceed);
+kChain.setLevel('smelting', 3);
+kChain.setLevel('iron-smelting', 1);
+const ironNoPractice = kChain.attempt('iron-smelting', midTraits, 0, alwaysSucceed);
+kChain.setLevel('smelting', 4);
+const ironOk = kChain.attempt('iron-smelting', midTraits, 0, alwaysSucceed);
+const kMine = new KI.Knowledge();
+kMine.setLevel('mining', 1);
+const mineNoStone = kMine.attempt('mining', midTraits, 0, alwaysSucceed);
+kMine.setLevel('stone-cutting', 3);
+const mineOk = kMine.attempt('mining', midTraits, 0, alwaysSucceed);
+check('industry knowledge has real prerequisites (mining/smelting/bronze/iron)', smeltNoMine.success === false && smeltOk.success === true && smeltOk.level === 3 && bronzeNoSmelt.success === false && bronzeOk.success === true && ironNoPractice.success === false && ironOk.success === true && mineNoStone.success === false && mineOk.success === true, { smeltNoMine, smeltOk, bronzeNoSmelt, bronzeOk, ironNoPractice, ironOk, mineNoStone, mineOk });
+// Chop speed: the same person fells a tree in measurably
+// fewer frames with a copper axe than a stone axe, and
+// fewer still with iron — the advantage is speed, not
+// fewer swings (stone takes two chops, metal one).
+function chopFrames(tool) {
+  const w = stubWorld(42);
+  const pp = new P.People(42, w, 0, 0, true);
+  const p = pp.people[0];
+  pp.setPersonKnowledge(p.id, 'stone-cutting', 3);
+  pp.setPersonKnowledge(p.id, 'fire', 1);
+  pp.setPersonTool(p.id, tool);
+  pp.setPersonCarried(p.id, 0, 0);
+  pp.setPersonNeeds(p.id, { hunger: 90, thirst: 90, energy: 90, warmth: 80, health: 100 });
+  let frames = 0;
+  let chopping = false;
+  for (let f = 0; f < 4000; f++) {
+    pp.update(1 / 60, 6, 1, 12 * 60);
+    const d = pp.personDetail(p.id);
+    if (!d) return -1;
+    if (d.state === 'chop') { chopping = true; frames++; }
+    else if (chopping) break;
+  }
+  return chopping ? frames : -1;
+}
+const stoneFrames = chopFrames('stone');
+const copperFrames = chopFrames('copper');
+const ironFrames = chopFrames('iron');
+check('a copper axe chops faster than a stone axe, iron faster than copper (frames)', stoneFrames > 0 && copperFrames > 0 && ironFrames > 0 && copperFrames < stoneFrames && ironFrames < copperFrames, { stoneFrames, copperFrames, ironFrames });
+// Mining + furnace on a stub world with one copper deposit.
+function depositWorld(seed) {
+  const w = stubWorld(seed);
+  let remaining = 50;
+  w.depositAt = (x, y) => (x === 5 && y === 5 ? { element: 'Cu', remaining } : null);
+  w.mineAt = (x, y, amount) => {
+    if (x !== 5 || y !== 5 || remaining <= 0) return { element: null, extracted: 0, remaining };
+    const got = Math.min(amount, remaining);
+    remaining -= got;
+    return { element: 'Cu', extracted: got, remaining };
+  };
+  return w;
+}
+const ppM = new P.People(42, depositWorld(42), 0, 0, true);
+const pm = ppM.people[0];
+ppM.setPersonKnowledge(pm.id, 'mining', 3);
+ppM.setPersonNeeds(pm.id, { hunger: 90, thirst: 90, energy: 90, warmth: 80, health: 100 });
+ppM.directPerson(pm.id, 6, 5);
+let oreMined = 0;
+for (let f = 0; f < 3000; f++) {
+  ppM.update(1 / 60, 6, 1, 12 * 60);
+  const d = ppM.personDetail(pm.id);
+  if (!d) break;
+  if (d.ore.copper > 0) { oreMined = d.ore.copper; break; }
+}
+check('a miner mines copper ore from a deposit (seed)', oreMined >= 1, { oreMined });
+const ppF = new P.People(42, depositWorld(42), 0, 0, true);
+const pf = ppF.people[0];
+ppF.setPersonKnowledge(pf.id, 'fire', 3);
+ppF.setPersonKnowledge(pf.id, 'mining', 3);
+ppF.setPersonKnowledge(pf.id, 'smelting', 3);
+ppF.setPersonStone(pf.id, 5);
+ppF.setPersonCarried(pf.id, 5, 0);
+const furnace = ppF.buildFurnacePerson(pf.id);
+check('a furnace builds from 5 stone + 5 wood (seed)', furnace !== null, { furnace });
+ppF.addMetal(pf.site, 'oreCopper', 1);
+ppF.setPersonCarried(pf.id, 10, 0);
+const loaded = ppF.smeltPerson(pf.id, 'copper');
+ppF.advanceFurnaceHours(6);
+const stock = ppF.industrySummary().stores.find((s) => s.site === pf.site)?.stock;
+check('copper smelts to an ingot (seed)', loaded?.ok === true && (stock?.copper ?? 0) >= 1, { loaded, stock });
+ppF.addMetal(pf.site, 'oreIron', 1);
+ppF.setPersonCarried(pf.id, 12, 0);
+const ironWood = ppF.smeltPerson(pf.id, 'iron');
+ppF.addMetal(pf.site, 'charcoal', 4);
+const ironChar = ppF.smeltPerson(pf.id, 'iron');
+ppF.advanceFurnaceHours(10);
+const stock2 = ppF.industrySummary().stores.find((s) => s.site === pf.site)?.stock;
+check('iron smelts only with charcoal (seed)', ironWood?.ok === false && ironChar?.ok === true && (stock2?.iron ?? 0) >= 1, { ironWood, ironChar, stock2 });
+// Sturdy huts: a bronze or iron tool builds a stone-and-
+// timber house; a wooden axe builds a log hut.
+function sturdyHuts(tool) {
+  const pp = new P.People(42, stubWorld(42), 0, 0, true);
+  const p = pp.people[0];
+  pp.setPersonKnowledge(p.id, 'stone-cutting', 3);
+  pp.setPersonKnowledge(p.id, 'fire', 1);
+  pp.setPersonTool(p.id, tool);
+  pp.setPersonCarried(p.id, 0, 0);
+  pp.setPersonNeeds(p.id, { hunger: 90, thirst: 90, energy: 90, warmth: 80, health: 100 });
+  for (let f = 0; f < 1200; f++) pp.update(1 / 60, 6, 1, 12 * 60);
+  return pp.hutsList();
+}
+const ironHuts = sturdyHuts('iron');
+const woodHuts = sturdyHuts('wood');
+check('an iron tool builds a sturdy stone-and-timber house, a wooden axe does not', ironHuts.length >= 1 && ironHuts.some((h) => h.sturdy === true) && woodHuts.length >= 1 && woodHuts.every((h) => !h.sturdy), { ironHuts: ironHuts.length, ironSturdy: ironHuts.filter((h) => h.sturdy).length, woodHuts: woodHuts.length });
 
 const simFails = results.filter((r) => !r.ok).length;
 console.log(`\n${results.length - simFails}/${results.length} seed checks passed (incl. sim)`);

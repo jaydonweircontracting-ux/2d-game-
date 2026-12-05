@@ -51,6 +51,15 @@ export interface SpriteSet {
    * sacks by the door — where a settlement keeps its grain,
    * flour and bread (Milestone 5). */
   granary: Sprite;
+  /** A stone furnace: a squat stone kiln with an arched
+   * mouth and a chimney — where ore is smelted into ingots
+   * (Milestone 6). The mouth is dark when cold; main.ts
+   * draws the flame in it when lit. */
+  furnace: Sprite;
+  /** A stone-and-timber house: grey stone walls under the
+   * same thatch roof as a hut — what a bronze or iron tool
+   * builds (Milestone 6). */
+  stoneHouse: Sprite;
 }
 
 // — Palette (the one source of truth; main.ts imports these). —
@@ -513,6 +522,8 @@ export function makeSprites(season: Season): SpriteSet {
     fern: fernSprite(mulberry32(0xfe9a)),
     hut: hutSprite(),
     granary: granarySprite(),
+    furnace: furnaceSprite(),
+    stoneHouse: stoneHouseSprite(),
   };
 }
 
@@ -569,5 +580,64 @@ function granarySprite(): Sprite {
   px(ctx, 11, 12, 2, 1, '#f2d06a');
   px(ctx, 4, 11, 1, 1, '#8a6a44');
   px(ctx, 12, 11, 1, 1, '#8a6a44');
+  return finish(c, 16, 15, 8, 15);
+}
+
+/** A stone furnace: a squat stone kiln with an arched mouth
+ * and a chimney. 16x15 logical px, anchored at the base
+ * centre — the same footprint as a hut, so it sits the same
+ * way on a tile. The mouth is dark when cold; the flame is
+ * drawn over it by main.ts when the furnace is lit. */
+function furnaceSprite(): Sprite {
+  const [c, ctx] = mkCanvas(16, 15);
+  // Stone body: grey blocks with darker mortar lines.
+  px(ctx, 3, 5, 10, 9, '#8d8d94');
+  px(ctx, 3, 5, 10, 1, '#a9a9b0');
+  px(ctx, 3, 7, 10, 1, '#6e6e75');
+  px(ctx, 3, 9, 10, 1, '#6e6e75');
+  px(ctx, 3, 11, 10, 1, '#6e6e75');
+  px(ctx, 3, 13, 10, 1, '#5a5a60');
+  // Dark side blocks for a kiln's rounded mass.
+  px(ctx, 3, 6, 1, 7, '#6e6e75');
+  px(ctx, 12, 6, 1, 7, '#6e6e75');
+  // Arched mouth: dark opening in the middle of the base.
+  px(ctx, 7, 10, 2, 4, '#1a1512');
+  px(ctx, 6, 11, 4, 3, '#1a1512');
+  px(ctx, 7, 10, 2, 1, '#2a211a');
+  // Chimney on top: stone stack with a dark cap.
+  px(ctx, 10, 0, 3, 5, '#7a7a82');
+  px(ctx, 10, 0, 3, 1, '#5a5a60');
+  px(ctx, 9, 4, 5, 1, '#a9a9b0');
+  // Stone step at the mouth.
+  px(ctx, 5, 14, 6, 1, '#6e6e75');
+  return finish(c, 16, 15, 8, 15);
+}
+
+/** A stone-and-timber house: the hut's thatch roof and door
+ * over grey stone walls instead of logs — what a bronze or
+ * iron tool builds (Milestone 6). 16x15 logical px, anchored
+ * at the base centre, so it swaps in for a hut tile-for-tile. */
+function stoneHouseSprite(): Sprite {
+  const [c, ctx] = mkCanvas(16, 15);
+  // Thatch roof: the hut's roof, unchanged.
+  const rows: Array<[number, number]> = [[7, 2], [6, 4], [5, 6], [4, 8], [3, 10], [2, 12], [1, 14]];
+  rows.forEach(([x, w], i) => {
+    px(ctx, x, i, w, 1, i === 0 ? '#d8b25e' : i === rows.length - 1 ? '#a8823a' : '#c29a4a');
+  });
+  // Chimney on the roof's right slope.
+  px(ctx, 11, 2, 2, 3, '#8d8d94');
+  px(ctx, 11, 2, 2, 1, '#6e6e75');
+  // Stone walls with mortar lines.
+  px(ctx, 3, 7, 10, 7, '#8d8d94');
+  px(ctx, 3, 7, 10, 1, '#a9a9b0');
+  px(ctx, 3, 9, 10, 1, '#6e6e75');
+  px(ctx, 3, 11, 10, 1, '#6e6e75');
+  px(ctx, 3, 13, 10, 1, '#5a5a60');
+  // Door, centred, with a lit window beside it.
+  px(ctx, 7, 10, 2, 4, '#3a2a18');
+  px(ctx, 4, 9, 2, 2, '#ffd97a');
+  px(ctx, 4, 9, 2, 1, '#e8b84a');
+  // Stone step at the door.
+  px(ctx, 6, 14, 4, 1, '#6e6e75');
   return finish(c, 16, 15, 8, 15);
 }

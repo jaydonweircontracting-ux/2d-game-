@@ -53,15 +53,26 @@ export const DISCOVERIES: DiscoveryDef[] = [
   // with seeds in hand near home. No stone prerequisite —
   // planting is older than knapping in this world.
   { id: 'farming', name: 'Farming', teachMin: 4, teachGives: 3, prereq: null },
+  // Industry (Milestone 6): mining, smelting, alloys, iron.
+  // Mining needs stone tools to chip ore; smelting needs
+  // mining (and, in the brain, fire — the knowledge table
+  // holds one prerequisite, the brain gates the rest);
+  // bronze needs smelting and, in the brain, copper AND tin
+  // ore in hand; iron smelting needs practiced smelting
+  // plus charcoal, which the brain gates.
+  { id: 'mining', name: 'Mining', teachMin: 4, teachGives: 3, prereq: { id: 'stone-cutting', level: 3 } },
+  { id: 'smelting', name: 'Smelting', teachMin: 4, teachGives: 3, prereq: { id: 'mining', level: 3 } },
+  { id: 'bronze', name: 'Bronze', teachMin: 4, teachGives: 3, prereq: { id: 'smelting', level: 3 } },
+  { id: 'iron-smelting', name: 'Iron smelting', teachMin: 4, teachGives: 3, prereq: { id: 'smelting', level: 4 } },
 ];
 
 export function discoveryDef(id: string): DiscoveryDef | undefined {
   return DISCOVERIES.find((d) => d.id === id);
 }
 
-export type SkillId = 'gathering' | 'woodworking' | 'toolmaking' | 'cooking' | 'farming';
+export type SkillId = 'gathering' | 'woodworking' | 'toolmaking' | 'cooking' | 'farming' | 'mining' | 'smelting' | 'smithing';
 
-export const SKILL_IDS: SkillId[] = ['gathering', 'woodworking', 'toolmaking', 'cooking', 'farming'];
+export const SKILL_IDS: SkillId[] = ['gathering', 'woodworking', 'toolmaking', 'cooking', 'farming', 'mining', 'smelting', 'smithing'];
 
 /** Skill level from xp: 100 xp per level, capped at 5. */
 export function skillLevel(xp: number): number {

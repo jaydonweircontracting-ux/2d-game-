@@ -124,6 +124,15 @@ function makePeople(): People {
     harvestAt: (x: number, y: number) => sim.harvestAt(x, y),
     sowAt: (x: number, y: number, kind, opts) => sim.sowAt(x, y, kind, opts),
     pickFruitAt: (x: number, y: number) => sim.pickFruitAt(x, y),
+    // Mining (Milestone 6): the deposit under a tile (null
+    // once mined out — the map overlay reads it gone), and
+    // taking ore out of it.
+    depositAt: (x: number, y: number) => {
+      const el = sim.simElementAt(x, y);
+      if (!el) return null;
+      return { element: el, remaining: sim.depositRemainingAt(x, y) ?? 0 };
+    },
+    mineAt: (x: number, y: number, amount: number) => sim.extractAt(x, y, amount),
     temperatureAt: (x: number, y: number) => temperatureAt(x, y, world.seed),
   }, start.x, start.y, !testMode);
 }
@@ -422,6 +431,12 @@ interface DrawFigure {
   /** A campfire: drawn procedurally (stone ring, logs, a
    * flickering flame) so it can animate with the clock. */
   fire: { id: number; lit: boolean; fuel: number } | null;
+  /** A stone furnace (Milestone 6): drawn from its sprite,
+   * with a flame in the mouth when lit. */
+  furnace: { id: number; lit: boolean } | null;
+  /** A stone-and-timber house (Milestone 6): drawn with the
+   * stone-house sprite instead of the log hut. */
+  sturdy: boolean;
   shadowRx: number;
 }
 
@@ -483,6 +498,30 @@ function drawFireFigure(baseX: number, baseY: number, fire: { lit: boolean }, zo
   flame(5 * z, 11 * z, baseY - 3 * z, '#e8480c');
   flame(3.5 * z, 8 * z, baseY - 3 * z, '#ff8c1a');
   flame(2 * z, 5 * z, baseY - 3 * z, '#ffd23e');
+}
+
+/** One stone furnace, drawn from its sprite with its base
+ * at (baseX, baseY). When lit, a small flame burns in the
+ * arched mouth (rows 10–13 of the sprite) and flickers with
+ * the animation clock; cold, the mouth stays dark. */
+function drawFurnaceFigure(baseX: number, baseY: number, furnace: { lit: boolean }, zoom: number): void {
+  const z = zoom;
+  const sp = sprites.furnace;
+  gameCtx.drawImage(sp.c, baseX - sp.ax * z, baseY - sp.ay * z, sp.w * z, sp.h * z);
+  if (!furnace.lit) return;
+  const fl = 1 + 0.18 * Math.sin(animTime * 7 + baseX * 0.7);
+  const flame = (w: number, h: number, y: number, color: string): void => {
+    gameCtx.fillStyle = color;
+    gameCtx.beginPath();
+    gameCtx.moveTo(baseX, y - h * fl);
+    gameCtx.quadraticCurveTo(baseX + w, y - h * 0.3, baseX + w * 0.5, y);
+    gameCtx.quadraticCurveTo(baseX, y + h * 0.15, baseX - w * 0.5, y);
+    gameCtx.quadraticCurveTo(baseX - w, y - h * 0.3, baseX, y - h * fl);
+    gameCtx.fill();
+  };
+  flame(3 * z, 5 * z, baseY - 2 * z, '#e8480c');
+  flame(2 * z, 3.5 * z, baseY - 2 * z, '#ff8c1a');
+  flame(1.2 * z, 2 * z, baseY - 2 * z, '#ffd23e');
 }
 
 /** Resolve the sprite for a plant at a tile, given its kind,
@@ -774,6 +813,15 @@ function renderFar(): void {
     farCtx!.fillStyle = '#e8c84a';
     farCtx!.fillRect(lx, ly, 1, 1);
   }
+  // Furnaces read as a grey dot (orange when lit) — the
+  // settlement's industry is visible from the far view too.
+  for (const f of people.furnacesList()) {
+    const lx = f.x - farOrigin.x;
+    const ly = f.y - farOrigin.y;
+    if (lx < 0 || lx >= tw || ly < 0 || ly >= th) continue;
+    farCtx!.fillStyle = f.lit ? '#ff8c1a' : '#6e6e75';
+    farCtx!.fillRect(lx, ly, 1, 1);
+  }
   farPeopleVersion = people.version;
 }
 
@@ -974,21 +1022,26 @@ function drawMain(): void {
   if (people.enabled) {
     for (const h of people.hutsList()) {
       if (h.x < x0 || h.x > x1 || h.y < y0 || h.y > y1) continue;
-      figures.push({ baseX: ox + (h.x + 0.5) * s, baseY: oy + (h.y + 1) * s, hut: true, granary: false, flip: h.flip, person: null, fire: null, shadowRx: 14 });
+      figures.push({ baseX: ox + (h.x + 0.5) * s, baseY: oy + (h.y + 1) * s, hut: true, granary: false, flip: h.flip, person: null, fire: null, furnace: null, sturdy: !!h.sturdy, shadowRx: 14 });
     }
     // Granaries: the settlement's food store, golden-roofed.
     for (const g of people.farmSummary().granaries) {
       if (!g.spot) continue;
       if (g.spot.x < x0 || g.spot.x > x1 || g.spot.y < y0 || g.spot.y > y1) continue;
-      figures.push({ baseX: ox + (g.spot.x + 0.5) * s, baseY: oy + (g.spot.y + 1) * s, hut: false, granary: true, flip: false, person: null, fire: null, shadowRx: 14 });
+      figures.push({ baseX: ox + (g.spot.x + 0.5) * s, baseY: oy + (g.spot.y + 1) * s, hut: false, granary: true, flip: false, person: null, fire: null, furnace: null, sturdy: false, shadowRx: 14 });
     }
     for (const f of people.firesList()) {
       if (f.x < x0 || f.x > x1 || f.y < y0 || f.y > y1) continue;
-      figures.push({ baseX: ox + (f.x + 0.5) * s, baseY: oy + (f.y + 1) * s, hut: false, granary: false, flip: false, person: null, fire: { id: f.id, lit: f.lit, fuel: f.fuel }, shadowRx: 0 });
+      figures.push({ baseX: ox + (f.x + 0.5) * s, baseY: oy + (f.y + 1) * s, hut: false, granary: false, flip: false, person: null, fire: { id: f.id, lit: f.lit, fuel: f.fuel }, furnace: null, sturdy: false, shadowRx: 0 });
+    }
+    // Furnaces: stone kilns, glowing when a smelt is running.
+    for (const f of people.furnacesList()) {
+      if (f.x < x0 || f.x > x1 || f.y < y0 || f.y > y1) continue;
+      figures.push({ baseX: ox + (f.x + 0.5) * s, baseY: oy + (f.y + 1) * s, hut: false, granary: false, flip: false, person: null, fire: null, furnace: { id: f.id, lit: f.lit }, sturdy: false, shadowRx: 14 });
     }
     for (const r of people.renderList()) {
       if (r.x < x0 - 1 || r.x > x1 + 1 || r.y < y0 - 1 || r.y > y1 + 1) continue;
-      figures.push({ baseX: ox + (r.x + 0.5) * s, baseY: oy + (r.y + 1) * s, hut: false, granary: false, flip: false, person: { facingX: r.facingX, tunic: r.tunic, bob: r.bob }, fire: null, shadowRx: 4 });
+      figures.push({ baseX: ox + (r.x + 0.5) * s, baseY: oy + (r.y + 1) * s, hut: false, granary: false, flip: false, person: { facingX: r.facingX, tunic: r.tunic, bob: r.bob }, fire: null, furnace: null, sturdy: false, shadowRx: 4 });
     }
   }
 
@@ -1030,7 +1083,7 @@ function drawMain(): void {
       return;
     }
     if (f.hut) {
-      const sp = sprites.hut;
+      const sp = f.sturdy ? sprites.stoneHouse : sprites.hut;
       if (f.flip) {
         // Mirror around the hut's centre: the chimney and
         // lit window swap sides, so flipped huts read as
@@ -1047,6 +1100,7 @@ function drawMain(): void {
     }
     if (f.person) drawPersonFigure(f.baseX, f.baseY, f.person, zoom);
     if (f.fire) drawFireFigure(f.baseX, f.baseY, f.fire, zoom);
+    if (f.furnace) drawFurnaceFigure(f.baseX, f.baseY, f.furnace, zoom);
   };
   for (const p of plants) {
     while (fi < figures.length && figures[fi].baseY <= p.baseY) drawFigure(figures[fi++]);
@@ -1129,6 +1183,21 @@ function drawMain(): void {
       const fy = oy + (f.y + 0.5) * s;
       if (fx < -200 || fx > viewW + 200 || fy < -200 || fy > viewH + 200) continue;
       const R = 6 * s;
+      const g = gameCtx.createRadialGradient(fx, fy, 0, fx, fy, R);
+      g.addColorStop(0, `rgba(255, 150, 40, ${(0.34 * night).toFixed(3)})`);
+      g.addColorStop(0.5, `rgba(255, 120, 30, ${(0.16 * night).toFixed(3)})`);
+      g.addColorStop(1, 'rgba(255, 110, 20, 0)');
+      gameCtx.fillStyle = g;
+      gameCtx.fillRect(fx - R, fy - R, R * 2, R * 2);
+    }
+    // Furnace glow: the same warm pool, smaller (radius 4
+    // tiles), around each lit furnace.
+    for (const f of people.furnacesList()) {
+      if (!f.lit) continue;
+      const fx = ox + (f.x + 0.5) * s;
+      const fy = oy + (f.y + 0.5) * s;
+      if (fx < -200 || fx > viewW + 200 || fy < -200 || fy > viewH + 200) continue;
+      const R = 4 * s;
       const g = gameCtx.createRadialGradient(fx, fy, 0, fx, fy, R);
       g.addColorStop(0, `rgba(255, 150, 40, ${(0.34 * night).toFixed(3)})`);
       g.addColorStop(0.5, `rgba(255, 120, 30, ${(0.16 * night).toFixed(3)})`);
@@ -1257,10 +1326,20 @@ interface WorldLabel {
  * cannot disagree. */
 let lastWorldLabels: { tier: WorldLabelTier; labels: WorldLabel[] } = { tier: 'none', labels: [] };
 
+/** How many place-name chips can show at once: a handful,
+ * never a dozen. */
+const MAX_WORLD_LABELS = 6;
+
 function worldLabelTier(): WorldLabelTier {
-  if (zoom < 0.25) return 'continent';
-  if (zoom < 0.5) return 'area';
-  if (zoom < 1) return 'chunk';
+  if (zoom < PLANET_ZOOM) {
+    // On the planet: areas while the disc is large,
+    // continents when it shrinks to a dot in the stars.
+    if (zoom < 0.04) return 'continent';
+    return 'area';
+  }
+  // Flat ground: chunk names only at far zoom-out, in the
+  // far view — never in the detailed ground view.
+  if (zoom < 0.15) return 'chunk';
   return 'none';
 }
 
@@ -1285,18 +1364,16 @@ function drawWorldLabels(): void {
   const chipFill = onPlanet ? '#141008' : '#f7ead0';
   const ink = onPlanet ? '#ffd97a' : '#1e40af';
   // Candidates: world positions + names for this tier.
+  // On the planet the visible hemisphere is the baked
+  // centre ± GLOBE_HALF; on flat ground it is the viewport.
   const cands: Array<{ name: string; wx: number; wy: number }> = [];
+  const bx0 = onPlanet ? planetBaked.x - GLOBE_HALF : camera.x - (viewW / (TILE * zoom)) / 2;
+  const by0 = onPlanet ? planetBaked.y - GLOBE_HALF : camera.y - (viewH / (TILE * zoom)) / 2;
+  const bx1 = onPlanet ? planetBaked.x + GLOBE_HALF : camera.x + (viewW / (TILE * zoom)) / 2;
+  const by1 = onPlanet ? planetBaked.y + GLOBE_HALF : camera.y + (viewH / (TILE * zoom)) / 2;
   if (tier === 'continent') {
-    const bx0 = onPlanet ? camera.x - GLOBE_HALF : camera.x - (viewW / (TILE * zoom)) / 2;
-    const by0 = onPlanet ? camera.y - GLOBE_HALF : camera.y - (viewH / (TILE * zoom)) / 2;
-    const bx1 = onPlanet ? camera.x + GLOBE_HALF : camera.x + (viewW / (TILE * zoom)) / 2;
-    const by1 = onPlanet ? camera.y + GLOBE_HALF : camera.y + (viewH / (TILE * zoom)) / 2;
     for (const c of names.continentsIn(bx0, by0, bx1, by1)) cands.push({ name: c.name, wx: c.cx, wy: c.cy });
   } else if (tier === 'area') {
-    const bx0 = camera.x - (viewW / (TILE * zoom)) / 2;
-    const by0 = camera.y - (viewH / (TILE * zoom)) / 2;
-    const bx1 = camera.x + (viewW / (TILE * zoom)) / 2;
-    const by1 = camera.y + (viewH / (TILE * zoom)) / 2;
     for (const a of names.areasInView(bx0, by0, bx1, by1)) cands.push({ name: a.name, wx: a.cx, wy: a.cy });
   } else {
     const s = TILE * zoom;
@@ -1312,10 +1389,13 @@ function drawWorldLabels(): void {
       }
     }
   }
-  // Project each candidate to screen px; skip anything off
-  // the sphere (planet) or off screen (flat).
+  // Project each candidate to screen px through the real
+  // world->screen transform, so a label stays glued to its
+  // place on the ground: panning moves the ground and the
+  // label with it. Skip anything off the sphere (planet) —
+  // a place on the far side has no label at all.
   const R = (D / 2) * (106 / 110);
-  const placed: WorldLabel[] = [];
+  const projected: Array<{ name: string; wx: number; wy: number; sx: number; sy: number }> = [];
   gameCtx.textAlign = 'center';
   gameCtx.textBaseline = 'middle';
   gameCtx.font = font;
@@ -1325,29 +1405,48 @@ function drawWorldLabels(): void {
     let sy: number;
     if (onPlanet) {
       // Forward orthographic projection — the mirror of
-      // planetTileAt's inverse. Skipped near the limb, where
-      // the projection squeezes labels off the sphere (same
-      // 1.2 cutoff as the globe map's labels).
-      const lon = ((c.wx - camera.x) / GLOBE_HALF) * (Math.PI / 2);
-      const lat = -((c.wy - camera.y) / GLOBE_HALF) * (Math.PI / 2);
+      // planetTileAt's inverse — relative to the BAKED
+      // centre, like the surface itself: the surface is
+      // baked at planetBaked and translated by
+      // planetResidual, so a label projected from the
+      // camera instead slides off its terrain by up to the
+      // residual. Skipped near the limb, where the
+      // projection squeezes labels off the sphere.
+      const lon = ((c.wx - planetBaked.x) / GLOBE_HALF) * (Math.PI / 2);
+      const lat = -((c.wy - planetBaked.y) / GLOBE_HALF) * (Math.PI / 2);
       if (Math.abs(lon) > 1.2 || Math.abs(lat) > 1.2) continue;
       sx = viewW / 2 + R * Math.sin(lon) * Math.cos(lat) + planetResidual.x;
       sy = viewH / 2 - R * Math.sin(lat) + planetResidual.y;
+      // Past 92% of the disc radius the point is off the
+      // visible surface (or floating over the starfield).
+      if (Math.hypot(sx - viewW / 2, sy - viewH / 2) > R * 0.92) continue;
     } else {
       const s = TILE * zoom;
       sx = viewW / 2 + (c.wx - camera.x) * s;
       sy = viewH / 2 + (c.wy - camera.y) * s;
     }
+    projected.push({ name: c.name, wx: c.wx, wy: c.wy, sx, sy });
+  }
+  // Most relevant first: nearest the screen centre, so the
+  // cap keeps the labels that matter where you are looking.
+  projected.sort(
+    (a, b) =>
+      Math.hypot(a.sx - viewW / 2, a.sy - viewH / 2) - Math.hypot(b.sx - viewW / 2, b.sy - viewH / 2),
+  );
+  const placed: WorldLabel[] = [];
+  for (const c of projected) {
+    if (placed.length >= MAX_WORLD_LABELS) break;
     const w = Math.ceil(gameCtx.measureText(c.name).width) + 8;
     const h = fontPx + 6;
-    // Clamp the chip inside the viewport.
-    sx = Math.max(w / 2 + 1, Math.min(viewW - w / 2 - 1, sx));
-    sy = Math.max(h / 2 + 1, Math.min(viewH - h / 2 - 1, sy));
+    // Pinned to the world: a label whose chip would cross
+    // the viewport edge disappears — it is never clamped to
+    // the edge, so it can never follow the camera.
+    if (c.sx - w / 2 < 2 || c.sx + w / 2 > viewW - 2 || c.sy - h / 2 < 2 || c.sy + h / 2 > viewH - 2) continue;
     // De-overlap: skip a chip that would collide with one
-    // already placed (4px margin).
+    // already placed (8px margin).
     let clash = false;
     for (const p of placed) {
-      if (Math.abs(sx - p.x) < (w + p.w) / 2 + 4 && Math.abs(sy - p.y) < (h + p.h) / 2 + 4) {
+      if (Math.abs(c.sx - p.x) < (w + p.w) / 2 + 8 && Math.abs(c.sy - p.y) < (h + p.h) / 2 + 8) {
         clash = true;
         break;
       }
@@ -1356,13 +1455,13 @@ function drawWorldLabels(): void {
     // Integer-aligned, opaque, no stroke — same reason as the
     // map's chips: no anti-aliased blend pixels against the
     // terrain underneath.
-    const x0 = Math.round(sx - w / 2);
-    const y0 = Math.round(sy - h / 2);
+    const x0 = Math.round(c.sx - w / 2);
+    const y0 = Math.round(c.sy - h / 2);
     gameCtx.fillStyle = chipFill;
     gameCtx.fillRect(x0, y0, w, h);
     gameCtx.fillStyle = ink;
     gameCtx.fillText(c.name, x0 + w / 2, y0 + h / 2);
-    placed.push({ tier: tier as 'continent' | 'area' | 'chunk', name: c.name, wx: c.wx, wy: c.wy, x: sx, y: sy, w, h });
+    placed.push({ tier: tier as 'continent' | 'area' | 'chunk', name: c.name, wx: c.wx, wy: c.wy, x: c.sx, y: c.sy, w, h });
   }
   lastWorldLabels = { tier, labels: placed };
 }
@@ -1572,6 +1671,14 @@ function drawMap(): void {
       const fy = (f.y - oy) * scale;
       if (fx < 0 || fx >= tiles * scale || fy < 0 || fy >= tiles * scale) continue;
       mapCtx.fillStyle = f.lit ? '#ff8c1a' : '#5a4632';
+      mapCtx.fillRect(fx - 1, fy - 1, scale + 2, scale + 2);
+    }
+    // Furnaces: grey dots, orange when a smelt is running.
+    for (const f of people.furnacesList()) {
+      const fx = (f.x - ox) * scale;
+      const fy = (f.y - oy) * scale;
+      if (fx < 0 || fx >= tiles * scale || fy < 0 || fy >= tiles * scale) continue;
+      mapCtx.fillStyle = f.lit ? '#ff8c1a' : '#6e6e75';
       mapCtx.fillRect(fx - 1, fy - 1, scale + 2, scale + 2);
     }
     // Bones: white dots where people died.
@@ -1995,9 +2102,12 @@ function showPersonCard(id: number): void {
     personCard.hidden = true;
     return;
   }
-  const toolName = d.tool === 'none' ? 'bare hands' : d.tool === 'stone' ? 'stone flakes' : 'wooden axe';
-  personNameEl.textContent = `${d.name} — ${d.state}`;
-  personStateEl.textContent = `Site ${d.site + 1} · 🪵 ${d.carried} wood · 🍎 ${d.food} food · 🌾 ${d.grain} grain · 🍞 ${d.bread} bread · 🌱 ${d.seeds.wheat + d.seeds.barley} seeds · 🔧 ${toolName}`;
+  const toolName =
+    d.tool === 'none' ? 'bare hands' : d.tool === 'stone' ? 'stone flakes' : d.tool === 'wood' ? 'wooden axe' : `${d.tool} axe`;
+  const pickName = d.pick === 'none' ? 'no pick' : `${d.pick} pick`;
+  const oreBits = [`Cu ${d.ore.copper}`, `Sn ${d.ore.tin}`, `Fe ${d.ore.iron}`, `C ${d.ore.coal}`].filter((b) => !b.endsWith(' 0')).join(' ');
+  personNameEl.textContent = `${d.name} — ${d.state} · 👷 ${d.profession}`;
+  personStateEl.textContent = `Site ${d.site + 1} · 🪵 ${d.carried} wood · 🍎 ${d.food} food · 🌾 ${d.grain} grain · 🍞 ${d.bread} bread · 🌱 ${d.seeds.wheat + d.seeds.barley} seeds · 🔧 ${toolName} · ⛏️ ${pickName}${d.stone > 0 ? ` · 🪨 ${d.stone} stone` : ''}${oreBits ? ` · ⛏️ ${oreBits}` : ''}`;
   const n = d.needs;
   personNeedsEl.textContent =
     `🍗 ${Math.round(n.hunger)} · 💧 ${Math.round(n.thirst)} · ⚡ ${Math.round(n.energy)} · 🌡️ ${Math.round(n.warmth)} · ❤️ ${Math.round(n.health)}`;
@@ -2109,15 +2219,24 @@ mapCanvas.addEventListener('click', (e) => {
     }
   }
   const farmBits = [fieldBits, granaryBits].filter(Boolean).join(' · ');
+  // Industry bits: a furnace reports its job and fuel.
+  let furnaceBits = '';
+  for (const f of people.furnacesList()) {
+    if (f.x === tx && f.y === ty) {
+      furnaceBits = `🔥 furnace${f.lit ? ' · lit' : ' · cold'} · fuel ${f.fuel} · hot ${f.hotFuel}${f.job ? ` · smelting ${f.job.kind} (${f.job.stepsLeft}h left)` : ' · idle'}`;
+      break;
+    }
+  }
+  const allBits = [farmBits, furnaceBits].filter(Boolean).join(' · ');
   if (el) {
     const def = elementBySymbol(el)!;
     const left = sim.depositRemainingAt(tx, ty);
     mapInfo.textContent =
       `${def.symbol} · ${def.name} — ${def.category} · Z ${def.z} · ` +
-      `${def.ppm >= 1 ? `${def.ppm.toLocaleString()} ppm` : `${def.ppm} ppm`} in crust · vein in ${layer} (${biome}), ${left} left. ${simBits} ${placeBits}${farmBits ? ` · ${farmBits}` : ''}`;
+      `${def.ppm >= 1 ? `${def.ppm.toLocaleString()} ppm` : `${def.ppm} ppm`} in crust · vein in ${layer} (${biome}), ${left} left. ${simBits} ${placeBits}${allBits ? ` · ${allBits}` : ''}`;
   } else {
     const minedOut = elementAt(tx, ty, world.seed) !== null;
-    mapInfo.textContent = `${layer} · ${biome} — ${minedOut ? 'deposit mined out. ' : 'no concentrated deposit here. '}${simBits} ${placeBits}${farmBits ? ` · ${farmBits}` : ''}`;
+    mapInfo.textContent = `${layer} · ${biome} — ${minedOut ? 'deposit mined out. ' : 'no concentrated deposit here. '}${simBits} ${placeBits}${allBits ? ` · ${allBits}` : ''}`;
   }
 });
 
@@ -2404,10 +2523,11 @@ function advanceDays(n: number): void {
     areas: names.areasIn(mapGeom.ox, mapGeom.oy, mapGeom.ox + mapGeom.tiles - 1, mapGeom.oy + mapGeom.tiles - 1),
   }),
   // In-world place-name labels on the ground view (zoom
-  // bands: planet/far = continents, mid zoom-out = areas,
-  // closer zoom-out = chunks, close ground zoom = none).
-  // Same values the draw code places, so the hook and the
-  // picture cannot disagree.
+  // bands: far zoom-out = chunks, planet = areas, smallest
+  // planet = continents, anything closer = none; at most 6,
+  // pinned to their place on the world). Same values the
+  // draw code places, so the hook and the picture cannot
+  // disagree.
   worldLabels: () => ({
     tier: lastWorldLabels.tier,
     labels: lastWorldLabels.labels.map((l) => ({ ...l })),
@@ -2451,6 +2571,19 @@ function advanceDays(n: number): void {
   addGranary: (site: number, kind: 'grain' | 'flour' | 'bread' | 'fruit', n: number): boolean => people.addGranary(site, kind, n),
   millPerson: (id: number): boolean => people.millPerson(id),
   bakePerson: (id: number): boolean => people.bakePerson(id),
+  // — Industry (Milestone 6): furnaces, smelting, metal
+  // tools, mining and the site metal store. —
+  industry: () => people.industrySummary(),
+  furnaces: () => people.furnacesList(),
+  advanceFurnaceHours: (n: number) => people.advanceFurnaceHours(n),
+  addMetal: (site: number, kind: 'oreCopper' | 'oreTin' | 'oreIron' | 'oreCoal' | 'copper' | 'tin' | 'bronze' | 'iron' | 'charcoal', n: number): boolean => people.addMetal(site, kind, n),
+  setPersonOre: (id: number, patch: Partial<{ copper: number; tin: number; iron: number; coal: number }>): boolean => people.setPersonOre(id, patch),
+  setPersonStone: (id: number, n: number): boolean => people.setPersonStone(id, n),
+  setPersonTool: (id: number, tool: 'none' | 'stone' | 'wood' | 'copper' | 'bronze' | 'iron', toolWear?: number, pick?: 'none' | 'copper' | 'bronze' | 'iron', pickWear?: number): boolean => people.setPersonTool(id, tool, toolWear, pick, pickWear),
+  setPersonSkills: (id: number, patch: Partial<Record<string, number>>): boolean => people.setPersonSkills(id, patch),
+  buildFurnacePerson: (id: number) => people.buildFurnacePerson(id),
+  smeltPerson: (id: number, kind: 'copper' | 'tin' | 'iron' | 'bronze' | 'charcoal') => people.smeltPerson(id, kind),
+  makeToolPerson: (id: number) => people.makeToolPerson(id),
   /** Gliding render positions (probe only). */
   peopleRender: () => people.peopleRender(),
   /** Send a person wandering now (probe only). */
