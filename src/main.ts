@@ -100,21 +100,6 @@ let world = new World(seedFromUrl() ?? Math.floor(Math.random() * 2147483647));
 // water and deposits, ticked one game-day at a time.
 let sim = new Sim(world.seed);
 let camera = world.startCenter();
-// Sky anchor: the world point the sun and moon arc over —
-// the world's start centre, so their position is
-// deterministic from the time of day and the seed. The bodies
-// are world objects (parallax 1.0): panning slides them
-// exactly like the terrain, and they scroll off the screen
-// like everything else; panning back brings them back. Reset
-// whenever the world (and camera) resets.
-let skyRef = world.startCenter();
-// The daily arc, in world tiles: the sun rises in the east,
-// crosses over the anchor at noon, and sets in the west —
-// small enough that the sun is visible from the anchor
-// through the day, big enough to read as an arc across
-// the sky.
-const SKY_ARC_W = 14; // tiles, east-west
-const SKY_ARC_H = 20; // tiles, up-down
 
 // — Zoom: 0.25x (whole landscape) to 5x (ground detail). The
 // world is drawn at TILE * zoom screen pixels per tile; the
@@ -367,38 +352,15 @@ function plantSprite(
   return null;
 }
 
-// — The sky: sun, moon and stars. —
+// — The sky: stars only. —
 //
-// The sun and moon are world objects, not glued to the
-// viewport. Each has an arc position from the clock (time.ts:
-// east at dawn, overhead at noon, west at dusk) hung from the
-// sky anchor in world tiles: panning the camera slides them
-// exactly like the terrain — 10 tiles of pan moves them 10
-// tiles' worth of screen px, and an ordinary pan carries
-// them off the screen entirely; panning back brings them
-// back. Zooming moves them with the world too. The light
-// level and shadows are driven by the same clock and do not
-// move. Stars stay viewport-locked: they are at infinity, so
-// the world sliding beneath them is correct.
-/** Arc position (0..1 fractions) -> world tiles, hung from the sky anchor. */
-function skyWorldPos(pos: { x: number; y: number }): { x: number; y: number } {
-  return {
-    x: skyRef.x + (pos.x - 0.5) * SKY_ARC_W,
-    y: skyRef.y + (pos.y - 0.5) * SKY_ARC_H,
-  };
-}
-
-/** Arc position (0..1 fractions) -> screen px, world-anchored:
- * the body moves exactly like the terrain when panning or zooming. */
-function skyScreenPos(pos: { x: number; y: number }): { x: number; y: number } {
-  const s = TILE * zoom;
-  const w = skyWorldPos(pos);
-  return {
-    x: (w.x - camera.x) * s + viewW / 2,
-    y: (w.y - camera.y) * s + viewH / 2,
-  };
-}
-
+// The sun and moon are LIGHT, not discs: no sun or moon disc
+// is drawn over the terrain, ever. The day/night light level,
+// the warm dawn/dusk wash, golden-hour sunbeams, tree shadows
+// and the night veil are all driven by the same clock
+// (time.ts) and carry the sun and moon's presence. Stars stay
+// viewport-locked: they are at infinity, so the world sliding
+// beneath them is correct.
 function drawSkyBodies(): void {
   const nf = nightFactor(minutesOfDay);
   if (nf > 0.05) {
@@ -407,53 +369,6 @@ function drawSkyBodies(): void {
       const s = starAt(i);
       gameCtx.fillStyle = `rgba(255, 255, 255, ${(nf * s.twinkle * 0.9).toFixed(3)})`;
       gameCtx.fillRect(s.x * viewW, s.y * viewH * 0.8, 2, 2);
-    }
-  }
-  // Discs scale gently with zoom, like world objects. The
-  // sun's glow swells when it hangs low — warm morning and
-  // evening light spilling across the land.
-  const rs = 0.5 + 0.5 * zoom;
-  const sun = sunPosition(minutesOfDay);
-  if (sun.visible) {
-    const { x: sx, y: sy } = skyScreenPos(sun);
-    const glowR = 52 * rs * (sun.elevation < 0.55 ? 1.6 - sun.elevation : 1);
-    if (sx > -70 && sx < viewW + 70 && sy > -70 && sy < viewH + 70) {
-      const glow = gameCtx.createRadialGradient(sx, sy, 4, sx, sy, glowR);
-      glow.addColorStop(0, 'rgba(255, 214, 90, 0.9)');
-      glow.addColorStop(0.35, 'rgba(255, 190, 80, 0.45)');
-      glow.addColorStop(1, 'rgba(255, 190, 80, 0)');
-      gameCtx.fillStyle = glow;
-      gameCtx.beginPath();
-      gameCtx.arc(sx, sy, glowR, 0, Math.PI * 2);
-      gameCtx.fill();
-      gameCtx.fillStyle = '#ffd65a';
-      gameCtx.beginPath();
-      gameCtx.arc(sx, sy, 16 * rs, 0, Math.PI * 2);
-      gameCtx.fill();
-    }
-  }
-  const moon = moonPosition(minutesOfDay);
-  if (moon.visible) {
-    const { x: mx, y: my } = skyScreenPos(moon);
-    if (mx > -60 && mx < viewW + 60 && my > -60 && my < viewH + 60) {
-      const glow = gameCtx.createRadialGradient(mx, my, 4, mx, my, 42 * rs);
-      glow.addColorStop(0, 'rgba(220, 230, 245, 0.55)');
-      glow.addColorStop(1, 'rgba(220, 230, 245, 0)');
-      gameCtx.fillStyle = glow;
-      gameCtx.beginPath();
-      gameCtx.arc(mx, my, 42 * rs, 0, Math.PI * 2);
-      gameCtx.fill();
-      gameCtx.fillStyle = '#e9edf3';
-      gameCtx.beginPath();
-      gameCtx.arc(mx, my, 13 * rs, 0, Math.PI * 2);
-      gameCtx.fill();
-      // Craters.
-      gameCtx.fillStyle = 'rgba(160, 170, 190, 0.7)';
-      gameCtx.beginPath();
-      gameCtx.arc(mx - 4 * rs, my - 3 * rs, 3 * rs, 0, Math.PI * 2);
-      gameCtx.arc(mx + 5 * rs, my + 4 * rs, 2 * rs, 0, Math.PI * 2);
-      gameCtx.arc(mx + 2 * rs, my - 6 * rs, 2 * rs, 0, Math.PI * 2);
-      gameCtx.fill();
     }
   }
 }
@@ -1123,7 +1038,6 @@ function advanceDays(n: number): void {
     world = new World(n);
     sim = new Sim(n);
     camera = world.startCenter();
-    skyRef = world.startCenter();
     showSeed();
   },
   tileAt: (x: number, y: number): Terrain => world.tileAt(x, y),
@@ -1239,26 +1153,6 @@ function advanceDays(n: number): void {
   closeMap: () => closeMap(),
   globe: () => showGlobe,
   setGlobe: (on: boolean) => setGlobeMode(on),
-  sunScreen: () => {
-    const s = sunPosition(minutesOfDay);
-    const p = skyScreenPos(s);
-    return { x: +p.x.toFixed(1), y: +p.y.toFixed(1), visible: s.visible };
-  },
-  sunWorld: () => {
-    const s = sunPosition(minutesOfDay);
-    const w = skyWorldPos(s);
-    return { x: +w.x.toFixed(2), y: +w.y.toFixed(2), visible: s.visible };
-  },
-  moonScreen: () => {
-    const m = moonPosition(minutesOfDay);
-    const p = skyScreenPos(m);
-    return { x: +p.x.toFixed(1), y: +p.y.toFixed(1), visible: m.visible };
-  },
-  moonWorld: () => {
-    const m = moonPosition(minutesOfDay);
-    const w = skyWorldPos(m);
-    return { x: +w.x.toFixed(2), y: +w.y.toFixed(2), visible: m.visible };
-  },
   // Sky effects (golden-hour beams, night fireflies/vignette).
   skyFx: () => skyFxNow(),
   // — Wind: the live field, the pure field at any moment, the

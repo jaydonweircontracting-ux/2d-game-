@@ -531,10 +531,10 @@ const URL = 'http://localhost:8903/';
   });
   check('a dead plant shows as dry brown stalks on the ground', deadPx.tile && deadPx.brown > 2, { deadPx });
 
-  // — Day and night: a real clock, sun and moon, light, shadows. —
-  // Noon: full light, sun high and drawn on screen.
-  // Pan back to the sky anchor first, so the sun sits at its
-  // arc spot on screen (it moves with the world when panning).
+  // — Day and night: a real clock, light, shadows. The sun and
+  // moon are light only — no disc is ever drawn over the
+  // terrain (their arc positions still come from the clock).
+  // Noon: full light, sun high.
   await page.evaluate(() => { window.__lr.setTime(12 * 60); window.__lr.setSeason(1); window.__lr.pause(); const sc = window.__lr.startCenter(); window.__lr.panTo(sc.x, sc.y); });
   await sleep(300);
   const noon = await page.evaluate(() => ({
@@ -545,17 +545,7 @@ const URL = 'http://localhost:8903/';
     clock: window.__lr.time(),
     clockText: document.getElementById('clock-label').textContent,
   }));
-  const sunColor = await page.evaluate(() => {
-    // Sample at the sun's actual screen position (parallax),
-    // not the arc fraction — the sun moves with the world.
-    const s = window.__lr.sunScreen();
-    const c = document.getElementById('game');
-    const ctx = c.getContext('2d');
-    const dpr = c.width / window.innerWidth;
-    const d = ctx.getImageData(Math.round(s.x * dpr), Math.round(s.y * dpr), 1, 1).data;
-    return [d[0], d[1], d[2]];
-  });
-  check('at noon the sun is up high, light is full, and the sun is drawn', noon.light > 0.95 && noon.phase === 'day' && noon.sun.visible && noon.sun.elevation > 0.9 && noon.clock.hour === 12 && closeTo(sunColor, [255, 214, 90], 25) && noon.clockText.includes('Day 1'), { noon, sunColor });
+  check('at noon the sun is up high and light is full', noon.light > 0.95 && noon.phase === 'day' && noon.sun.visible && noon.sun.elevation > 0.9 && noon.clock.hour === 12 && noon.clockText.includes('Day 1'), { noon });
 
   // Midnight: moon up, stars out, light low.
   await page.evaluate(() => { window.__lr.setTime(0); });
@@ -567,14 +557,6 @@ const URL = 'http://localhost:8903/';
     isNight: window.__lr.isNight(),
     clock: window.__lr.time(),
   }));
-  const moonColor = await page.evaluate(() => {
-    const m = window.__lr.moonScreen();
-    const c = document.getElementById('game');
-    const ctx = c.getContext('2d');
-    const dpr = c.width / window.innerWidth;
-    const d = ctx.getImageData(Math.round(m.x * dpr), Math.round(m.y * dpr), 1, 1).data;
-    return [d[0], d[1], d[2]];
-  });
   const starCheck = await page.evaluate(() => {
     // Stars are semi-transparent, so check them relatively: the
     // pixel at a star's position must be brighter than a nearby
@@ -593,7 +575,7 @@ const URL = 'http://localhost:8903/';
     }
     return { hits };
   });
-  check('at midnight the moon is up, stars are out, and light is low', night.light < 0.3 && night.phase === 'night' && night.moon.visible && night.moon.elevation > 0.9 && night.isNight && closeTo(moonColor, [233, 237, 243], 25) && starCheck.hits >= 3, { night, moonColor, starCheck });
+  check('at midnight the moon is up, stars are out, and light is low', night.light < 0.3 && night.phase === 'night' && night.moon.visible && night.moon.elevation > 0.9 && night.isNight && starCheck.hits >= 3, { night, starCheck });
 
   // Golden hour (17:00): long diagonal sunbeams cut across,
   // and the warm wash turns the grass gold. At noon there are
@@ -719,8 +701,7 @@ const URL = 'http://localhost:8903/';
 
   // Zoom extremes (0.25x–5x): max zoom-out must stay a
   // continuous landscape with no void, trees still reading;
-  // max zoom-in must stay crisp and detailed; the sun must
-  // still scroll with the world at max zoom-in.
+  // max zoom-in must stay crisp and detailed.
   const voidAndPalette = () => page.evaluate(() => {
     const c = document.getElementById('game');
     const ctx = c.getContext('2d');
@@ -749,18 +730,9 @@ const URL = 'http://localhost:8903/';
   await sleep(1500);
   const in5 = await voidAndPalette();
   check('max zoom-in is crisp and detailed: no void, many colours', in5.black === 0 && in5.distinct > 60, { in5 });
-  const sunAt5 = await page.evaluate(() => {
-    window.__lr.setTime(12 * 60); window.__lr.pause();
-    const a = window.__lr.sunScreen();
-    const c0 = window.__lr.camera();
-    window.__lr.panTo(c0.x + 10, c0.y);
-    const b = window.__lr.sunScreen();
-    return { moved: +(b.x - a.x).toFixed(1) };
-  });
-  check('sun still scrolls with the world at 5x: 10 tiles of pan moves it 1600px', Math.abs(sunAt5.moved + 1600) < 25, { sunAt5 });
-  // The buttons reach the extremes too. (Zoom is at 5x here
-  // from the sun check: 14 taps of /1.25 covers 5 -> 0.25,
-  // and 14 taps of x1.25 covers 0.25 -> 5.)
+  // The buttons reach the extremes too. (Zoom is at 5x here:
+  // 14 taps of /1.25 covers 5 -> 0.25, and 14 taps of x1.25
+  // covers 0.25 -> 5.)
   for (let i = 0; i < 14; i++) { await tapButton(page, 'zoom-out'); await sleep(60); }
   const btnMin = await page.evaluate(() => window.__lr.zoom());
   for (let i = 0; i < 14; i++) { await tapButton(page, 'zoom-in'); await sleep(60); }
@@ -942,61 +914,41 @@ const URL = 'http://localhost:8903/';
   });
   check('water animates: pixels change between frames on a river', waterAnim.changed > 200, { waterAnim });
 
-  // The sun is a WORLD object (parallax 1.0), not glued to the
-  // viewport: panning N tiles moves it N tiles' worth of screen
-  // px, exactly like the terrain, and an ordinary pan carries
-  // it fully off the screen; panning back returns it. Zooming
-  // moves it with the world but never moves it in world tiles.
-  // The moon likewise at night. Light levels and shadows are
+  // No sun or moon disc is ever drawn over the terrain: the
+  // sun and moon are light only. Count disc-coloured pixels
+  // over the whole ground view at noon, dusk and midnight —
+  // the old sun disc was solid #ffd65a (255,214,90), the old
+  // moon disc solid #e9edf3 (233,237,243), and no terrain,
+  // flower or firefly lands in those tight boxes (yellow
+  // flowers are #e8d44a, fireflies (255,214,110), snow under
+  // the night veil is dark). Light levels and shadows are
   // covered by the day/night checks above and must not move.
-  await page.evaluate(() => { window.__lr.closeMap(); window.__lr.setTime(12 * 60); window.__lr.setZoom(1); window.__lr.pause(); const sc = window.__lr.startCenter(); window.__lr.panTo(sc.x, sc.y); });
+  const countDisc = (box) => page.evaluate((b) => {
+    const c = document.getElementById('game');
+    const ctx = c.getContext('2d');
+    const d = ctx.getImageData(0, 0, c.width, c.height).data;
+    let n = 0;
+    for (let i = 0; i < d.length; i += 4) {
+      if (d[i] >= b[0] && d[i] <= b[1] && d[i + 1] >= b[2] && d[i + 1] <= b[3] && d[i + 2] >= b[4] && d[i + 2] <= b[5]) n++;
+    }
+    return n;
+  }, box);
+  const SUN_BOX = [251, 255, 210, 218, 86, 94]; // #ffd65a ±4
+  const MOON_BOX = [229, 237, 233, 241, 239, 247]; // #e9edf3 ±4
+  await page.evaluate(() => { window.__lr.closeMap(); window.__lr.setTime(12 * 60); window.__lr.setZoom(1); window.__lr.setSeason(1); window.__lr.pause(); const sc = window.__lr.startCenter(); window.__lr.panTo(sc.x, sc.y); });
   await sleep(300);
-  const cam0 = await page.evaluate(() => window.__lr.camera());
-  const sunA = await page.evaluate(() => window.__lr.sunScreen());
-  const sunW0 = await page.evaluate(() => window.__lr.sunWorld());
-  check('the sun is visible from the spawn at noon', sunA.visible && sunA.x >= 0 && sunA.x <= 390 && sunA.y >= 0 && sunA.y <= 844, { sunA, sunW0 });
-  await page.evaluate((c) => window.__lr.panTo(c.x + 10, c.y), cam0);
+  const noonDisc = await countDisc(SUN_BOX);
+  check('no sun disc at noon: zero sun-yellow pixels on the ground', noonDisc === 0, { noonDisc });
+  await page.evaluate(() => { window.__lr.setTime(17 * 60); });
   await sleep(300);
-  const sunB = await page.evaluate(() => window.__lr.sunScreen());
-  const sunMoved10 = Math.hypot(sunB.x - sunA.x, sunB.y - sunA.y);
-  check('panning 10 tiles moves the sun 10 tiles of screen px (320 at zoom 1)', sunA.visible && Math.abs(sunMoved10 - 320) < 25, { sunA, sunB, sunMoved10: +sunMoved10.toFixed(1) });
-  await page.evaluate((c) => window.__lr.panTo(c.x + 20, c.y), cam0);
+  const duskDisc = await countDisc(SUN_BOX);
+  check('no sun disc at dusk (golden hour, when its glow was biggest)', duskDisc === 0, { duskDisc });
+  await page.evaluate(() => { window.__lr.setTime(0); });
   await sleep(300);
-  const sunC = await page.evaluate(() => window.__lr.sunScreen());
-  const sunOff = sunC.x < 0 || sunC.x > 390 || sunC.y < 0 || sunC.y > 844;
-  check('a 20-tile pan carries the sun fully off-screen', sunC.visible && sunOff, { sunC, sunOff });
-  await page.evaluate((c) => { window.__lr.panTo(c.x, c.y); window.__lr.setZoom(2); }, cam0);
+  const moonDisc = await countDisc(MOON_BOX);
+  check('no moon disc at midnight: zero moon-pale pixels on the ground', moonDisc === 0, { moonDisc });
+  await page.evaluate(() => { window.__lr.setTime(12 * 60); });
   await sleep(300);
-  const sunD = await page.evaluate(() => window.__lr.sunScreen());
-  const sunW1 = await page.evaluate(() => window.__lr.sunWorld());
-  const sunZoomMoved = Math.hypot(sunD.x - sunA.x, sunD.y - sunA.y);
-  const sunWorldFixed = Math.hypot(sunW1.x - sunW0.x, sunW1.y - sunW0.y);
-  check('zooming moves the sun on screen but never in world tiles', sunZoomMoved > 50 && sunWorldFixed < 0.01, { sunD, sunW0, sunW1, sunZoomMoved: +sunZoomMoved.toFixed(1), sunWorldFixed: +sunWorldFixed.toFixed(3) });
-  await page.evaluate((c) => { window.__lr.setZoom(1); window.__lr.panTo(c.x, c.y); }, cam0);
-  await sleep(300);
-  const sunBack = await page.evaluate(() => window.__lr.sunScreen());
-  const sunReturned = Math.hypot(sunBack.x - sunA.x, sunBack.y - sunA.y);
-  check('panning back returns the sun to the same spot', sunReturned < 1, { sunBack, sunReturned: +sunReturned.toFixed(1) });
-  await page.evaluate(() => { window.__lr.setTime(0); window.__lr.setZoom(1); const sc = window.__lr.startCenter(); window.__lr.panTo(sc.x, sc.y); });
-  await sleep(300);
-  const camM = await page.evaluate(() => window.__lr.camera());
-  const moonA = await page.evaluate(() => window.__lr.moonScreen());
-  const moonW0 = await page.evaluate(() => window.__lr.moonWorld());
-  check('the moon is visible from the spawn at midnight', moonA.visible && moonA.x >= 0 && moonA.x <= 390 && moonA.y >= 0 && moonA.y <= 844, { moonA, moonW0 });
-  await page.evaluate((c) => window.__lr.panTo(c.x + 10, c.y), camM);
-  await sleep(300);
-  const moonB = await page.evaluate(() => window.__lr.moonScreen());
-  const moonMoved10 = Math.hypot(moonB.x - moonA.x, moonB.y - moonA.y);
-  check('panning 10 tiles moves the moon 320 screen px too', moonA.visible && Math.abs(moonMoved10 - 320) < 25, { moonA, moonB, moonMoved10: +moonMoved10.toFixed(1) });
-  await page.evaluate((c) => window.__lr.panTo(c.x + 20, c.y), camM);
-  await sleep(300);
-  const moonC = await page.evaluate(() => window.__lr.moonScreen());
-  const moonOff = moonC.x < 0 || moonC.x > 390 || moonC.y < 0 || moonC.y > 844;
-  check('a 20-tile pan carries the moon fully off-screen', moonC.visible && moonOff, { moonC, moonOff });
-  await page.evaluate((c) => window.__lr.panTo(c.x, c.y), camM);
-  const moonBack = await page.evaluate(() => window.__lr.moonScreen());
-  const moonReturned = Math.hypot(moonBack.x - moonA.x, moonBack.y - moonA.y);
-  check('panning back returns the moon', moonReturned < 1, { moonBack, moonReturned: +moonReturned.toFixed(1) });
 
   // Wind: trees and grass sway — the field is seeded and
   // gusty, the whole forest leans one way in a gust, and
