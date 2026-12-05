@@ -49,15 +49,19 @@ export const DISCOVERIES: DiscoveryDef[] = [
   { id: 'wooden-tools', name: 'Wooden tools', teachMin: 4, teachGives: 3, prereq: { id: 'stone-cutting', level: 3 } },
   { id: 'fire', name: 'Fire', teachMin: 4, teachGives: 3, prereq: { id: 'stone-cutting', level: 4 } },
   { id: 'cooking', name: 'Cooking', teachMin: 4, teachGives: 3, prereq: { id: 'fire', level: 3 } },
+  // Farming (Milestone 5): observed at wild grain, then tried
+  // with seeds in hand near home. No stone prerequisite —
+  // planting is older than knapping in this world.
+  { id: 'farming', name: 'Farming', teachMin: 4, teachGives: 3, prereq: null },
 ];
 
 export function discoveryDef(id: string): DiscoveryDef | undefined {
   return DISCOVERIES.find((d) => d.id === id);
 }
 
-export type SkillId = 'gathering' | 'woodworking' | 'toolmaking' | 'cooking';
+export type SkillId = 'gathering' | 'woodworking' | 'toolmaking' | 'cooking' | 'farming';
 
-export const SKILL_IDS: SkillId[] = ['gathering', 'woodworking', 'toolmaking', 'cooking'];
+export const SKILL_IDS: SkillId[] = ['gathering', 'woodworking', 'toolmaking', 'cooking', 'farming'];
 
 /** Skill level from xp: 100 xp per level, capped at 5. */
 export function skillLevel(xp: number): number {

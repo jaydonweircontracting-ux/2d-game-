@@ -47,6 +47,10 @@ export interface SpriteSet {
   /** A small wooden hut: log walls, thatch roof, door and a
    * lit window — what people build when they have 5 wood. */
   hut: Sprite;
+  /** A granary storehouse: log walls, golden thatch, grain
+   * sacks by the door — where a settlement keeps its grain,
+   * flour and bread (Milestone 5). */
+  granary: Sprite;
 }
 
 // — Palette (the one source of truth; main.ts imports these). —
@@ -81,6 +85,12 @@ export const CANOPY: Record<TreeSpecies, [string, string, string, string]> = {
   spruce: ['#26582f', '#1e4d2a', '#23512c', '#2c463c'],
   palm: ['#44852e', '#38702a', '#4a7a2a', '#4a6a3a'],
   willow: ['#92ae4e', '#8fae4a', '#c2a13a', '#7a8a5a'],
+  // Fruit trees: round canopies like oak, a touch lighter so
+  // an orchard reads differently from a wildwood at a glance.
+  apple: ['#3f8a34', '#357a2c', '#b8642e', '#6b7a5a'],
+  pear: ['#5a9a3a', '#4e8a30', '#c2902e', '#7a8a6a'],
+  cherry: ['#b08aa8', '#7aaa58', '#c2702e', '#7a8a6a'],
+  plum: ['#4e7a3a', '#42702e', '#a05a4a', '#6b7a5a'],
 };
 export const AUTUMN_OAK = ['#c2702e', '#b8542e', '#d8a03a'];
 
@@ -467,7 +477,7 @@ function branchSprite(rng: () => number): Sprite {
  * the same season always builds the same sprites. */
 export function makeSprites(season: Season): SpriteSet {
   const trees = {} as SpriteSet['trees'];
-  const species: TreeSpecies[] = ['oak', 'birch', 'pine', 'spruce', 'palm', 'willow'];
+  const species: TreeSpecies[] = ['oak', 'birch', 'pine', 'spruce', 'palm', 'willow', 'apple', 'pear', 'cherry', 'plum'];
   for (const sp of species) {
     // Autumn oaks vary per tree, like the old renderer did.
     const canopy =
@@ -502,6 +512,7 @@ export function makeSprites(season: Season): SpriteSet {
     mushroom: mushroomSprite(mulberry32(0x6a9a)),
     fern: fernSprite(mulberry32(0xfe9a)),
     hut: hutSprite(),
+    granary: granarySprite(),
   };
 }
 
@@ -530,5 +541,33 @@ function hutSprite(): Sprite {
   px(ctx, 4, 9, 2, 1, '#e8b84a');
   // Stone step at the door.
   px(ctx, 6, 14, 4, 1, '#8d8d94');
+  return finish(c, 16, 15, 8, 15);
+}
+
+/** A granary storehouse: same log-and-thatch build as a hut,
+ * but golden-roofed, windowless, with grain sacks stacked by
+ * the door — the settlement's food store (Milestone 5). */
+function granarySprite(): Sprite {
+  const [c, ctx] = mkCanvas(16, 15);
+  // Golden thatch roof, steeper gold than a hut's.
+  const rows: Array<[number, number]> = [[7, 2], [6, 4], [5, 6], [4, 8], [3, 10], [2, 12], [1, 14]];
+  rows.forEach(([x, w], i) => {
+    px(ctx, x, i, w, 1, i === 0 ? '#f2d06a' : i === rows.length - 1 ? '#c29a3a' : '#e8c84a');
+  });
+  // Log walls.
+  px(ctx, 3, 7, 10, 7, '#8a6a44');
+  px(ctx, 3, 7, 10, 1, '#a8823a');
+  px(ctx, 3, 9, 10, 1, '#6b4a2b');
+  px(ctx, 3, 11, 10, 1, '#6b4a2b');
+  px(ctx, 3, 13, 10, 1, '#5a3d24');
+  // Door, centred, shut — grain keeps behind a closed door.
+  px(ctx, 7, 10, 2, 4, '#3a2a18');
+  // Grain sacks by the door: gold sacks with tied tops.
+  px(ctx, 3, 12, 2, 2, '#d8b13a');
+  px(ctx, 3, 12, 2, 1, '#f2d06a');
+  px(ctx, 11, 12, 2, 2, '#d8b13a');
+  px(ctx, 11, 12, 2, 1, '#f2d06a');
+  px(ctx, 4, 11, 1, 1, '#8a6a44');
+  px(ctx, 12, 11, 1, 1, '#8a6a44');
   return finish(c, 16, 15, 8, 15);
 }

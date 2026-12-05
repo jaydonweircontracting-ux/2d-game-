@@ -47,6 +47,23 @@ import type { Biome, TreeSpecies, RockLayer, GeoRegion } from './world';
 
 export type PlantKind = 'tree' | 'bush' | 'flower' | 'grass' | 'crop';
 export type PlantStage = 'seed' | 'growing' | 'mature' | 'dead';
+/** Grain variety on a crop plant (Milestone 5). */
+export type CropVariety = 'wheat' | 'barley';
+
+/** Fruit season by species (season 0 Spring, 1 Summer, 2
+ * Autumn, 3 Winter): cherries in summer, apples/pears/plums
+ * in autumn. */
+export const FRUIT_SEASON: Record<string, number> = {
+  apple: 2,
+  pear: 2,
+  cherry: 1,
+  plum: 2,
+};
+
+/** Food a picked fruit tree gives: wild trees feed fewer
+ * mouths than a tended orchard tree. */
+export const FRUIT_YIELD_WILD = 4;
+export const FRUIT_YIELD_CULTIVATED = 8;
 
 export interface PlantState {
   kind: PlantKind;
@@ -62,6 +79,15 @@ export interface PlantState {
   deadDays: number;
   /** Days this plant gets to live, set at birth from its tile. */
   lifespan: number;
+  /** Planted by a person (field crop / orchard tree) rather
+   * than wild: yields more, and tended trees grow faster. */
+  cultivated: boolean;
+  /** Grain variety on a crop plant; null on other kinds. */
+  variety: CropVariety | null;
+  /** Last game day fruit was picked from this tree (fruit
+   * regrows after ~25 days, so one tree cannot be stripped
+   * daily). 0 = never picked. */
+  lastPickDay: number;
 }
 
 export interface SoilState {
@@ -234,7 +260,10 @@ function initialPlant(x: number, y: number, seed: number): PlantState | null {
       stage = 'seed';
       growth = 0.05;
     }
-    return { kind, stage, species, growth, age: Math.floor(hash2(x, y, seed ^ 0xa6e) * 5), dryDays: 0, deadDays: 0, lifespan };
+    // Wild grain is mostly wheat, some barley — the two
+    // varieties people learn to tell apart (Milestone 5).
+    const variety: CropVariety | null = kind === 'crop' ? (hash2(x, y, seed ^ 0xba91) < 0.7 ? 'wheat' : 'barley') : null;
+    return { kind, stage, species, growth, age: Math.floor(hash2(x, y, seed ^ 0xa6e) * 5), dryDays: 0, deadDays: 0, lifespan, cultivated: false, variety, lastPickDay: 0 };
   };
   if (isTreeTile(x, y, seed)) {
     return mk('tree', treeSpeciesAt(x, y, seed));
@@ -251,23 +280,29 @@ function initialPlant(x: number, y: number, seed: number): PlantState | null {
 }
 
 /** What a mature plant yields when harvested (data the sim
- * tracks; no harvesting gameplay yet). */
-export function plantYield(p: PlantState): { wood: number; food: number; fibre: number } {
-  if (p.stage === 'seed') return { wood: 0, food: 0, fibre: 0 };
+ * tracks; no harvesting gameplay yet). Cultivated field
+ * crops yield more than wild grain — that is the point of
+ * farming — and barley grows faster but yields a little less
+ * than wheat. */
+export function plantYield(p: PlantState): { wood: number; food: number; fibre: number; kind: PlantKind; variety: CropVariety | null } {
+  if (p.stage === 'seed') return { wood: 0, food: 0, fibre: 0, kind: p.kind, variety: p.variety };
   const half = p.stage === 'growing' ? 0.5 : 1;
+  const cult = p.cultivated ? 1.5 : 1;
   switch (p.kind) {
     case 'tree': {
       const woodBySpecies: Record<string, number> = { oak: 12, birch: 8, pine: 10, spruce: 10, palm: 6, willow: 8 };
-      return { wood: Math.round((woodBySpecies[p.species ?? 'oak'] ?? 8) * half), food: 0, fibre: 0 };
+      return { wood: Math.round((woodBySpecies[p.species ?? 'oak'] ?? 8) * half), food: 0, fibre: 0, kind: p.kind, variety: null };
     }
-    case 'crop':
-      return { wood: 0, food: Math.round(6 * half), fibre: Math.round(2 * half) };
+    case 'crop': {
+      const base = p.variety === 'barley' ? 5 : 6;
+      return { wood: 0, food: Math.round(base * half * cult), fibre: Math.round(2 * half), kind: p.kind, variety: p.variety };
+    }
     case 'bush':
-      return { wood: 0, food: Math.round(2 * half), fibre: Math.round(3 * half) };
+      return { wood: 0, food: Math.round(2 * half), fibre: Math.round(3 * half), kind: p.kind, variety: null };
     case 'flower':
-      return { wood: 0, food: 0, fibre: Math.round(1 * half) };
+      return { wood: 0, food: 0, fibre: Math.round(1 * half), kind: p.kind, variety: null };
     case 'grass':
-      return { wood: 0, food: 0, fibre: Math.round(1 * half) };
+      return { wood: 0, food: 0, fibre: Math.round(1 * half), kind: p.kind, variety: null };
   }
 }
 
@@ -471,13 +506,18 @@ export class Sim {
         this.feedNeighbours(c, tx, ty);
         continue;
       }
-      // Grow — only while seed or growing.
+      // Grow — only while seed or growing. Barley grows
+      // faster than wheat; a tended (cultivated) tree grows
+      // faster than a wild one.
       if (p.stage !== 'mature') {
         const temp = temperatureAt(x, y, seed);
         const waterF = smoothstep(0.1, 0.5, soil.moisture);
         const fertF = 0.3 + 0.7 * soil.fertility;
         const tempF = clamp01((temp - MIN_TEMP[p.kind]) / 0.3);
-        p.growth += GROWTH_RATE[p.kind] * waterF * fertF * light * tempF;
+        let rate = GROWTH_RATE[p.kind];
+        if (p.kind === 'crop' && p.variety === 'barley') rate *= 1.2;
+        if (p.kind === 'tree' && p.cultivated) rate *= 1.5;
+        p.growth += rate * waterF * fertF * light * tempF;
         if (p.growth >= 1) {
           p.growth = 1;
           p.stage = 'mature';
@@ -510,6 +550,9 @@ export class Sim {
                     dryDays: 0,
                     deadDays: 0,
                     lifespan: Math.round(lo + hash2(sx, sy, seed ^ 0x11fe) * (hi - lo)),
+                    cultivated: false,
+                    variety: p.kind === 'crop' ? (rng() < 0.7 ? 'wheat' : 'barley') : null,
+                    lastPickDay: 0,
                   },
                 ]);
               }
@@ -550,6 +593,9 @@ export class Sim {
           dryDays: 0,
           deadDays: 0,
           lifespan: Math.round(lo + hash2(x, y, seed ^ 0x11fe) * (hi - lo)),
+          cultivated: false,
+          variety: kind === 'crop' ? (rng() < 0.7 ? 'wheat' : 'barley') : null,
+          lastPickDay: 0,
         });
       }
     }
@@ -693,7 +739,7 @@ export class Sim {
 
   /** Harvest a plant for its resources. The plant is gone and
    * the ground is bare again, ready to regrow. */
-  harvestAt(x: number, y: number): { wood: number; food: number; fibre: number } | null {
+  harvestAt(x: number, y: number): { wood: number; food: number; fibre: number; kind: PlantKind; variety: CropVariety | null } | null {
     const c = this.chunkFor(x, y);
     const tx = x - c.cx * CHUNK_TILES;
     const ty = y - c.cy * CHUNK_TILES;
@@ -703,6 +749,70 @@ export class Sim {
     const yld = plantYield(p);
     c.plants.delete(i);
     return yld;
+  }
+
+  /** Plant a seed on a bare land tile (Milestone 5): a field
+   * crop or an orchard tree. Returns the new plant, or null
+   * when the tile is occupied, water, or unsuitable for the
+   * kind. Cultivated plants yield more and (for trees) grow
+   * faster. */
+  sowAt(
+    x: number,
+    y: number,
+    kind: PlantKind,
+    opts?: { species?: TreeSpecies | null; variety?: CropVariety | null; cultivated?: boolean },
+  ): PlantState | null {
+    const c = this.chunkFor(x, y);
+    const tx = x - c.cx * CHUNK_TILES;
+    const ty = y - c.cy * CHUNK_TILES;
+    const i = idx(tx, ty);
+    if (c.plants.has(i)) return null;
+    if (elevationAt(x, y, this.seed) < SEA_LEVEL) return null;
+    const species = opts?.species ?? null;
+    if (!this.suitableFor(x, y, kind, species)) return null;
+    const [lo, hi] = LIFESPAN[kind];
+    const p: PlantState = {
+      kind,
+      stage: 'seed',
+      species: kind === 'tree' ? species : null,
+      growth: 0.05,
+      age: 0,
+      dryDays: 0,
+      deadDays: 0,
+      lifespan: Math.round(lo + hash2(x, y, this.seed ^ 0x11fe) * (hi - lo)),
+      cultivated: opts?.cultivated ?? false,
+      variety: kind === 'crop' ? (opts?.variety ?? 'wheat') : null,
+      lastPickDay: 0,
+    };
+    c.plants.set(i, p);
+    return p;
+  }
+
+  /** Pick fruit from a mature fruit tree in its fruit season.
+   * The tree stays — fruit regrows after ~25 days. Returns
+   * the food gained and the species, or null when the tree
+   * is not fruiting right now. */
+  pickFruitAt(x: number, y: number): { food: number; species: TreeSpecies } | null {
+    const p = this.plantAt(x, y);
+    if (!p || p.kind !== 'tree' || p.stage !== 'mature' || !p.species) return null;
+    const fruitSeason = FRUIT_SEASON[p.species];
+    if (fruitSeason === undefined) return null;
+    if (seasonOfDay(this.currentDay) !== fruitSeason) return null;
+    if (this.currentDay - (p.lastPickDay ?? 0) < 25 && (p.lastPickDay ?? 0) > 0) return null;
+    p.lastPickDay = this.currentDay;
+    return { food: p.cultivated ? FRUIT_YIELD_CULTIVATED : FRUIT_YIELD_WILD, species: p.species };
+  }
+
+  /** Is a mature fruit tree fruiting right now (its season,
+   * fruit not recently picked)? For the renderer and tests. */
+  fruitingAt(x: number, y: number): boolean {
+    const p = this.plantAt(x, y);
+    if (!p || p.kind !== 'tree' || p.stage !== 'mature' || !p.species) return false;
+    const fruitSeason = FRUIT_SEASON[p.species];
+    if (fruitSeason === undefined) return false;
+    if (seasonOfDay(this.currentDay) !== fruitSeason) return false;
+    if ((p.lastPickDay ?? 0) > 0 && this.currentDay - p.lastPickDay < 25) return false;
+    return true;
   }
 
   /** Region summary: plant stages and kinds, mean soil, rain

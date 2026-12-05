@@ -85,7 +85,16 @@ export type Biome =
 
 export type Ore = 'copper' | 'iron' | 'tin' | 'coal' | 'gold' | 'silver';
 export type RockLayer = 'topsoil' | 'clay' | 'sandstone' | 'basalt' | 'granite';
-export type TreeSpecies = 'oak' | 'birch' | 'pine' | 'spruce' | 'palm' | 'willow';
+export type TreeSpecies = 'oak' | 'birch' | 'pine' | 'spruce' | 'palm' | 'willow' | 'apple' | 'pear' | 'cherry' | 'plum';
+
+/** Fruit-bearing tree species — wild fruit trees grow in
+ * temperate biomes, so people can discover, eat and plant
+ * them (Milestone 5: agriculture/orchards). */
+export const FRUIT_SPECIES: TreeSpecies[] = ['apple', 'pear', 'cherry', 'plum'];
+
+export function isFruitSpecies(species: TreeSpecies | null): boolean {
+  return species !== null && FRUIT_SPECIES.includes(species);
+}
 export type Habitat =
   | 'ocean'
   | 'freshwater'
@@ -388,8 +397,15 @@ export function treeSpeciesAt(x: number, y: number, seed: number): TreeSpecies |
       return 'pine';
     case 'forest':
     case 'denseForest':
+      // A share of temperate forest is fruit trees — wild
+      // apples, pears and cherries people can find and eat.
+      if (r < 0.08) return 'apple';
+      if (r < 0.14) return 'pear';
+      if (r < 0.18) return 'cherry';
       return r < 0.6 ? 'oak' : 'birch';
     default:
+      if (r < 0.1) return 'apple';
+      if (r < 0.14) return 'plum';
       return r < 0.75 ? 'oak' : 'birch';
   }
 }
@@ -1005,7 +1021,7 @@ export class World {
     const ore: Record<Ore, number> = { copper: 0, iron: 0, tin: 0, coal: 0, gold: 0, silver: 0 };
     const elements: Record<string, number> = {};
     for (const def of DEPOSIT_ELEMENTS) elements[def.symbol] = 0;
-    const species: Record<TreeSpecies, number> = { oak: 0, birch: 0, pine: 0, spruce: 0, palm: 0, willow: 0 };
+    const species: Record<TreeSpecies, number> = { oak: 0, birch: 0, pine: 0, spruce: 0, palm: 0, willow: 0, apple: 0, pear: 0, cherry: 0, plum: 0 };
     const habitat: Record<Habitat, number> = {
       ocean: 0,
       freshwater: 0,

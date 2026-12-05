@@ -33,6 +33,13 @@
 // huts, for tools, for fire — not a permanent assigned job.
 // A person who starves dies and leaves bones.
 //
+// Milestone 5 (2026-12-05): farming. People observe wild
+// grain, gather its seeds, till a field near the settlement,
+// plant, harvest into the granary, mill grain to flour and
+// bake bread at the fire; they plant orchards from fruit
+// seeds. Stored food feeds the hungry first, before anyone
+// walks out to gather.
+//
 // People are NOT in the sim digest: their movement is
 // real-time/dt-based and non-deterministic. The seed test
 // never touches this module. (Drive People with fixed dt
@@ -40,8 +47,11 @@
 // seed test does exactly that for the needs/knowledge paths.)
 
 import { mulberry32 } from './world';
-import type { Terrain } from './world';
-import type { PlantState } from './sim';
+import type { Terrain, TreeSpecies } from './world';
+import type { CropVariety, PlantState } from './sim';
+import { seasonOfDay, FRUIT_SEASON } from './sim';
+import { Farm } from './farm';
+import type { GranaryKind } from './farm';
 import { Knowledge, makeTraits, skillLevel, DISCOVERIES } from './knowledge';
 import type { SkillId, Traits } from './knowledge';
 
@@ -51,7 +61,16 @@ import type { SkillId, Traits } from './knowledge';
 export interface PeopleWorld {
   terrainAt(x: number, y: number): Terrain;
   plantAt(x: number, y: number): PlantState | null;
-  harvestAt(x: number, y: number): { wood: number; food: number; fibre: number } | null;
+  harvestAt(x: number, y: number): { wood: number; food: number; fibre: number; kind?: string; variety?: CropVariety | null } | null;
+  /** Plant a seed (farming/orchards) — the real Sim's sowAt.
+   * Optional: stub worlds in tests do not have it. */
+  sowAt?(x: number, y: number, kind: 'crop' | 'tree', opts?: { species?: TreeSpecies | null; variety?: CropVariety | null; cultivated?: boolean }): PlantState | null;
+  /** Pick fruit from a tree — the real Sim's pickFruitAt. */
+  pickFruitAt?(x: number, y: number): { food: number; species: string } | null;
+  /** Ground temperature 0..1 — the real world's
+   * temperatureAt. Optional: stub worlds in tests do not
+   * have it, and then 0.5 is assumed (warm enough to farm). */
+  temperatureAt?(x: number, y: number): number;
 }
 
 export type PersonState =
@@ -69,7 +88,16 @@ export type PersonState =
   | 'toRest'
   | 'rest'
   | 'toFire'
-  | 'warm';
+  | 'warm'
+  | 'toField'
+  | 'sow'
+  | 'toCrop'
+  | 'toFruit'
+  | 'pickFruit'
+  | 'mill'
+  | 'bake'
+  | 'toOrchard'
+  | 'plantTree';
 
 /** A person's needs, 0–100. Hunger and thirst fall over
  * game time; energy falls while active and restores while
@@ -128,10 +156,25 @@ export interface Person {
   chopLeft: number;
   gatherLeft: number;
   buildLeft: number;
+  /** Steps left milling grain / baking bread. */
+  millLeft: number;
+  bakeLeft: number;
   carried: number;
   /** Carried food units (bush berries, wild grain) — eaten,
    * shared, or cooked by a fire. Separate from wood. */
   food: number;
+  /** Carried harvest (Milestone 5): raw grain from a field
+   * crop, flour milled from it, bread baked from flour. Grain
+   * is stored in the site granary on arriving home; bread is
+   * eaten like food, but restores far more hunger. */
+  grain: number;
+  flour: number;
+  bread: number;
+  /** Grain seeds for planting, by variety — gathered with a
+   * wild crop (2 seeds per harvest). */
+  seeds: { wheat: number; barley: number };
+  /** A fruit seed to plant as an orchard tree (species + count). */
+  fruitSeed: { species: string; n: number } | null;
   wait: number;
   tunic: string;
   /** Game-minutes until this person's next step (staggered
@@ -229,8 +272,11 @@ const HEALTH_STARVE_PER_HOUR = 3;
 const HEALTH_FREEZE_PER_HOUR = 2;
 const HEALTH_HEAL_PER_HOUR = 2;
 // A meal restores this much hunger raw; cooked (by a fire)
-// restores twice as much, plus a cooking-skill bonus.
+// restores twice as much, plus a cooking-skill bonus. Bread
+// — baked from flour at a fire — restores the most of all,
+// and needs no fire to eat: it is already cooked.
 const MEAL_HUNGER = 30;
+const BREAD_HUNGER = 75;
 const DRINK_THIRST = 70;
 // How far a hungry person walks for food, and a thirsty one
 // for water.
@@ -244,6 +290,23 @@ const FIRE_FUEL_MAX = 30;
 const FIRE_REFUEL_WOOD = 2;
 const FIRE_REFUEL_FUEL = 10;
 const FIRE_RELIGHT_WOOD = 2;
+// — Farming (Milestone 5). —
+// A field is this many tiles (tried 5x3, then smaller);
+// seeds to attempt the farming experiment; grain milled per
+// mill session (1 grain = 1 flour); steps to mill / bake.
+const FIELD_SIZES: Array<[number, number]> = [[5, 3], [4, 3], [3, 3], [3, 2]];
+const FARM_SEEDS = 3;
+const MILL_GRAIN = 2;
+const MILL_STEPS = 3;
+const BAKE_STEPS = 2;
+// Seeds gathered per crop harvest (wild or field).
+const SEEDS_PER_HARVEST = 2;
+// A fruit tree gives this many seeds when picked (one seed
+// per picking, so an orchard grows tree by tree).
+const FRUIT_SEEDS_PER_PICK = 1;
+// Days before a picked fruit tree fruits again (the sim
+// enforces it too — this is the brain's copy for planning).
+const FRUIT_REGROW_DAYS = 25;
 // Chops to fell a tree by tool: bare hands 3, stone flakes 2,
 // wooden axe 1. This is the measurable benefit of a tool.
 const CHOPS_BY_TOOL: Record<Tool, number> = { none: 3, stone: 2, wood: 1 };
@@ -267,6 +330,8 @@ export class People {
   huts: Hut[] = [];
   fires: Fire[] = [];
   bones: Bones[] = [];
+  /** The settlement food system: fields, granaries, orchards. */
+  farm = new Farm();
   /** Tile key -> wear 0..1. */
   private trails = new Map<string, number>();
   private claimed = new Map<string, number>();
@@ -337,8 +402,15 @@ export class People {
       chopLeft: 0,
       gatherLeft: 0,
       buildLeft: 0,
+      millLeft: 0,
+      bakeLeft: 0,
       carried: 0,
       food: 0,
+      grain: 0,
+      flour: 0,
+      bread: 0,
+      seeds: { wheat: 0, barley: 0 },
+      fruitSeed: null,
       wait: 0,
       tunic: TUNICS[id % TUNICS.length],
       timer: (id % 5) * (STEP_MINUTES / 5),
@@ -346,7 +418,7 @@ export class People {
       // arrive as settlers, not as the starving.
       needs: { hunger: 70, thirst: 70, energy: 90, warmth: 80, health: 100 },
       traits: makeTraits(mulberry32(this.seed ^ (id * 40503 + 7))),
-      skills: { gathering: 0, woodworking: 0, toolmaking: 0, cooking: 0 },
+      skills: { gathering: 0, woodworking: 0, toolmaking: 0, cooking: 0, farming: 0 },
       knowledge: new Knowledge(),
       tool: 'none',
       observeProg: 0,
@@ -663,6 +735,57 @@ export class People {
         if (p.needs.warmth >= 80) this.decide(p);
         break;
       }
+      case 'toField': {
+        // Already at the field (no path to follow).
+        p.state = 'sow';
+        break;
+      }
+      case 'sow': {
+        if (!this.sowOne(p)) this.decide(p);
+        break;
+      }
+      case 'toCrop': {
+        // Already beside the ripe crop (no path to follow).
+        p.state = 'gather';
+        p.gatherLeft = GATHER_STEPS_BY_TOOL[p.tool];
+        break;
+      }
+      case 'toFruit': {
+        // Already beside the fruit tree (no path to follow).
+        p.state = 'pickFruit';
+        break;
+      }
+      case 'pickFruit': {
+        this.finishPickFruit(p);
+        this.decide(p);
+        break;
+      }
+      case 'mill': {
+        p.millLeft--;
+        if (p.millLeft <= 0) {
+          this.doMill(p);
+          this.decide(p);
+        }
+        break;
+      }
+      case 'bake': {
+        p.bakeLeft--;
+        if (p.bakeLeft <= 0) {
+          this.doBake(p);
+          this.decide(p);
+        }
+        break;
+      }
+      case 'toOrchard': {
+        // Already at the planting spot (no path to follow).
+        p.state = 'plantTree';
+        break;
+      }
+      case 'plantTree': {
+        this.finishPlantTree(p);
+        this.decide(p);
+        break;
+      }
       case 'idle': {
         if (p.wait > 0) {
           p.wait--;
@@ -766,9 +889,20 @@ export class People {
     // Social first: teaching and sharing happen when people
     // are together — before anyone wanders off to work.
     if (this.social(p)) return;
-    // Eat what you carry before walking anywhere.
-    if (p.food > 0 && p.needs.hunger < 70) {
+    // Eat what you carry before walking anywhere — bread
+    // first (it restores the most), then foraged food.
+    if ((p.bread > 0 || p.food > 0) && p.needs.hunger < 70) {
       p.state = 'eat';
+      return;
+    }
+    // Eat from the granary before walking out to gather:
+    // stored food feeds the hungry first. Only at home —
+    // the granary is at the site, not in a pocket.
+    if (this.eatStored(p)) return;
+    // Carry the harvest home: grain in hand goes to the
+    // granary, not into the woods.
+    if (p.grain > 0) {
+      this.goHome(p);
       return;
     }
     if (p.needs.thirst < 25) {
@@ -797,6 +931,36 @@ export class People {
     // wait one decision. (tryLearn returns false unless a
     // lesson is actually open, so work still runs normally.)
     if (this.tryLearn(p)) return;
+    // Farm work: harvest what is ripe, sow what is tilled,
+    // start a field, plant an orchard — food before timber.
+    if (p.knowledge.levelOf('farming') >= 3) {
+      if (this.goHarvestField(p)) return;
+      if (this.goSow(p)) return;
+      if (this.startField(p)) return;
+      if (this.goPlantOrchard(p)) return;
+    }
+    // Mill grain to flour, at home (hand-milling is a
+    // sit-down job, not a walk).
+    if (
+      p.knowledge.levelOf('farming') >= 4 &&
+      this.farm.granary(p.site).grain >= MILL_GRAIN &&
+      Math.max(Math.abs(p.x - p.homeX), Math.abs(p.y - p.homeY)) <= 6
+    ) {
+      p.state = 'mill';
+      p.millLeft = MILL_STEPS;
+      return;
+    }
+    // Bake bread at the fire, if there is flour to bake.
+    if (
+      this.farm.granary(p.site).flour >= 1 &&
+      (p.knowledge.levelOf('farming') >= 4 || p.knowledge.levelOf('cooking') >= 3)
+    ) {
+      if (this.goFire(p)) return;
+    }
+    // Peckish, and fruit is in season nearby: pick it.
+    if (p.needs.hunger < 40) {
+      if (this.goPickFruit(p)) return;
+    }
     // Work: wood is needed for huts, for experiments, and
     // to feed the fire — chop when any of those is open.
     if (this.hutsAt(p.site) < HUTS_PER_SITE || this.needsWood(p) || (fire && fire.lit && fire.fuel < 12)) {
@@ -968,7 +1132,8 @@ export class People {
   }
 
   /** Arrived at the fire: relight it if it went out and I
-   * know fire and carry wood, then warm up beside it. */
+   * know fire and carry wood, then warm up beside it — or
+   * bake, if there is flour to bake and I know how. */
   private arriveFire(p: Person): void {
     const fire = this.fireAt(p.x, p.y, 2);
     if (fire && !fire.lit && p.knowledge.levelOf('fire') >= 3 && p.carried >= FIRE_RELIGHT_WOOD) {
@@ -976,6 +1141,16 @@ export class People {
       fire.lit = true;
       fire.fuel = 10;
       this.version++;
+    }
+    if (
+      fire &&
+      fire.lit &&
+      this.farm.granary(p.site).flour >= 1 &&
+      (p.knowledge.levelOf('farming') >= 4 || p.knowledge.levelOf('cooking') >= 3)
+    ) {
+      p.state = 'bake';
+      p.bakeLeft = BAKE_STEPS;
+      return;
     }
     p.state = 'warm';
   }
@@ -992,10 +1167,17 @@ export class People {
     return this.fires.find((f) => f.site === site) ?? null;
   }
 
-  /** Eat one carried food unit. Beside a lit fire the meal
-   * is cooked: twice the hunger, and cooking is learned by
-   * doing (3 cooked meals to discover it, then practice). */
+  /** Eat one carried food unit. Bread first — it is already
+   * cooked and restores the most hunger, no fire needed.
+   * Beside a lit fire the meal is cooked: twice the hunger,
+   * and cooking is learned by doing (3 cooked meals to
+   * discover it, then practice). */
   private eatMeal(p: Person): void {
+    if (p.bread > 0) {
+      p.bread -= 1;
+      p.needs.hunger = this.clampNeed(p.needs.hunger + BREAD_HUNGER);
+      return;
+    }
     if (p.food <= 0) return;
     p.food -= 1;
     const nearFire = this.fireAt(p.x, p.y, 1);
@@ -1011,6 +1193,383 @@ export class People {
     } else {
       p.needs.hunger = this.clampNeed(p.needs.hunger + MEAL_HUNGER);
     }
+  }
+
+  // — Farming (Milestone 5) —
+
+  /** Seeds in hand, both varieties. */
+  private seedsTotal(p: Person): number {
+    return p.seeds.wheat + p.seeds.barley;
+  }
+
+  /** Ground temperature 0..1 — warm ground grows crops,
+   * freezing ground grows nothing. Stubs assume 0.5. */
+  private tempAt(x: number, y: number): number {
+    return this.w.temperatureAt ? this.w.temperatureAt(x, y) : 0.5;
+  }
+
+  /** Eat from the site granary: bread first (best food),
+   * then raw grain. Only at home, only when hungry. Returns
+   * true if the person ate and stays put this decision. */
+  private eatStored(p: Person): boolean {
+    if (p.needs.hunger >= 70) return false;
+    if (Math.max(Math.abs(p.x - p.homeX), Math.abs(p.y - p.homeY)) > 4) return false;
+    const g = this.farm.granary(p.site);
+    if (g.bread >= 1) {
+      this.farm.take(p.site, 'bread', 1);
+      p.needs.hunger = this.clampNeed(p.needs.hunger + BREAD_HUNGER);
+      p.state = 'idle';
+      p.wait = 1;
+      return true;
+    }
+    if (g.grain >= 1) {
+      this.farm.take(p.site, 'grain', 1);
+      p.needs.hunger = this.clampNeed(p.needs.hunger + MEAL_HUNGER);
+      p.state = 'idle';
+      p.wait = 1;
+      return true;
+    }
+    return false;
+  }
+
+  /** Walk home to the doorstep (to store grain, rest, mill). */
+  private goHome(p: Person): void {
+    const path = this.findPath({ x: p.x, y: p.y }, { x: p.doorX, y: p.doorY });
+    p.target = { x: p.doorX, y: p.doorY };
+    p.path = path ?? [];
+    p.pathI = 0;
+    p.state = 'toHome';
+    if (p.path.length === 0) this.arriveHome(p);
+  }
+
+  /** A ripe field crop at this site, within reach of home. */
+  private ripeFieldCrop(site: number): { x: number; y: number } | null {
+    for (const t of this.farm.fieldTiles(site)) {
+      const pl = this.w.plantAt(t.x, t.y);
+      if (pl && pl.kind === 'crop' && pl.stage === 'mature') return { x: t.x, y: t.y };
+    }
+    return null;
+  }
+
+  /** Walk to a ripe field crop and harvest it. */
+  private goHarvestField(p: Person): boolean {
+    const crop = this.ripeFieldCrop(p.site);
+    if (!crop) return false;
+    if (Math.max(Math.abs(crop.x - p.homeX), Math.abs(crop.y - p.homeY)) > HOME_RADIUS + 6) return false;
+    const dirs = [{ x: 1, y: 0 }, { x: -1, y: 0 }, { x: 0, y: 1 }, { x: 0, y: -1 }];
+    for (let i = dirs.length - 1; i > 0; i--) {
+      const j = Math.floor(this.rng() * (i + 1));
+      [dirs[i], dirs[j]] = [dirs[j], dirs[i]];
+    }
+    for (const d of dirs) {
+      const ax = crop.x + d.x;
+      const ay = crop.y + d.y;
+      if (!this.walkable(ax, ay)) continue;
+      const path = this.findPath({ x: p.x, y: p.y }, { x: ax, y: ay });
+      if (!path) continue;
+      p.target = { x: crop.x, y: crop.y };
+      p.path = path;
+      p.pathI = 0;
+      p.state = 'toCrop';
+      if (path.length === 0) {
+        p.state = 'gather';
+        p.gatherLeft = GATHER_STEPS_BY_TOOL[p.tool];
+      }
+      return true;
+    }
+    return false;
+  }
+
+  /** A field tile with no crop on it yet, at this site. */
+  private unsownFieldTile(site: number): { x: number; y: number; variety: CropVariety } | null {
+    for (const t of this.farm.fieldTiles(site)) {
+      if (!this.w.plantAt(t.x, t.y)) return t;
+    }
+    return null;
+  }
+
+  /** Walk to the field to sow seed. */
+  private goSow(p: Person): boolean {
+    if (this.seedsTotal(p) <= 0) return false;
+    const tile = this.unsownFieldTile(p.site);
+    if (!tile) return false;
+    const path = this.findPath({ x: p.x, y: p.y }, { x: tile.x, y: tile.y });
+    if (!path) return false;
+    p.target = { x: tile.x, y: tile.y };
+    p.path = path;
+    p.pathI = 0;
+    p.state = 'toField';
+    if (path.length === 0) p.state = 'sow';
+    return true;
+  }
+
+  /** Sow one seed on a field tile within 2 of the person.
+   * Returns false when there is nothing left to sow. A field
+   * has one variety — the seed sown matches the field. */
+  private sowOne(p: Person): boolean {
+    if (this.seedsTotal(p) <= 0) return false;
+    if (!this.w.sowAt) return false;
+    for (const t of this.farm.fieldTiles(p.site)) {
+      if (Math.max(Math.abs(t.x - p.x), Math.abs(t.y - p.y)) > 2) continue;
+      if (this.w.plantAt(t.x, t.y)) continue;
+      if (t.variety === 'barley' && p.seeds.barley <= 0) continue;
+      if (t.variety === 'wheat' && p.seeds.wheat <= 0) continue;
+      const planted = this.w.sowAt(t.x, t.y, 'crop', { variety: t.variety, cultivated: true });
+      if (!planted) continue;
+      if (t.variety === 'barley') p.seeds.barley--;
+      else p.seeds.wheat--;
+      p.skills.farming += 5;
+      this.farmPractice(p, 5);
+      this.version++;
+      return true;
+    }
+    return false;
+  }
+
+  /** Practice the farming discovery (Discovered -> Practiced
+   * -> Mastered) without duplicating the practice() guard. */
+  private farmPractice(p: Person, xp: number): void {
+    if (p.knowledge.levelOf('farming') >= 3) p.knowledge.practice('farming', xp);
+  }
+
+  /** Till a field near home and sow the first seeds in it.
+   * Returns true when a field now exists at the site. */
+  private startField(p: Person): boolean {
+    if (this.farm.fieldsAt(p.site).length > 0) return false;
+    if (this.seedsTotal(p) < FARM_SEEDS) return false;
+    const spot = this.findFieldSpot(p.homeX, p.homeY, p.site);
+    if (!spot) return false;
+    const variety = p.seeds.barley >= p.seeds.wheat && p.seeds.barley > 0 ? 'barley' : 'wheat';
+    this.farm.addField(p.site, spot, variety);
+    // The first seeds go in at once — the experiment IS the
+    // planting, not a promise to plant later.
+    let sown = 0;
+    for (const t of spot) {
+      if (sown >= FARM_SEEDS) break;
+      if (this.seedsTotal(p) <= 0) break;
+      if (!this.w.sowAt) break;
+      if (variety === 'barley' && p.seeds.barley <= 0) continue;
+      if (variety === 'wheat' && p.seeds.wheat <= 0) continue;
+      const planted = this.w.sowAt(t.x, t.y, 'crop', { variety, cultivated: true });
+      if (!planted) continue;
+      if (variety === 'barley') p.seeds.barley--;
+      else p.seeds.wheat--;
+      sown++;
+    }
+    p.skills.farming += 10;
+    this.farmPractice(p, 10);
+    this.version++;
+    // Walk there to sow the rest.
+    if (this.seedsTotal(p) > 0) {
+      const path = this.findPath({ x: p.x, y: p.y }, { x: spot[0].x, y: spot[0].y });
+      if (path) {
+        p.target = { x: spot[0].x, y: spot[0].y };
+        p.path = path;
+        p.pathI = 0;
+        p.state = 'toField';
+        if (path.length === 0) p.state = 'sow';
+        return true;
+      }
+    }
+    return true;
+  }
+
+  /** A rectangle of tillable ground near home: grass or dirt,
+   * walkable, no tree, no hut, no other field. Tried big to
+   * small — a 5x3 field first, a 3x2 patch as a fallback.
+   * And warm: a crop in freezing ground never matures
+   * inside its 30-day life, so a farmer does not waste seed
+   * on ground colder than 0.4 (the crop needs that warmth
+   * to ripen in time). Temperature is smooth, so the rect's
+   * centre stands in for the whole rect. */
+  private findFieldSpot(hx: number, hy: number, site: number): Array<{ x: number; y: number }> | null {
+    for (const [w, h] of FIELD_SIZES) {
+      const cands: Array<{ x: number; y: number; score: number }> = [];
+      for (let y = hy - 9; y <= hy + 9; y++) {
+        for (let x = hx - 9; x <= hx + 9; x++) {
+          let ok = true;
+          for (let dy = 0; dy < h && ok; dy++) {
+            for (let dx = 0; dx < w && ok; dx++) {
+              const tx = x + dx;
+              const ty = y + dy;
+              const t = this.w.terrainAt(tx, ty);
+              if (t !== 'grass' && t !== 'dirt') ok = false;
+              else if (!this.walkable(tx, ty)) ok = false;
+              else if (this.farm.fieldAt(tx, ty)) ok = false;
+              else if (this.huts.some((ht) => Math.max(Math.abs(ht.x - tx), Math.abs(ht.y - ty)) <= 1)) ok = false;
+            }
+          }
+          if (!ok) continue;
+          const temp = this.tempAt(x + Math.floor(w / 2), y + Math.floor(h / 2));
+          if (temp < 0.4) continue;
+          const d = Math.max(Math.abs(x + w / 2 - hx), Math.abs(y + h / 2 - hy));
+          cands.push({ x, y, score: -d + this.rng() * 2 + temp * 5 });
+        }
+      }
+      if (cands.length === 0) continue;
+      cands.sort((a, b) => b.score - a.score);
+      const pick = cands[0];
+      const tiles: Array<{ x: number; y: number }> = [];
+      for (let dy = 0; dy < h; dy++) {
+        for (let dx = 0; dx < w; dx++) tiles.push({ x: pick.x + dx, y: pick.y + dy });
+      }
+      return tiles;
+    }
+    return null;
+  }
+
+  /** Where the granary building stands: a walkable tile near
+   * home, not on a hut, fire or field. */
+  private findGranarySpot(site: number): void {
+    const home = this.sites[site];
+    if (!home) return;
+    for (let r = 2; r <= 5; r++) {
+      for (let dy = -r; dy <= r; dy++) {
+        for (let dx = -r; dx <= r; dx++) {
+          if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
+          const x = home.x + dx;
+          const y = home.y + dy;
+          if (!this.walkable(x, y)) continue;
+          if (this.farm.fieldAt(x, y)) continue;
+          this.farm.setGranarySpot(site, x, y);
+          return;
+        }
+      }
+    }
+  }
+
+  /** Walk to a spot near home and plant a fruit seed there.
+   * The warmest of a dozen candidate spots wins: a tree in
+   * freezing ground never grows at all, so a planter does
+   * not waste a seed on it. One pathfind, to the winner. */
+  private goPlantOrchard(p: Person): boolean {
+    if (!p.fruitSeed || p.fruitSeed.n <= 0) return false;
+    if (!this.w.sowAt) return false;
+    let best: { x: number; y: number; temp: number } | null = null;
+    for (let tries = 0; tries < 12; tries++) {
+      const x = p.homeX + Math.floor(this.rng() * 13) - 6;
+      const y = p.homeY + Math.floor(this.rng() * 13) - 6;
+      if (!this.walkable(x, y)) continue;
+      if (this.farm.fieldAt(x, y)) continue;
+      if (this.farm.orchardAt(x, y)) continue;
+      const pl = this.w.plantAt(x, y);
+      if (pl && pl.kind === 'tree') continue;
+      const temp = this.tempAt(x, y);
+      if (temp < 0.15) continue;
+      if (!best || temp > best.temp) best = { x, y, temp };
+    }
+    if (!best) return false;
+    const path = this.findPath({ x: p.x, y: p.y }, { x: best.x, y: best.y });
+    if (!path) return false;
+    p.target = { x: best.x, y: best.y };
+    p.path = path;
+    p.pathI = 0;
+    p.state = 'toOrchard';
+    if (path.length === 0) p.state = 'plantTree';
+    return true;
+  }
+
+  /** Plant the carried fruit seed on the target tile. */
+  private finishPlantTree(p: Person): void {
+    if (!p.target || !p.fruitSeed || p.fruitSeed.n <= 0 || !this.w.sowAt) return;
+    const planted = this.w.sowAt(p.target.x, p.target.y, 'tree', {
+      species: p.fruitSeed.species as TreeSpecies,
+      cultivated: true,
+    });
+    if (planted) {
+      this.farm.plantOrchard(p.site, p.target.x, p.target.y, p.fruitSeed.species as TreeSpecies);
+      p.fruitSeed.n--;
+      if (p.fruitSeed.n <= 0) p.fruitSeed = null;
+      p.skills.farming += 10;
+      this.farmPractice(p, 10);
+      this.version++;
+    }
+    p.target = null;
+  }
+
+  /** A mature fruit tree fruiting right now, within r tiles. */
+  private findFruitNear(x: number, y: number, r: number): { x: number; y: number } | null {
+    const season = seasonOfDay(this.lastDay);
+    for (let rad = 1; rad <= r; rad++) {
+      for (let dy = -rad; dy <= rad; dy++) {
+        for (let dx = -rad; dx <= rad; dx++) {
+          if (Math.max(Math.abs(dx), Math.abs(dy)) !== rad) continue;
+          const pl = this.w.plantAt(x + dx, y + dy);
+          if (!pl || pl.kind !== 'tree' || pl.stage !== 'mature' || !pl.species) continue;
+          if (FRUIT_SEASON[pl.species] !== season) continue;
+          if ((pl.lastPickDay ?? 0) > 0 && this.lastDay - pl.lastPickDay < FRUIT_REGROW_DAYS) continue;
+          return { x: x + dx, y: y + dy };
+        }
+      }
+    }
+    return null;
+  }
+
+  /** Walk to a fruiting tree and pick its fruit. */
+  private goPickFruit(p: Person): boolean {
+    if (!this.w.pickFruitAt) return false;
+    const found = this.findFruitNear(p.x, p.y, FOOD_RADIUS);
+    if (!found) return false;
+    const dirs = [{ x: 1, y: 0 }, { x: -1, y: 0 }, { x: 0, y: 1 }, { x: 0, y: -1 }];
+    for (let i = dirs.length - 1; i > 0; i--) {
+      const j = Math.floor(this.rng() * (i + 1));
+      [dirs[i], dirs[j]] = [dirs[j], dirs[i]];
+    }
+    for (const d of dirs) {
+      const ax = found.x + d.x;
+      const ay = found.y + d.y;
+      if (!this.walkable(ax, ay)) continue;
+      const path = this.findPath({ x: p.x, y: p.y }, { x: ax, y: ay });
+      if (!path) continue;
+      p.target = { x: found.x, y: found.y };
+      p.path = path;
+      p.pathI = 0;
+      p.state = 'toFruit';
+      if (path.length === 0) p.state = 'pickFruit';
+      return true;
+    }
+    return false;
+  }
+
+  /** Pick the fruit off the target tree: food to eat, and a
+   * seed to plant as an orchard tree. */
+  private finishPickFruit(p: Person): void {
+    if (!p.target || !this.w.pickFruitAt) return;
+    const got = this.w.pickFruitAt(p.target.x, p.target.y);
+    if (got) {
+      p.food += got.food;
+      if (!p.fruitSeed) p.fruitSeed = { species: got.species, n: 0 };
+      if (p.fruitSeed.species === got.species) p.fruitSeed.n += FRUIT_SEEDS_PER_PICK;
+      else if (p.fruitSeed.n === 0) p.fruitSeed = { species: got.species, n: FRUIT_SEEDS_PER_PICK };
+      p.skills.gathering += 5;
+      p.target = null;
+    }
+  }
+
+  /** Mill grain into flour at home: 2 grain in, 2 flour in
+   * the granary. Hand-milling is slow work, not a machine. */
+  private doMill(p: Person): boolean {
+    if (p.knowledge.levelOf('farming') < 4) return false;
+    if (this.farm.take(p.site, 'grain', MILL_GRAIN) < MILL_GRAIN) return false;
+    this.farm.store(p.site, 'flour', MILL_GRAIN);
+    p.skills.farming += 5;
+    this.farmPractice(p, 5);
+    this.version++;
+    return true;
+  }
+
+  /** Bake bread at the fire: 1 flour in, 1 bread in the
+   * granary. Bread is the best food in the game so far. */
+  private doBake(p: Person): boolean {
+    const fire = this.fireAtSite(p.site);
+    if (!fire || !fire.lit) return false;
+    if (p.knowledge.levelOf('farming') < 4 && p.knowledge.levelOf('cooking') < 3) return false;
+    if (this.farm.take(p.site, 'flour', 1) < 1) return false;
+    this.farm.store(p.site, 'bread', 1);
+    p.skills.cooking += 10;
+    this.farmPractice(p, 5);
+    this.version++;
+    return true;
   }
 
   // — Learning: observation and experimentation (Milestone 3) —
@@ -1036,6 +1595,24 @@ export class People {
     return false;
   }
 
+  /** Is a plant of this kind adjacent to the person (growing
+   * or mature — a seed underfoot teaches nothing)? */
+  private adjacentPlant(p: Person, kind: string): boolean {
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        if (dx === 0 && dy === 0) continue;
+        const pl = this.w.plantAt(p.x + dx, p.y + dy);
+        if (pl && pl.kind === kind && pl.stage !== 'seed' && pl.stage !== 'dead') return true;
+      }
+    }
+    return false;
+  }
+
+  /** Within r tiles of home (Chebyshev). */
+  private nearHome(p: Person, r: number): boolean {
+    return Math.max(Math.abs(p.x - p.homeX), Math.abs(p.y - p.homeY)) <= r;
+  }
+
   /** Chops to fell a tree with this person's tool. */
   private chopsFor(p: Person): number {
     return CHOPS_BY_TOOL[p.tool];
@@ -1051,6 +1628,25 @@ export class People {
    * with wood in hand, trying things, instead of walking
    * off to chop. */
   private tryLearn(p: Person): boolean {
+    const fm = p.knowledge.levelOf('farming');
+    const nearCrop = this.adjacentPlant(p, 'crop');
+    // Farming: notice wild grain, then try planting seed.
+    if (nearCrop && fm === 0) {
+      p.observeProg++;
+      if (p.observeProg >= this.observeThreshold(p)) {
+        p.knowledge.observe('farming');
+        p.observeProg = 0;
+      }
+      p.state = 'idle';
+      p.wait = 1;
+      return true;
+    }
+    if (nearCrop && fm >= 1 && fm <= 2 && this.seedsTotal(p) >= FARM_SEEDS && this.nearHome(p, 6)) {
+      if (this.rng() < this.experimentRate(p)) this.runExperiment(p, 'farming');
+      p.state = 'idle';
+      p.wait = 1;
+      return true;
+    }
     const sc = p.knowledge.levelOf('stone-cutting');
     const nearRock = this.adjacentTerrain(p, 'rock');
     // Stone cutting: notice sharp stones, then knap them.
@@ -1117,9 +1713,13 @@ export class People {
 
   /** One real experiment attempt. Success grants the thing:
    * stone flakes (tool), a wooden axe (tool, costs 2 wood),
-   * or a campfire at the site (costs 5 wood). Failure still
+   * a campfire at the site (costs 5 wood), or a tilled field
+   * with the first seeds in it (costs 3 seeds). Failure still
    * teaches toolmaking a little. */
   private runExperiment(p: Person, disc: string): { success: boolean; level: number } {
+    if (disc === 'farming' && this.seedsTotal(p) < FARM_SEEDS) {
+      return { success: false, level: p.knowledge.levelOf(disc) };
+    }
     const res = p.knowledge.attempt(disc, p.traits, skillLevel(p.skills.toolmaking), this.rng);
     p.experimentsAttempted++;
     p.skills.toolmaking += 5;
@@ -1135,6 +1735,9 @@ export class People {
     } else if (disc === 'fire') {
       this.buildFire(p);
       p.knowledge.practice('fire', 10);
+    } else if (disc === 'farming') {
+      this.startField(p);
+      p.knowledge.practice('farming', 10);
     }
     return res;
   }
@@ -1202,6 +1805,23 @@ export class People {
         this.arriveFire(p);
         break;
       }
+      case 'toField': {
+        p.state = 'sow';
+        break;
+      }
+      case 'toCrop': {
+        p.state = 'gather';
+        p.gatherLeft = GATHER_STEPS_BY_TOOL[p.tool];
+        break;
+      }
+      case 'toFruit': {
+        p.state = 'pickFruit';
+        break;
+      }
+      case 'toOrchard': {
+        p.state = 'plantTree';
+        break;
+      }
       case 'walk': {
         p.state = 'idle';
         if (p.wait <= 0) p.wait = 2;
@@ -1235,6 +1855,14 @@ export class People {
   }
 
   private arriveHome(p: Person): void {
+    // The harvest goes into the granary first — a granary
+    // appears at the site the first time grain is stored.
+    if (p.grain > 0) {
+      this.farm.store(p.site, 'grain', p.grain);
+      p.grain = 0;
+      if (!this.farm.granarySpot(p.site)) this.findGranarySpot(p.site);
+      this.version++;
+    }
     if (p.carried >= HUT_WOOD && this.hutsAt(p.site) < HUTS_PER_SITE) {
       p.state = 'build';
       p.buildLeft = BUILD_STEPS;
@@ -1396,9 +2024,28 @@ export class People {
     if (p.target) {
       const yld = this.w.harvestAt(p.target.x, p.target.y);
       if (yld) {
-        // A skilled gatherer finds more food on the plant.
-        p.food += yld.food + skillLevel(p.skills.gathering);
-        p.skills.gathering += 10;
+        if (yld.kind === 'crop') {
+          // Grain, not berries: a field crop goes home as
+          // grain for the granary; a wild crop is eaten as
+          // food. Either way the harvester keeps seeds to
+          // plant — that is how farming spreads.
+          const bonus = skillLevel(p.skills.gathering);
+          const variety = yld.variety ?? 'wheat';
+          if (this.farm.fieldAt(p.target.x, p.target.y)) {
+            p.grain += yld.food + bonus;
+            p.skills.farming += 10;
+            this.farmPractice(p, 10);
+          } else {
+            p.food += yld.food + bonus;
+          }
+          if (variety === 'barley') p.seeds.barley += SEEDS_PER_HARVEST;
+          else p.seeds.wheat += SEEDS_PER_HARVEST;
+          p.skills.gathering += 10;
+        } else {
+          // A skilled gatherer finds more food on the plant.
+          p.food += yld.food + skillLevel(p.skills.gathering);
+          p.skills.gathering += 10;
+        }
       }
       p.target = null;
     }
@@ -1654,7 +2301,7 @@ export class People {
     return this.wander(p);
   }
 
-  peopleList(): Array<{ id: number; name: string; x: number; y: number; state: PersonState; carried: number; homeX: number; homeY: number; site: number; food: number; tool: Tool; needs: Needs }> {
+  peopleList(): Array<{ id: number; name: string; x: number; y: number; state: PersonState; carried: number; homeX: number; homeY: number; site: number; food: number; grain: number; flour: number; bread: number; seeds: { wheat: number; barley: number }; tool: Tool; needs: Needs }> {
     return this.people.map((p) => ({
       id: p.id,
       name: p.name,
@@ -1666,6 +2313,10 @@ export class People {
       homeY: p.homeY,
       site: p.site,
       food: p.food,
+      grain: p.grain,
+      flour: p.flour,
+      bread: p.bread,
+      seeds: { ...p.seeds },
       tool: p.tool,
       needs: { ...p.needs },
     }));
@@ -1699,6 +2350,11 @@ export class People {
     homeY: number;
     carried: number;
     food: number;
+    grain: number;
+    flour: number;
+    bread: number;
+    seeds: { wheat: number; barley: number };
+    fruitSeed: { species: string; n: number } | null;
     tool: Tool;
     needs: Needs;
     traits: Traits;
@@ -1723,6 +2379,11 @@ export class People {
       homeY: p.homeY,
       carried: p.carried,
       food: p.food,
+      grain: p.grain,
+      flour: p.flour,
+      bread: p.bread,
+      seeds: { ...p.seeds },
+      fruitSeed: p.fruitSeed ? { ...p.fruitSeed } : null,
       tool: p.tool,
       needs: { ...p.needs },
       traits: { ...p.traits },
@@ -1785,6 +2446,68 @@ export class People {
     p.carried = Math.max(0, wood);
     p.food = Math.max(0, food);
     return true;
+  }
+
+  setPersonSeeds(id: number, wheat: number, barley: number): boolean {
+    const p = this.people.find((q) => q.id === id);
+    if (!p) return false;
+    p.seeds = { wheat: Math.max(0, wheat), barley: Math.max(0, barley) };
+    return true;
+  }
+
+  setPersonGrain(id: number, grain: number, flour: number, bread: number): boolean {
+    const p = this.people.find((q) => q.id === id);
+    if (!p) return false;
+    p.grain = Math.max(0, grain);
+    p.flour = Math.max(0, flour);
+    p.bread = Math.max(0, bread);
+    return true;
+  }
+
+  setPersonFruitSeed(id: number, species: string, n: number): boolean {
+    const p = this.people.find((q) => q.id === id);
+    if (!p) return false;
+    p.fruitSeed = n > 0 ? { species, n: Math.floor(n) } : null;
+    return true;
+  }
+
+  /** Add stock to a site granary (probe only). */
+  addGranary(site: number, kind: GranaryKind, n: number): boolean {
+    if (site < 0 || site >= this.sites.length) return false;
+    this.farm.store(site, kind, n);
+    if (kind === 'grain' && !this.farm.granarySpot(site)) this.findGranarySpot(site);
+    this.version++;
+    return true;
+  }
+
+  /** The farm's fields, granaries and orchards (probe/inspect). */
+  farmSummary(): ReturnType<Farm['summary']> {
+    return this.farm.summary();
+  }
+
+  fieldAt(x: number, y: number): { site: number; variety: CropVariety } | null {
+    return this.farm.fieldAt(x, y);
+  }
+
+  granaryAt(site: number): { grain: number; flour: number; bread: number; fruit: number; spot: { x: number; y: number } | null } {
+    const g = this.farm.granary(site);
+    return { ...g, spot: this.farm.granarySpot(site) };
+  }
+
+  /** One real mill session for a person (probe only): the
+   * same doMill the brain runs. */
+  millPerson(id: number): boolean {
+    const p = this.people.find((q) => q.id === id);
+    if (!p) return false;
+    return this.doMill(p);
+  }
+
+  /** One real bake for a person (probe only): the same
+   * doBake the brain runs at a lit fire. */
+  bakePerson(id: number): boolean {
+    const p = this.people.find((q) => q.id === id);
+    if (!p) return false;
+    return this.doBake(p);
   }
 
   /** One real experiment attempt for a person (probe only):

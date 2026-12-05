@@ -2576,6 +2576,366 @@ const URL = 'http://localhost:8903/';
   const cardHidden = await page.evaluate(() => document.getElementById('person-info').hidden);
   check('tapping empty ground hides the person card', cardHidden === true, { cardHidden, emptyPt });
 
+  // — Milestone 5: agriculture — farming, storage, orchards,
+  // grain -> flour -> bread, and farming taught on. —
+  await page.evaluate(() => { window.__lr.setTimeScale(6); window.__lr.setPeopleSpeed(20); });
+  // Farming observed the natural way: a curious person
+  // standing beside wild grain notices it.
+  const cropProbe = await page.evaluate(() => {
+    for (let gy = -160; gy <= 160; gy += 2) {
+      for (let gx = -160; gx <= 160; gx += 2) {
+        const p = window.__lr.plantAt(gx, gy);
+        if (!p || p.kind !== 'crop' || p.stage === 'seed' || p.stage === 'dead') continue;
+        for (const d of [{ x: 1, y: 0 }, { x: -1, y: 0 }, { x: 0, y: 1 }, { x: 0, y: -1 }]) {
+          const ax = gx + d.x;
+          const ay = gy + d.y;
+          const t = window.__lr.tileAt(ax, ay);
+          if (t === 'water' || t === 'shallow') continue;
+          const p0 = window.__lr.people()[4];
+          window.__lr.directPerson(p0.id, ax, ay);
+          window.__lr.setPersonNeeds(p0.id, { hunger: 90, thirst: 90, energy: 90, warmth: 80, health: 100 });
+          window.__lr.setPersonTraits(p0.id, { curiosity: 95, ambition: 60, caution: 10 });
+          return { id: p0.id, crop: { x: gx, y: gy }, at: { x: ax, y: ay } };
+        }
+      }
+    }
+    return null;
+  });
+  let farmObserved = { found: false, last: null };
+  if (cropProbe) {
+    farmObserved = await waitForPerson(cropProbe.id, (d) => d.knowledge.some((k) => k.id === 'farming' && k.level >= 1), 40000, 500);
+  }
+  check('a curious person beside wild grain observes farming', cropProbe !== null && farmObserved.found, { cropProbe, farmObserved: farmObserved.last });
+  // A farmer with seeds plants a field near the settlement:
+  // pick the person whose home has the most tillable ground
+  // nearby, so the 5x3 plot has somewhere to go.
+  const fieldProbe = await page.evaluate(() => {
+    const list = window.__lr.people();
+    let best = null;
+    let bestScore = -1;
+    for (const p of list) {
+      // Warm ground only: a crop in freezing ground never
+      // matures inside its 30-day life, so a cold site
+      // cannot prove the field grows.
+      if (window.__lr.temperature(p.homeX, p.homeY) < 0.4) continue;
+      let score = 0;
+      for (let y = p.homeY - 9; y <= p.homeY + 9; y++) {
+        for (let x = p.homeX - 9; x <= p.homeX + 9; x++) {
+          const t = window.__lr.tileAt(x, y);
+          if (t === 'grass' || t === 'dirt') score++;
+        }
+      }
+      if (score > bestScore) { bestScore = score; best = p; }
+    }
+    if (!best) return null;
+    const farmBefore = window.__lr.farm();
+    const fieldsBefore = farmBefore.fields.filter((f) => f.site === best.site).length;
+    window.__lr.setPersonKnowledge(best.id, 'farming', 3);
+    window.__lr.setPersonSeeds(best.id, 5, 0);
+    window.__lr.setPersonNeeds(best.id, { hunger: 90, thirst: 90, energy: 90, warmth: 80, health: 100 });
+    window.__lr.directPerson(best.id, best.homeX, best.homeY);
+    return { id: best.id, site: best.site, home: { x: best.homeX, y: best.homeY }, fieldsBefore, score: bestScore };
+  });
+  let fieldSeen = { found: false, farm: null };
+  if (fieldProbe) {
+    const t0 = Date.now();
+    while (Date.now() - t0 < 40000) {
+      const f = await page.evaluate(() => window.__lr.farm());
+      const fieldsNow = f.fields.filter((fld) => fld.site === fieldProbe.site).length;
+      const d = await personById(fieldProbe.id);
+      // A new field at the site, or the farmer's seeds going
+      // into a field that was already there — either way the
+      // farmer did farm work.
+      if (fieldsNow > fieldProbe.fieldsBefore || (d && d.seeds.wheat + d.seeds.barley < 5)) {
+        fieldSeen = { found: true, farm: f };
+        break;
+      }
+      await sleep(500);
+    }
+  }
+  check('a farmer with seeds plants a field near the settlement', fieldProbe !== null && fieldSeen.found, { fieldProbe, fieldSeen: fieldSeen.farm });
+  // The field crop grows to maturity over game days. Pan the
+  // camera to the site first: advanceDays only ticks the
+  // chunks around the camera.
+  let fieldCentre = null;
+  if (fieldProbe && fieldSeen.found) {
+    fieldCentre = await page.evaluate((site) => {
+      const f = window.__lr.farm();
+      const fld = f.fields.find((x) => x.site === site);
+      if (!fld || !fld.tiles.length) return null;
+      const xs = fld.tiles.map((t) => t.x);
+      const ys = fld.tiles.map((t) => t.y);
+      const cx = Math.round((Math.min(...xs) + Math.max(...xs)) / 2);
+      const cy = Math.round((Math.min(...ys) + Math.max(...ys)) / 2);
+      window.__lr.panTo(cx, cy);
+      return { x: cx, y: cy, tiles: fld.tiles.length, variety: fld.variety };
+    }, fieldProbe.site);
+  }
+  let matureSeen = false;
+  let matureDetail = { fieldCentre };
+  if (fieldCentre) {
+    for (let i = 0; i < 28 && !matureSeen; i++) {
+      await page.evaluate(() => window.__lr.advanceDays(1));
+      matureSeen = await page.evaluate((site) => {
+        const f = window.__lr.farm();
+        return f.fields.some((fld) => fld.site === site && fld.tiles.some((t) => {
+          const p = window.__lr.plantAt(t.x, t.y);
+          return p && p.kind === 'crop' && p.stage === 'mature';
+        }));
+      }, fieldProbe.site);
+    }
+    matureDetail = { ...matureDetail, matureSeen, simDay: await page.evaluate(() => window.__lr.simDay()) };
+  }
+  check('the field crop grows to maturity over game days', matureSeen, matureDetail);
+  // Harvest: the farmer walks to the ripe crop, carries the
+  // grain home, and it lands in site storage. Bring the
+  // farmer to the ripe crop first: by now they may have
+  // wandered far off chopping, and the round trip plus the
+  // gather would outrun the wait.
+  let stored = { found: false, granary: null, lastFarmer: null };
+  if (fieldProbe && matureSeen) {
+    const ripe = await page.evaluate((site) => {
+      const f = window.__lr.farm();
+      for (const fld of f.fields.filter((x) => x.site === site)) {
+        for (const t of fld.tiles) {
+          const p = window.__lr.plantAt(t.x, t.y);
+          if (p && p.kind === 'crop' && p.stage === 'mature') return t;
+        }
+      }
+      return null;
+    }, fieldProbe.site);
+    if (ripe) {
+      await page.evaluate((fp, r) => {
+        window.__lr.directPerson(fp.id, r.x, r.y);
+        window.__lr.setPersonNeeds(fp.id, { hunger: 90, thirst: 90, energy: 90, warmth: 80, health: 100 });
+      }, fieldProbe, ripe);
+    }
+    const t0 = Date.now();
+    while (Date.now() - t0 < 60000) {
+      const s = await page.evaluate((fp) => {
+        const d = window.__lr.personDetail(fp.id);
+        const f = window.__lr.farm();
+        // The farmer's CURRENT site: sites shift as the
+        // village grows, and the grain goes to the site
+        // they belong to now.
+        const g = d ? f.granaries.find((gr) => gr.site === d.site) : null;
+        return { detail: d, granary: g ?? null };
+      }, fieldProbe);
+      stored.lastFarmer = s.detail ? { state: s.detail.state, x: s.detail.x, y: s.detail.y, grain: s.detail.grain, site: s.detail.site, hunger: Math.round(s.detail.needs.hunger) } : null;
+      if (s.granary && s.granary.grain > 0) { stored = { found: true, granary: s.granary, lastFarmer: stored.lastFarmer }; break; }
+      await sleep(500);
+    }
+  }
+  check('harvest adds grain to site storage', stored.found, { stored });
+  // The tilled field reads on the ground: dark brown soil
+  // with furrows at 2x, paused at noon so the frame is
+  // still. (The far view at 0.1x is not used here: a
+  // continent label chip can cover the small field there.)
+  let fieldPx = { brown: 0, gold: 0 };
+  if (fieldCentre) {
+    await page.evaluate((c) => { window.__lr.panTo(c.x, c.y); window.__lr.setZoom(2); window.__lr.setTime(12 * 60); window.__lr.setTimeScale(0); }, fieldCentre);
+    await sleep(800);
+    fieldPx = await page.evaluate(() => {
+      const c = document.getElementById('game');
+      const ctx = c.getContext('2d');
+      const d = ctx.getImageData(0, 0, c.width, c.height).data;
+      let brown = 0, gold = 0;
+      for (let i = 0; i < d.length; i += 4) {
+        const r = d[i], g = d[i + 1], b = d[i + 2];
+        if (Math.abs(r - 122) <= 14 && Math.abs(g - 88) <= 14 && Math.abs(b - 52) <= 14) brown++;
+        if (Math.abs(r - 232) <= 14 && Math.abs(g - 200) <= 14 && Math.abs(b - 74) <= 14) gold++;
+      }
+      return { brown, gold };
+    });
+    await page.evaluate(() => { window.__lr.setTimeScale(6); window.__lr.setZoom(1); });
+  }
+  check('the tilled field reads on the ground (brown soil with furrows)', fieldPx.brown > 200, { fieldPx, fieldCentre });
+  // Stored food feeds a hungry person at the site: they eat
+  // from the granary without leaving home.
+  const fedProbe = await page.evaluate((site) => {
+    const list = window.__lr.people();
+    const atSite = list.filter((q) => q.site === site);
+    // The one already nearest home, so the granary is
+    // reached before anyone else eats it down.
+    atSite.sort((a, b) => (Math.max(Math.abs(a.x - a.homeX), Math.abs(a.y - a.homeY)) - Math.max(Math.abs(b.x - b.homeX), Math.abs(b.y - b.homeY))));
+    const p = atSite[0] ?? list[0];
+    window.__lr.addGranary(p.site, 'grain', 10);
+    window.__lr.directPerson(p.id, p.homeX, p.homeY);
+    window.__lr.setPersonNeeds(p.id, { hunger: 15, thirst: 80, energy: 80, warmth: 80, health: 100 });
+    window.__lr.setPersonCarried(p.id, 0, 0);
+    return { id: p.id, site: p.site, home: { x: p.homeX, y: p.homeY } };
+  }, fieldProbe ? fieldProbe.site : 0);
+  const fed = await waitForPerson(fedProbe.id, (d) => d.needs.hunger > 40, 25000);
+  check('stored food feeds a hungry person at the site', fed.found, { fedProbe, fed: fed.last });
+  // Orchards: a farmer plants a fruit seed near home, the
+  // tree grows, and it fruits in season — cultivated fruit
+  // yields 8, not the wild 4. Plant the species whose season
+  // comes soonest after the tree matures (~25 days out).
+  const orchardProbe = await page.evaluate(() => {
+    const list = window.__lr.people();
+    // The person with the most bare walkable ground near home.
+    let best = null;
+    let bestScore = -1;
+    for (const p of list) {
+      // Warm ground only: a tree in freezing ground never
+      // grows at all, so a cold site cannot prove the
+      // orchard fruits.
+      if (window.__lr.temperature(p.homeX, p.homeY) < 0.35) continue;
+      let score = 0;
+      for (let y = p.homeY - 6; y <= p.homeY + 6; y++) {
+        for (let x = p.homeX - 6; x <= p.homeX + 6; x++) {
+          const t = window.__lr.tileAt(x, y);
+          if (t === 'water' || t === 'shallow' || t === 'rock') continue;
+          if (window.__lr.plantAt(x, y)) continue;
+          score++;
+        }
+      }
+      if (score > bestScore) { bestScore = score; best = p; }
+    }
+    if (!best) return null;
+    const day = window.__lr.simDay();
+    // Season of a day: (1 + floor((day-1)/30)) % 4.
+    const seasonOf = (d) => (1 + Math.floor((d - 1) / 30)) % 4;
+    // Days from (day + 25) to the next start of each fruit season.
+    const fruitSeason = { cherry: 1, apple: 2, pear: 2, plum: 2 };
+    let species = 'apple';
+    let bestWait = 1e9;
+    for (const [sp, s] of Object.entries(fruitSeason)) {
+      let wait = 0;
+      while (seasonOf(day + 25 + wait) !== s) wait++;
+      if (wait < bestWait) { bestWait = wait; species = sp; }
+    }
+    window.__lr.setPersonKnowledge(best.id, 'farming', 3);
+    window.__lr.setPersonFruitSeed(best.id, species, 3);
+    window.__lr.setPersonNeeds(best.id, { hunger: 90, thirst: 90, energy: 90, warmth: 80, health: 100 });
+    window.__lr.directPerson(best.id, best.homeX, best.homeY);
+    return { id: best.id, site: best.site, home: { x: best.homeX, y: best.homeY }, species, season: fruitSeason[species], day };
+  });
+  // Three seeds, three trees: one may land on dry ground and
+  // die, but the orchard only needs one to fruit. Wait until
+  // all three are in the ground (or the seeds run out).
+  let orchardTrees = [];
+  if (orchardProbe) {
+    const t0 = Date.now();
+    while (Date.now() - t0 < 60000) {
+      const s = await page.evaluate((op) => {
+        const f = window.__lr.farm();
+        const d = window.__lr.personDetail(op.id);
+        return { trees: f.orchards.filter((x) => x.site === op.site), seedsLeft: d?.fruitSeed?.n ?? 0 };
+      }, orchardProbe);
+      orchardTrees = s.trees;
+      if (orchardTrees.length >= 3 || s.seedsLeft === 0) break;
+      await sleep(500);
+    }
+    // Pan to the orchard so advanceDays ticks its chunk.
+    if (orchardTrees.length > 0) await page.evaluate((o) => window.__lr.panTo(o.x, o.y), orchardTrees[0]);
+  }
+  // Grow them, then wait for fruiting season, one day at a
+  // time — pickFruitAt returns null until a tree fruits.
+  // Any tree fruiting proves the orchard.
+  let orchardPick = null;
+  let orchardDetail = { orchardProbe, orchardTrees };
+  if (orchardTrees.length > 0) {
+    const treeLog = [];
+    for (let i = 0; i < 180 && !orchardPick; i++) {
+      await page.evaluate(() => window.__lr.advanceDays(1));
+      for (const t of orchardTrees) {
+        orchardPick = await page.evaluate((o) => window.__lr.pickFruitAt(o.x, o.y), t);
+        if (orchardPick) break;
+      }
+      if (i % 15 === 0) {
+        treeLog.push(await page.evaluate((trees) => trees.map((o) => {
+          const p = window.__lr.plantAt(o.x, o.y);
+          const soil = window.__lr.soilAt(o.x, o.y);
+          return { x: o.x, y: o.y, day: window.__lr.simDay(), stage: p?.stage ?? null, growth: p ? +p.growth.toFixed(2) : null, moisture: +soil.moisture.toFixed(2) };
+        }), orchardTrees));
+      }
+    }
+    orchardDetail = { ...orchardDetail, pick: orchardPick, treeLog, simDay: await page.evaluate(() => window.__lr.simDay()) };
+  }
+  check('an orchard tree planted from a seed grows and fruits in season (cultivated: 8)', orchardPick !== null && orchardPick.food === 8 && orchardPick.species === orchardProbe?.species, orchardDetail);
+  // Milling: grain in, flour in the granary.
+  const millProbe = await page.evaluate(() => {
+    const p = window.__lr.people()[7] ?? window.__lr.people()[0];
+    window.__lr.setPersonKnowledge(p.id, 'farming', 4);
+    window.__lr.setPersonNeeds(p.id, { hunger: 90, thirst: 90, energy: 90, warmth: 80, health: 100 });
+    const before = window.__lr.granaryAt(p.site);
+    window.__lr.addGranary(p.site, 'grain', 4);
+    const milled = window.__lr.millPerson(p.id);
+    const after = window.__lr.granaryAt(p.site);
+    return { id: p.id, site: p.site, before, milled, after };
+  });
+  check('milling turns grain into flour at the granary', millProbe.milled === true && millProbe.after.grain === millProbe.before.grain + 2 && millProbe.after.flour === millProbe.before.flour + 2, { millProbe });
+  // Baking: flour in, bread in the granary — at a lit fire.
+  const bakeProbe = await page.evaluate(() => {
+    const p = window.__lr.people()[7] ?? window.__lr.people()[0];
+    window.__lr.setPersonKnowledge(p.id, 'farming', 4);
+    window.__lr.setPersonKnowledge(p.id, 'stone-cutting', 4);
+    window.__lr.setPersonKnowledge(p.id, 'fire', 1);
+    window.__lr.setPersonCarried(p.id, 5, 0);
+    window.__lr.setPersonNeeds(p.id, { hunger: 90, thirst: 90, energy: 90, warmth: 80, health: 100 });
+    let res = null;
+    for (let i = 0; i < 10; i++) {
+      res = window.__lr.experimentPerson(p.id, 'fire');
+      if (res && res.success) break;
+    }
+    const fire = window.__lr.fires().find((f) => f.site === p.site && f.lit);
+    const before = window.__lr.granaryAt(p.site);
+    window.__lr.addGranary(p.site, 'flour', 2);
+    const baked = fire ? window.__lr.bakePerson(p.id) : false;
+    const after = window.__lr.granaryAt(p.site);
+    return { id: p.id, site: p.site, fire: !!fire, res, before, baked, after };
+  });
+  check('baking turns flour into bread at a lit fire', bakeProbe.baked === true && bakeProbe.after.bread === bakeProbe.before.bread + 1 && bakeProbe.after.flour === bakeProbe.before.flour + 1, { bakeProbe });
+  // Bread restores more hunger than raw grain: from hunger
+  // 10, one bread (+75) reaches 80 — raw grain (+30) cannot.
+  // The eater stands away from home, so no stored food can
+  // step in for the carried bread.
+  const breadProbe = await page.evaluate(() => {
+    const list = window.__lr.people();
+    const p = list[8] ?? list[0];
+    window.__lr.directPerson(p.id, p.homeX + 12, p.homeY + 12);
+    window.__lr.setPersonGrain(p.id, 0, 0, 1);
+    window.__lr.setPersonCarried(p.id, 0, 0);
+    window.__lr.setPersonNeeds(p.id, { hunger: 10, thirst: 90, energy: 90, warmth: 90, health: 100 });
+    return p.id;
+  });
+  const ateBread = await waitForPerson(breadProbe, (d) => d.bread === 0 && d.needs.hunger >= 80, 25000);
+  check('bread restores more hunger than raw grain (75 vs 30)', ateBread.found, { ateBread: ateBread.last });
+  // Farming taught on: a Mastered farmer shares it with a
+  // nearby learner, who reaches Discovered (level 3).
+  const farmTeachSetup = await page.evaluate(() => {
+    const list = window.__lr.people();
+    const teacher = list[9] ?? list[0];
+    const learner = list.find((q) => q.site === teacher.site && q.id !== teacher.id) ?? list[1];
+    if (!teacher || !learner) return null;
+    window.__lr.setPersonKnowledge(teacher.id, 'farming', 5);
+    window.__lr.setPersonTraits(teacher.id, { sociability: 95 });
+    window.__lr.setPersonKnowledge(learner.id, 'farming', 0);
+    window.__lr.setPersonTraits(learner.id, { memory: 90 });
+    for (const p of [teacher, learner]) {
+      window.__lr.setPersonNeeds(p.id, { hunger: 90, thirst: 90, energy: 90, warmth: 80, health: 100 });
+    }
+    const spot = { x: teacher.x, y: teacher.y };
+    window.__lr.directPerson(teacher.id, spot.x, spot.y);
+    window.__lr.directPerson(learner.id, spot.x + 1, spot.y);
+    return { teacher: teacher.id, learner: learner.id, spot };
+  });
+  let farmTaught = { found: false, level: 0 };
+  if (farmTeachSetup) {
+    for (let i = 0; i < 8; i++) {
+      await sleep(3000);
+      const lv = await page.evaluate((t) => window.__lr.personDetail(t.learner)?.knowledge.find((k) => k.id === 'farming')?.level ?? 0, farmTeachSetup);
+      farmTaught = { found: lv >= 3, level: lv };
+      if (farmTaught.found) break;
+      await page.evaluate((t) => {
+        window.__lr.directPerson(t.teacher, t.spot.x, t.spot.y);
+        window.__lr.directPerson(t.learner, t.spot.x + 1, t.spot.y);
+      }, farmTeachSetup);
+    }
+  }
+  check('farming knowledge spreads by teaching', farmTeachSetup !== null && farmTaught.found && farmTaught.level === 3, { farmTeachSetup, farmTaught });
+
   check('no page errors', errors.length === 0, { errors });
   const fails = results.filter((r) => !r.ok).length;
   console.log(`\n${results.length - fails}/${results.length} checks passed`);

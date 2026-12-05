@@ -32,13 +32,14 @@ import {
   elementPresenceAt,
   geoRegionAt,
   depositAmountAt,
+  isFruitSpecies,
   hash2,
   mulberry32,
   SEA_LEVEL,
 } from './world';
 import type { Terrain, Biome, Ore, RockLayer, TreeSpecies, Habitat, WaterDepth, ElementDef, GeoRegion } from './world';
 import { ELEMENTS, elementBySymbol, CATEGORY_COLOR } from './elements';
-import { Sim } from './sim';
+import { Sim, seasonOfDay, FRUIT_SEASON, FRUIT_YIELD_WILD, FRUIT_YIELD_CULTIVATED } from './sim';
 import type { PlantKind, PlantStage, PlantState, SoilState, SimStats } from './sim';
 import { MATERIALS, materialInfo, materialForElement } from './materials';
 import type { MaterialDef } from './materials';
@@ -79,6 +80,9 @@ import type { PersonState } from './people';
 const SEASON_NAMES = ['Spring', 'Summer', 'Autumn', 'Winter'];
 let season = 1;
 
+/** Fruit dot colour per species, for the canopy dots. */
+const FRUIT_COLOR: Record<string, string> = { apple: '#d13a2c', pear: '#c8c23a', cherry: '#a02030', plum: '#7a3a8a' };
+
 // The sprite set and ground cache for the current season —
 // rebuilt whenever the season changes.
 let sprites: SpriteSet = makeSprites(season as 0 | 1 | 2 | 3);
@@ -118,6 +122,9 @@ function makePeople(): People {
     terrainAt: (x: number, y: number): Terrain => world.tileAt(x, y),
     plantAt: (x: number, y: number) => sim.plantAt(x, y),
     harvestAt: (x: number, y: number) => sim.harvestAt(x, y),
+    sowAt: (x: number, y: number, kind, opts) => sim.sowAt(x, y, kind, opts),
+    pickFruitAt: (x: number, y: number) => sim.pickFruitAt(x, y),
+    temperatureAt: (x: number, y: number) => temperatureAt(x, y, world.seed),
   }, start.x, start.y, !testMode);
 }
 let people = makePeople();
@@ -406,6 +413,9 @@ interface DrawFigure {
   baseX: number;
   baseY: number;
   hut: boolean;
+  /** A granary storehouse (Milestone 5): drawn like a hut,
+   * golden roof, grain sacks by the door. */
+  granary: boolean;
   /** Drawn mirrored when true (hut sprite is asymmetric). */
   flip: boolean;
   person: { facingX: number; tunic: string; bob: number } | null;
@@ -745,6 +755,25 @@ function renderFar(): void {
     farCtx!.fillStyle = '#8a6a44';
     farCtx!.fillRect(tr.x - farOrigin.x, tr.y - farOrigin.y, 1, 1);
   }
+  // Tilled fields read as dark brown patches, granaries as a
+  // gold dot — the farm is visible from the far view too.
+  for (const fld of people.farmSummary().fields) {
+    for (const t of fld.tiles) {
+      const lx = t.x - farOrigin.x;
+      const ly = t.y - farOrigin.y;
+      if (lx < 0 || lx >= tw || ly < 0 || ly >= th) continue;
+      farCtx!.fillStyle = '#7a5834';
+      farCtx!.fillRect(lx, ly, 1, 1);
+    }
+  }
+  for (const g of people.farmSummary().granaries) {
+    if (!g.spot) continue;
+    const lx = g.spot.x - farOrigin.x;
+    const ly = g.spot.y - farOrigin.y;
+    if (lx < 0 || lx >= tw || ly < 0 || ly >= th) continue;
+    farCtx!.fillStyle = '#e8c84a';
+    farCtx!.fillRect(lx, ly, 1, 1);
+  }
   farPeopleVersion = people.version;
 }
 
@@ -819,6 +848,7 @@ function drawMain(): void {
   // static world where it is not (first frames). Water tiles
   // are collected for the glints below.
   const plants: DrawPlant[] = [];
+  const fruitDots: Array<{ x: number; y: number; color: string }> = [];
   const waterTiles: Array<{ tx: number; ty: number; px: number; py: number }> = [];
   for (let ty = y0; ty <= y1; ty++) {
     for (let tx = x0; tx <= x1; tx++) {
@@ -843,6 +873,17 @@ function drawMain(): void {
           else if (plant.kind === 'flower') kind = 'flower';
           else if (plant.kind === 'crop') kind = 'crop';
           else kind = biomeAt(tx, ty, world.seed) === 'desert' ? 'cactus' : 'bush';
+          // Fruit on a fruiting tree: dots on the canopy, so a
+          // fruiting orchard reads at a glance. Only in its
+          // fruiting season, and only once the last picking has
+          // regrown (25 days).
+          if (
+            plant.kind === 'tree' && plant.stage === 'mature' && plant.species &&
+            isFruitSpecies(plant.species) && FRUIT_SEASON[plant.species] === season &&
+            ((plant.lastPickDay ?? 0) === 0 || sim.day - plant.lastPickDay >= 25)
+          ) {
+            fruitDots.push({ x: px + s * 0.5, y: py + s * 0.3, color: FRUIT_COLOR[plant.species] });
+          }
         }
       } else if (t === 'tree') {
         species = treeSpeciesAt(tx, ty, world.seed);
@@ -891,6 +932,24 @@ function drawMain(): void {
     gameCtx.fillRect(ox + tr.x * s + s * 0.08, oy + tr.y * s + s * 0.08, s * 0.84, s * 0.84);
   }
 
+  // Tilled fields: dark brown soil with furrows, drawn on the
+  // ground before the plants so the crop sprites stand in it.
+  if (people.enabled) {
+    for (const fld of people.farmSummary().fields) {
+      for (const t of fld.tiles) {
+        if (t.x < x0 || t.x > x1 || t.y < y0 || t.y > y1) continue;
+        const fx = ox + t.x * s;
+        const fy = oy + t.y * s;
+        gameCtx.fillStyle = 'rgba(122, 88, 52, 0.9)';
+        gameCtx.fillRect(fx + s * 0.06, fy + s * 0.06, s * 0.88, s * 0.88);
+        gameCtx.fillStyle = 'rgba(88, 60, 34, 0.9)';
+        for (let r = 0; r < 3; r++) {
+          gameCtx.fillRect(fx + s * 0.06, fy + s * (0.22 + r * 0.26), s * 0.88, Math.max(1, s * 0.07));
+        }
+      }
+    }
+  }
+
   // Bones where people died: three small white marks, flat
   // on the ground like the trails.
   if (people.enabled) {
@@ -915,15 +974,21 @@ function drawMain(): void {
   if (people.enabled) {
     for (const h of people.hutsList()) {
       if (h.x < x0 || h.x > x1 || h.y < y0 || h.y > y1) continue;
-      figures.push({ baseX: ox + (h.x + 0.5) * s, baseY: oy + (h.y + 1) * s, hut: true, flip: h.flip, person: null, fire: null, shadowRx: 14 });
+      figures.push({ baseX: ox + (h.x + 0.5) * s, baseY: oy + (h.y + 1) * s, hut: true, granary: false, flip: h.flip, person: null, fire: null, shadowRx: 14 });
+    }
+    // Granaries: the settlement's food store, golden-roofed.
+    for (const g of people.farmSummary().granaries) {
+      if (!g.spot) continue;
+      if (g.spot.x < x0 || g.spot.x > x1 || g.spot.y < y0 || g.spot.y > y1) continue;
+      figures.push({ baseX: ox + (g.spot.x + 0.5) * s, baseY: oy + (g.spot.y + 1) * s, hut: false, granary: true, flip: false, person: null, fire: null, shadowRx: 14 });
     }
     for (const f of people.firesList()) {
       if (f.x < x0 || f.x > x1 || f.y < y0 || f.y > y1) continue;
-      figures.push({ baseX: ox + (f.x + 0.5) * s, baseY: oy + (f.y + 1) * s, hut: false, flip: false, person: null, fire: { id: f.id, lit: f.lit, fuel: f.fuel }, shadowRx: 0 });
+      figures.push({ baseX: ox + (f.x + 0.5) * s, baseY: oy + (f.y + 1) * s, hut: false, granary: false, flip: false, person: null, fire: { id: f.id, lit: f.lit, fuel: f.fuel }, shadowRx: 0 });
     }
     for (const r of people.renderList()) {
       if (r.x < x0 - 1 || r.x > x1 + 1 || r.y < y0 - 1 || r.y > y1 + 1) continue;
-      figures.push({ baseX: ox + (r.x + 0.5) * s, baseY: oy + (r.y + 1) * s, hut: false, flip: false, person: { facingX: r.facingX, tunic: r.tunic, bob: r.bob }, fire: null, shadowRx: 4 });
+      figures.push({ baseX: ox + (r.x + 0.5) * s, baseY: oy + (r.y + 1) * s, hut: false, granary: false, flip: false, person: { facingX: r.facingX, tunic: r.tunic, bob: r.bob }, fire: null, shadowRx: 4 });
     }
   }
 
@@ -959,6 +1024,11 @@ function drawMain(): void {
   // plants, merged by baseY.
   let fi = 0;
   const drawFigure = (f: DrawFigure): void => {
+    if (f.granary) {
+      const sp = sprites.granary;
+      gameCtx.drawImage(sp.c, f.baseX - sp.ax * zoom, f.baseY - sp.ay * zoom, sp.w * zoom, sp.h * zoom);
+      return;
+    }
     if (f.hut) {
       const sp = sprites.hut;
       if (f.flip) {
@@ -997,6 +1067,14 @@ function drawMain(): void {
     gameCtx.restore();
   }
   while (fi < figures.length) drawFigure(figures[fi++]);
+
+  // Fruit on fruiting trees, drawn over the canopies.
+  for (const d of fruitDots) {
+    gameCtx.fillStyle = d.color;
+    gameCtx.fillRect(d.x - 2 * zoom, d.y - 1 * zoom, 3 * zoom, 3 * zoom);
+    gameCtx.fillRect(d.x + 2 * zoom, d.y + 2 * zoom, 3 * zoom, 3 * zoom);
+    gameCtx.fillRect(d.x - 4 * zoom, d.y + 3 * zoom, 2 * zoom, 2 * zoom);
+  }
 
   const { warm, night } = drawLightOverlays();
   if (warm > 0.35) {
@@ -1504,6 +1582,22 @@ function drawMap(): void {
       mapCtx.fillStyle = '#f0eee1';
       mapCtx.fillRect(bx - 1, by - 1, scale + 2, scale + 2);
     }
+    // Fields: dark brown dots for tilled soil; granaries: a
+    // gold dot where the food is stored.
+    for (const fld of people.farmSummary().fields) {
+      for (const t of fld.tiles) {
+        mapCtx.fillStyle = '#7a5834';
+        mapCtx.fillRect((t.x - ox) * scale, (t.y - oy) * scale, scale, scale);
+      }
+    }
+    for (const g of people.farmSummary().granaries) {
+      if (!g.spot) continue;
+      const gx = (g.spot.x - ox) * scale;
+      const gy = (g.spot.y - oy) * scale;
+      if (gx < 0 || gx >= tiles * scale || gy < 0 || gy >= tiles * scale) continue;
+      mapCtx.fillStyle = '#e8c84a';
+      mapCtx.fillRect(gx - 1, gy - 1, scale + 2, scale + 2);
+    }
   }
   // Place-names: continents large at their centroid, areas
   // smaller at their region seed. Each sits on a solid
@@ -1903,7 +1997,7 @@ function showPersonCard(id: number): void {
   }
   const toolName = d.tool === 'none' ? 'bare hands' : d.tool === 'stone' ? 'stone flakes' : 'wooden axe';
   personNameEl.textContent = `${d.name} — ${d.state}`;
-  personStateEl.textContent = `Site ${d.site + 1} · 🪵 ${d.carried} wood · 🍎 ${d.food} food · 🔧 ${toolName}`;
+  personStateEl.textContent = `Site ${d.site + 1} · 🪵 ${d.carried} wood · 🍎 ${d.food} food · 🌾 ${d.grain} grain · 🍞 ${d.bread} bread · 🌱 ${d.seeds.wheat + d.seeds.barley} seeds · 🔧 ${toolName}`;
   const n = d.needs;
   personNeedsEl.textContent =
     `🍗 ${Math.round(n.hunger)} · 💧 ${Math.round(n.thirst)} · ⚡ ${Math.round(n.energy)} · 🌡️ ${Math.round(n.warmth)} · ❤️ ${Math.round(n.health)}`;
@@ -2001,15 +2095,29 @@ mapCanvas.addEventListener('click', (e) => {
   mapInfoTouched = true;
   const place = names.placeAt(tx, ty);
   const placeBits = `📍 ${place.chunk}, ${place.area}, ${place.continent}`;
+  // Farm bits: a field tile reports its variety and crop,
+  // a granary reports what is stored.
+  const field = people.fieldAt(tx, ty);
+  const fieldBits = field
+    ? `🌾 field · ${field.variety}${plant && plant.kind === 'crop' ? ` · crop ${plant.stage}` : ' · unsown'}`
+    : '';
+  let granaryBits = '';
+  for (const g of people.farmSummary().granaries) {
+    if (g.spot && g.spot.x === tx && g.spot.y === ty) {
+      granaryBits = `🏚️ granary · grain ${g.grain} · flour ${g.flour} · bread ${g.bread} · fruit ${g.fruit}`;
+      break;
+    }
+  }
+  const farmBits = [fieldBits, granaryBits].filter(Boolean).join(' · ');
   if (el) {
     const def = elementBySymbol(el)!;
     const left = sim.depositRemainingAt(tx, ty);
     mapInfo.textContent =
       `${def.symbol} · ${def.name} — ${def.category} · Z ${def.z} · ` +
-      `${def.ppm >= 1 ? `${def.ppm.toLocaleString()} ppm` : `${def.ppm} ppm`} in crust · vein in ${layer} (${biome}), ${left} left. ${simBits} ${placeBits}`;
+      `${def.ppm >= 1 ? `${def.ppm.toLocaleString()} ppm` : `${def.ppm} ppm`} in crust · vein in ${layer} (${biome}), ${left} left. ${simBits} ${placeBits}${farmBits ? ` · ${farmBits}` : ''}`;
   } else {
     const minedOut = elementAt(tx, ty, world.seed) !== null;
-    mapInfo.textContent = `${layer} · ${biome} — ${minedOut ? 'deposit mined out. ' : 'no concentrated deposit here. '}${simBits} ${placeBits}`;
+    mapInfo.textContent = `${layer} · ${biome} — ${minedOut ? 'deposit mined out. ' : 'no concentrated deposit here. '}${simBits} ${placeBits}${farmBits ? ` · ${farmBits}` : ''}`;
   }
 });
 
@@ -2330,6 +2438,19 @@ function advanceDays(n: number): void {
   experimentPerson: (id: number, disc: string) => people.experimentPerson(id, disc),
   teachPerson: (teacherId: number, learnerId: number, disc: string) => people.teachPerson(teacherId, learnerId, disc),
   showPersonCard: (id: number): void => showPersonCard(id),
+  // — Farming (Milestone 5): fields, granaries, orchards,
+  // sowing, fruit and the grain -> flour -> bread chain. —
+  farm: () => people.farmSummary(),
+  fieldAt: (x: number, y: number) => people.fieldAt(x, y),
+  granaryAt: (site: number) => people.granaryAt(site),
+  sowAt: (x: number, y: number, kind: 'crop' | 'tree', opts: { variety?: 'wheat' | 'barley'; species?: TreeSpecies; cultivated?: boolean }) => sim.sowAt(x, y, kind, opts),
+  pickFruitAt: (x: number, y: number) => sim.pickFruitAt(x, y),
+  setPersonSeeds: (id: number, wheat: number, barley: number): boolean => people.setPersonSeeds(id, wheat, barley),
+  setPersonGrain: (id: number, grain: number, flour: number, bread: number): boolean => people.setPersonGrain(id, grain, flour, bread),
+  setPersonFruitSeed: (id: number, species: string, n: number): boolean => people.setPersonFruitSeed(id, species, n),
+  addGranary: (site: number, kind: 'grain' | 'flour' | 'bread' | 'fruit', n: number): boolean => people.addGranary(site, kind, n),
+  millPerson: (id: number): boolean => people.millPerson(id),
+  bakePerson: (id: number): boolean => people.bakePerson(id),
   /** Gliding render positions (probe only). */
   peopleRender: () => people.peopleRender(),
   /** Send a person wandering now (probe only). */

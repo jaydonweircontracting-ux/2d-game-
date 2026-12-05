@@ -367,6 +367,160 @@ if (depTile) {
 }
 check('a deposit depletes when extracted, and reads as gone', depOk, depDetail);
 
+// — 9b. Farming (Milestone 5): sowing, growth, yield, fruit. —
+//
+// A sown crop grows through stages and yields more when
+// cultivated; barley grows faster but yields less than wheat;
+// fruit trees fruit in season, cultivated fruit yields more,
+// and a picked tree regrows after ~25 days.
+const farmSim = new S.Sim(42);
+farmSim.advanceToDay(1, 0, 0);
+// The wettest bare grassland/wetland tile to sow on — crops
+// only suit grassland/wetland, and a wet tile will not
+// drought out before it matures.
+let sowTile = null;
+let bestSowMoist = 0;
+for (let y = SY0; y <= SY1; y++) {
+  for (let x = SX0; x <= SX1; x++) {
+    const b = W.biomeAt(x, y, 42);
+    if (b !== 'grassland' && b !== 'wetland') continue;
+    if (farmSim.plantAt(x, y)) continue;
+    const m = farmSim.soilAt(x, y).moisture;
+    if (m > bestSowMoist) { bestSowMoist = m; sowTile = { x, y }; }
+  }
+}
+let sowOk = false;
+let sowDetail = { sowTile, bestSowMoist: +bestSowMoist.toFixed(3) };
+if (sowTile) {
+  const sown = farmSim.sowAt(sowTile.x, sowTile.y, 'crop', { variety: 'wheat', cultivated: true });
+  const p0 = farmSim.plantAt(sowTile.x, sowTile.y);
+  sowOk = !!sown && !!p0 && p0.kind === 'crop' && p0.variety === 'wheat' && p0.cultivated === true && p0.stage === 'seed';
+  sowDetail = { ...sowDetail, sown: !!sown, stage: p0?.stage, variety: p0?.variety, cultivated: p0?.cultivated };
+}
+check('a sown seed is a cultivated wheat crop', sowOk, sowDetail);
+// Wheat growth over 2 days, then barley on the same tile
+// over the next 2 days: barley must grow faster (1.2x).
+// Two days, not five: on wet ground both would hit the
+// growth cap of 1.0 in five and read identical.
+let barleyOk = false;
+let barleyDetail = { sowTile };
+let wheatHarvest = null;
+if (sowTile) {
+  farmSim.advanceToDay(3, 0, 0);
+  const pw = farmSim.plantAt(sowTile.x, sowTile.y);
+  const wheatGrowth = pw ? pw.growth - 0.05 : -1;
+  const wheatStage = pw?.stage;
+  // Grow it to maturity and harvest: cultivated wheat = 9.
+  let matureDay = 0;
+  for (let d = 4; d <= 25 && !matureDay; d++) {
+    farmSim.advanceToDay(d, 0, 0);
+    const p = farmSim.plantAt(sowTile.x, sowTile.y);
+    if (p && p.stage === 'mature') matureDay = d;
+  }
+  if (matureDay) wheatHarvest = farmSim.harvestAt(sowTile.x, sowTile.y);
+  // Barley on the same tile, same season.
+  const sb = farmSim.sowAt(sowTile.x, sowTile.y, 'crop', { variety: 'barley', cultivated: true });
+  let barleyGrowth = -1;
+  let barleyHarvest = null;
+  if (sb) {
+    farmSim.advanceToDay(matureDay + 2, 0, 0);
+    const pb = farmSim.plantAt(sowTile.x, sowTile.y);
+    barleyGrowth = pb ? pb.growth - 0.05 : -1;
+    let bMature = 0;
+    for (let d = matureDay + 3; d <= matureDay + 25 && !bMature; d++) {
+      farmSim.advanceToDay(d, 0, 0);
+      const p = farmSim.plantAt(sowTile.x, sowTile.y);
+      if (p && p.stage === 'mature') bMature = d;
+    }
+    if (bMature) barleyHarvest = farmSim.harvestAt(sowTile.x, sowTile.y);
+  }
+  barleyOk = wheatGrowth > 0 && barleyGrowth > wheatGrowth && wheatHarvest?.food === 9 && barleyHarvest?.food === 8;
+  barleyDetail = { ...barleyDetail, wheatStage, wheatGrowth: +wheatGrowth.toFixed(3), barleyGrowth: +barleyGrowth.toFixed(3), wheatHarvest, barleyHarvest };
+}
+check('barley grows faster than wheat but yields less; cultivated wheat yields 9', barleyOk, barleyDetail);
+// A wild crop yields 6 (wheat) — the field is the point.
+let wildOk = false;
+let wildDetail = {};
+{
+  const wSim = new S.Sim(42);
+  wSim.advanceToDay(1, 0, 0);
+  let wildTile = null;
+  outer5: for (let y = SY0; y <= SY1; y++) {
+    for (let x = SX0; x <= SX1; x++) {
+      const p = wSim.plantAt(x, y);
+      if (p && p.kind === 'crop' && p.stage === 'mature' && !p.cultivated && p.variety === 'wheat') { wildTile = { x, y }; break outer5; }
+    }
+  }
+  if (wildTile) {
+    const yld = wSim.harvestAt(wildTile.x, wildTile.y);
+    wildOk = yld?.food === 6 && yld?.kind === 'crop' && yld?.variety === 'wheat';
+    wildDetail = { wildTile, yld };
+  }
+}
+check('a wild mature wheat crop yields 6 food', wildOk, wildDetail);
+// Fruit: a wild cherry fruits in Summer; picking it empties
+// it for ~25 days, then it fruits again.
+let fruitOk = false;
+let fruitDetail = {};
+{
+  const fSim = new S.Sim(42);
+  fSim.advanceToDay(5, 0, 0); // Summer
+  let cherry = null;
+  outer6: for (let y = SY0; y <= SY1; y++) {
+    for (let x = SX0; x <= SX1; x++) {
+      const p = fSim.plantAt(x, y);
+      if (p && p.kind === 'tree' && p.stage === 'mature' && p.species === 'cherry') { cherry = { x, y }; break outer6; }
+    }
+  }
+  if (cherry) {
+    const first = fSim.pickFruitAt(cherry.x, cherry.y);
+    const again = fSim.pickFruitAt(cherry.x, cherry.y);
+    fSim.advanceToDay(30, 0, 0); // 25 days later, still Summer
+    const regrown = fSim.pickFruitAt(cherry.x, cherry.y);
+    fruitOk = first?.food === 4 && first?.species === 'cherry' && again === null && regrown?.food === 4;
+    fruitDetail = { cherry, first, again, regrown };
+  } else {
+    fruitDetail = { cherry: null, note: 'no mature cherry in the 96x96 window on day 5' };
+  }
+}
+check('wild cherry fruits 4 in Summer, regrows after 25 days', fruitOk, fruitDetail);
+// A cultivated apple, sown and grown, yields 8 in Autumn.
+let orchardOk = false;
+let orchardDetail = {};
+{
+  const oSim = new S.Sim(42);
+  oSim.advanceToDay(1, 0, 0);
+  let orchTile = null;
+  let bestOMoist = 0;
+  for (let y = SY0; y <= SY1; y++) {
+    for (let x = SX0; x <= SX1; x++) {
+      const b = W.biomeAt(x, y, 42);
+      if (b !== 'forest' && b !== 'denseForest' && b !== 'grassland') continue;
+      if (oSim.plantAt(x, y)) continue;
+      const m = oSim.soilAt(x, y).moisture;
+      if (m > bestOMoist) { bestOMoist = m; orchTile = { x, y }; }
+    }
+  }
+  if (orchTile) {
+    const sown = oSim.sowAt(orchTile.x, orchTile.y, 'tree', { species: 'apple', cultivated: true });
+    let matureDay = 0;
+    for (let d = 2; d <= 60 && !matureDay; d++) {
+      oSim.advanceToDay(d, 0, 0);
+      const p = oSim.plantAt(orchTile.x, orchTile.y);
+      if (p && p.stage === 'mature') matureDay = d;
+    }
+    let picked = null;
+    if (matureDay) {
+      // Autumn starts day 31; an apple fruits in Autumn.
+      if (matureDay < 31) oSim.advanceToDay(31, 0, 0);
+      picked = oSim.pickFruitAt(orchTile.x, orchTile.y);
+    }
+    orchardOk = !!sown && matureDay > 0 && picked?.food === 8 && picked?.species === 'apple';
+    orchardDetail = { orchTile, bestOMoist: +bestOMoist.toFixed(3), matureDay, picked };
+  }
+}
+check('a cultivated apple tree grows and fruits 8 in Autumn', orchardOk, orchardDetail);
+
 // Region stats: plants, rain and deposits all present after 10 days.
 const statsSim = new S.Sim(42);
 statsSim.advanceToDay(10, 0, 0);
@@ -550,6 +704,15 @@ const tA = K.makeTraits(W.mulberry32(42));
 const tB = K.makeTraits(W.mulberry32(42));
 const tC = K.makeTraits(W.mulberry32(99));
 check('traits are deterministic per seed and differ across seeds', JSON.stringify(tA) === JSON.stringify(tB) && JSON.stringify(tA) !== JSON.stringify(tC), { tA, tC });
+// Farming is a discovery like any other: observed, then
+// experimented with, with no prerequisite — a person who
+// notices wild grain can try planting it.
+const kFarm = new K.Knowledge();
+check('farming is a discovery with no prerequisite', kFarm.observe('farming') && kFarm.levelOf('farming') === 1, {});
+const kFarmPre = new K.Knowledge();
+kFarmPre.observe('farming');
+const attFarm = kFarmPre.attempt('farming', traitsMid, 0, W.mulberry32(11));
+check('a farming experiment moves Observed forward (to Experimented or Discovered)', attFarm.level >= 2, { attFarm });
 
 // — 13. People: needs, brain and fire, deterministic on fixed dt. —
 //
@@ -637,6 +800,24 @@ const before = ppD.personDetail(0)?.needs;
 for (let f = 0; f < 600; f++) ppD.update(1 / 60, 6, 1, 12 * 60);
 const after = ppD.personDetail(0)?.needs;
 check('needs fall over game time and nobody starves in an hour', after && before && after.hunger < before.hunger && after.thirst < before.thirst && after.health > 90 && ppD.bones.length === 0, { before, after, bones: ppD.bones.length });
+// Farming respects temperature: a farmer on warm ground
+// tills a field, a farmer on freezing ground does not waste
+// seed — the field spot needs 0.4 or warmer.
+function fieldForms(temp) {
+  const w = stubWorld(42);
+  w.temperatureAt = () => temp;
+  const pp = new P.People(42, w, 0, 0, true);
+  const p = pp.people[0];
+  pp.setPersonKnowledge(p.id, 'farming', 3);
+  pp.setPersonSeeds(p.id, 5, 0);
+  pp.setPersonNeeds(p.id, { hunger: 90, thirst: 90, energy: 90, warmth: 80, health: 100 });
+  pp.directPerson(p.id, p.homeX, p.homeY);
+  for (let f = 0; f < 1200; f++) pp.update(1 / 60, 6, 1, 12 * 60);
+  return pp.farmSummary().fields.length;
+}
+const warmFields = fieldForms(0.6);
+const coldFields = fieldForms(0.1);
+check('a farmer tills a field on warm ground but not on freezing ground', warmFields >= 1 && coldFields === 0, { warm: warmFields, cold: coldFields });
 
 const simFails = results.filter((r) => !r.ok).length;
 console.log(`\n${results.length - simFails}/${results.length} seed checks passed (incl. sim)`);
