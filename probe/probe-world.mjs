@@ -891,37 +891,61 @@ const URL = 'http://localhost:8903/';
   });
   check('water animates: pixels change between frames on a river', waterAnim.changed > 200, { waterAnim });
 
-  // The sun is a sky object in world space, NOT glued to the
-  // viewport: panning slides it across the screen (and can
-  // carry it off it), zooming moves it too, and panning back
-  // returns it to the same spot. The moon likewise at night.
-  await page.evaluate(() => { window.__lr.closeMap(); window.__lr.setTime(12 * 60); window.__lr.setZoom(1); });
+  // The sun is a WORLD object (parallax 1.0), not glued to the
+  // viewport: panning N tiles moves it N tiles' worth of screen
+  // px, exactly like the terrain, and an ordinary pan carries
+  // it fully off the screen; panning back returns it. Zooming
+  // moves it with the world but never moves it in world tiles.
+  // The moon likewise at night. Light levels and shadows are
+  // covered by the day/night checks above and must not move.
+  await page.evaluate(() => { window.__lr.closeMap(); window.__lr.setTime(12 * 60); window.__lr.setZoom(1); window.__lr.pause(); const sc = window.__lr.startCenter(); window.__lr.panTo(sc.x, sc.y); });
   await sleep(300);
   const cam0 = await page.evaluate(() => window.__lr.camera());
   const sunA = await page.evaluate(() => window.__lr.sunScreen());
-  await page.evaluate((c) => window.__lr.panTo(c.x + 40, c.y + 25), cam0);
+  const sunW0 = await page.evaluate(() => window.__lr.sunWorld());
+  check('the sun is visible from the spawn at noon', sunA.visible && sunA.x >= 0 && sunA.x <= 390 && sunA.y >= 0 && sunA.y <= 844, { sunA, sunW0 });
+  await page.evaluate((c) => window.__lr.panTo(c.x + 10, c.y), cam0);
   await sleep(300);
   const sunB = await page.evaluate(() => window.__lr.sunScreen());
-  await page.evaluate(() => window.__lr.setZoom(2));
+  const sunMoved10 = Math.hypot(sunB.x - sunA.x, sunB.y - sunA.y);
+  check('panning 10 tiles moves the sun 10 tiles of screen px (320 at zoom 1)', sunA.visible && Math.abs(sunMoved10 - 320) < 25, { sunA, sunB, sunMoved10: +sunMoved10.toFixed(1) });
+  await page.evaluate((c) => window.__lr.panTo(c.x + 20, c.y), cam0);
   await sleep(300);
   const sunC = await page.evaluate(() => window.__lr.sunScreen());
+  const sunOff = sunC.x < 0 || sunC.x > 390 || sunC.y < 0 || sunC.y > 844;
+  check('a 20-tile pan carries the sun fully off-screen', sunC.visible && sunOff, { sunC, sunOff });
+  await page.evaluate((c) => { window.__lr.panTo(c.x, c.y); window.__lr.setZoom(2); }, cam0);
+  await sleep(300);
+  const sunD = await page.evaluate(() => window.__lr.sunScreen());
+  const sunW1 = await page.evaluate(() => window.__lr.sunWorld());
+  const sunZoomMoved = Math.hypot(sunD.x - sunA.x, sunD.y - sunA.y);
+  const sunWorldFixed = Math.hypot(sunW1.x - sunW0.x, sunW1.y - sunW0.y);
+  check('zooming moves the sun on screen but never in world tiles', sunZoomMoved > 50 && sunWorldFixed < 0.01, { sunD, sunW0, sunW1, sunZoomMoved: +sunZoomMoved.toFixed(1), sunWorldFixed: +sunWorldFixed.toFixed(3) });
   await page.evaluate((c) => { window.__lr.setZoom(1); window.__lr.panTo(c.x, c.y); }, cam0);
   await sleep(300);
   const sunBack = await page.evaluate(() => window.__lr.sunScreen());
-  const sunMoved = Math.hypot(sunB.x - sunA.x, sunB.y - sunA.y);
-  const sunZoomMoved = Math.hypot(sunC.x - sunB.x, sunC.y - sunB.y);
   const sunReturned = Math.hypot(sunBack.x - sunA.x, sunBack.y - sunA.y);
-  check('the sun moves with the world: panning 40 tiles slides it, zooming moves it, panning back returns it', sunA.visible && sunMoved > 100 && sunZoomMoved > 50 && sunReturned < 1, { sunA, sunB, sunC, sunBack, sunMoved: +sunMoved.toFixed(1), sunZoomMoved: +sunZoomMoved.toFixed(1), sunReturned: +sunReturned.toFixed(1) });
-  await page.evaluate(() => { window.__lr.setTime(0); window.__lr.setZoom(1); });
+  check('panning back returns the sun to the same spot', sunReturned < 1, { sunBack, sunReturned: +sunReturned.toFixed(1) });
+  await page.evaluate(() => { window.__lr.setTime(0); window.__lr.setZoom(1); const sc = window.__lr.startCenter(); window.__lr.panTo(sc.x, sc.y); });
   await sleep(300);
   const camM = await page.evaluate(() => window.__lr.camera());
   const moonA = await page.evaluate(() => window.__lr.moonScreen());
-  await page.evaluate((c) => window.__lr.panTo(c.x - 30, c.y - 20), camM);
+  const moonW0 = await page.evaluate(() => window.__lr.moonWorld());
+  check('the moon is visible from the spawn at midnight', moonA.visible && moonA.x >= 0 && moonA.x <= 390 && moonA.y >= 0 && moonA.y <= 844, { moonA, moonW0 });
+  await page.evaluate((c) => window.__lr.panTo(c.x + 10, c.y), camM);
   await sleep(300);
   const moonB = await page.evaluate(() => window.__lr.moonScreen());
+  const moonMoved10 = Math.hypot(moonB.x - moonA.x, moonB.y - moonA.y);
+  check('panning 10 tiles moves the moon 320 screen px too', moonA.visible && Math.abs(moonMoved10 - 320) < 25, { moonA, moonB, moonMoved10: +moonMoved10.toFixed(1) });
+  await page.evaluate((c) => window.__lr.panTo(c.x + 20, c.y), camM);
+  await sleep(300);
+  const moonC = await page.evaluate(() => window.__lr.moonScreen());
+  const moonOff = moonC.x < 0 || moonC.x > 390 || moonC.y < 0 || moonC.y > 844;
+  check('a 20-tile pan carries the moon fully off-screen', moonC.visible && moonOff, { moonC, moonOff });
   await page.evaluate((c) => window.__lr.panTo(c.x, c.y), camM);
-  const moonMoved = Math.hypot(moonB.x - moonA.x, moonB.y - moonA.y);
-  check('the moon moves with the world too', moonA.visible && moonMoved > 100, { moonA, moonB, moonMoved: +moonMoved.toFixed(1) });
+  const moonBack = await page.evaluate(() => window.__lr.moonScreen());
+  const moonReturned = Math.hypot(moonBack.x - moonA.x, moonBack.y - moonA.y);
+  check('panning back returns the moon', moonReturned < 1, { moonBack, moonReturned: +moonReturned.toFixed(1) });
 
   // Wind: trees and grass sway — the field is seeded and
   // gusty, the whole forest leans one way in a gust, and

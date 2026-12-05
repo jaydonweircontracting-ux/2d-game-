@@ -100,13 +100,21 @@ let world = new World(seedFromUrl() ?? Math.floor(Math.random() * 2147483647));
 // water and deposits, ticked one game-day at a time.
 let sim = new Sim(world.seed);
 let camera = world.startCenter();
-// Sky anchor: the camera position the sun and moon are hung
-// from. The bodies sit in sky space with slow parallax against
-// it (see drawSkyBodies), so panning away moves them across
-// the screen and can carry them off it; panning back brings
-// them back. Reset whenever the world (and camera) resets.
+// Sky anchor: the world point the sun and moon arc over —
+// the world's start centre, so their position is
+// deterministic from the time of day and the seed. The bodies
+// are world objects (parallax 1.0): panning slides them
+// exactly like the terrain, and they scroll off the screen
+// like everything else; panning back brings them back. Reset
+// whenever the world (and camera) resets.
 let skyRef = world.startCenter();
-const SKY_PARALLAX = 0.25;
+// The daily arc, in world tiles: the sun rises in the east,
+// crosses over the anchor at noon, and sets in the west —
+// small enough that the sun is visible from the anchor
+// through the day, big enough to read as an arc across
+// the sky.
+const SKY_ARC_W = 14; // tiles, east-west
+const SKY_ARC_H = 20; // tiles, up-down
 
 // — Zoom: 0.5x (whole landscape) to 3x (ground detail). The
 // world is drawn at TILE * zoom screen pixels per tile; the
@@ -359,23 +367,33 @@ function plantSprite(
 
 // — The sky: sun, moon and stars. —
 //
-// The sun and moon are bodies in sky space, not glued to the
+// The sun and moon are world objects, not glued to the
 // viewport. Each has an arc position from the clock (time.ts:
 // east at dawn, overhead at noon, west at dusk) hung from the
-// sky anchor with slow parallax (0.25): panning the camera
-// slides them across the screen — 40 tiles moves them ~320 px
-// at zoom 1 — and a long pan can carry them off the screen
-// entirely; panning back brings them back. Zooming scales
-// their offset from the anchor and their disc, like any world
-// object. The light level and shadows are driven by the same
-// clock and do not move. Stars stay viewport-locked: they are
-// at infinity, so the world sliding beneath them is correct.
-/** Arc position (0..1 fractions) -> screen px, with parallax. */
+// sky anchor in world tiles: panning the camera slides them
+// exactly like the terrain — 10 tiles of pan moves them 10
+// tiles' worth of screen px, and an ordinary pan carries
+// them off the screen entirely; panning back brings them
+// back. Zooming moves them with the world too. The light
+// level and shadows are driven by the same clock and do not
+// move. Stars stay viewport-locked: they are at infinity, so
+// the world sliding beneath them is correct.
+/** Arc position (0..1 fractions) -> world tiles, hung from the sky anchor. */
+function skyWorldPos(pos: { x: number; y: number }): { x: number; y: number } {
+  return {
+    x: skyRef.x + (pos.x - 0.5) * SKY_ARC_W,
+    y: skyRef.y + (pos.y - 0.5) * SKY_ARC_H,
+  };
+}
+
+/** Arc position (0..1 fractions) -> screen px, world-anchored:
+ * the body moves exactly like the terrain when panning or zooming. */
 function skyScreenPos(pos: { x: number; y: number }): { x: number; y: number } {
   const s = TILE * zoom;
+  const w = skyWorldPos(pos);
   return {
-    x: pos.x * viewW - (camera.x - skyRef.x) * s * SKY_PARALLAX,
-    y: pos.y * viewH - (camera.y - skyRef.y) * s * SKY_PARALLAX,
+    x: (w.x - camera.x) * s + viewW / 2,
+    y: (w.y - camera.y) * s + viewH / 2,
   };
 }
 
@@ -1217,10 +1235,20 @@ function advanceDays(n: number): void {
     const p = skyScreenPos(s);
     return { x: +p.x.toFixed(1), y: +p.y.toFixed(1), visible: s.visible };
   },
+  sunWorld: () => {
+    const s = sunPosition(minutesOfDay);
+    const w = skyWorldPos(s);
+    return { x: +w.x.toFixed(2), y: +w.y.toFixed(2), visible: s.visible };
+  },
   moonScreen: () => {
     const m = moonPosition(minutesOfDay);
     const p = skyScreenPos(m);
     return { x: +p.x.toFixed(1), y: +p.y.toFixed(1), visible: m.visible };
+  },
+  moonWorld: () => {
+    const m = moonPosition(minutesOfDay);
+    const w = skyWorldPos(m);
+    return { x: +w.x.toFixed(2), y: +w.y.toFixed(2), visible: m.visible };
   },
   // Sky effects (golden-hour beams, night fireflies/vignette).
   skyFx: () => skyFxNow(),
