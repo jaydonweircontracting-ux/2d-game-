@@ -43,7 +43,7 @@ import {
   elementBySymbol,
   pickElement,
 } from './elements';
-import type { ElementDef, BiomeGate } from './elements';
+import type { ElementDef, BiomeGate, AbundanceTier } from './elements';
 
 // Re-exported so the Node seed test can read the table through
 // the same bundle as the world module.
@@ -413,6 +413,49 @@ export function rockLayerAt(x: number, y: number, seed: number): RockLayer {
   if (e > 0.48) return 'sandstone';
   if (e > SEA_LEVEL + 0.05) return 'clay';
   return 'topsoil';
+}
+
+// — Geological regions —
+//
+// The world is divided into broad geological regions (~125 tiles
+// across, seeded): each region has an id and a mineral richness
+// that scales how much ore its deposits hold. Different regions
+// hold different amounts — and, through the host-rock gates,
+// different mixes — of resources.
+
+export interface GeoRegion {
+  /** 0..7, a coarse seeded region id. */
+  id: number;
+  /** 0.6..1.4: how much ore this region's deposits hold. */
+  richness: number;
+}
+
+export function geoRegionAt(x: number, y: number, seed: number): GeoRegion {
+  const id = Math.floor(valueNoise(x * 0.008 + 3.7, y * 0.008 + 9.1, seed ^ 0x6e0) * 8);
+  const richness = 0.6 + 0.8 * fbm(x * 0.01 + 1.9, y * 0.01 + 4.4, seed ^ 0x6e1, 2);
+  return { id, richness };
+}
+
+/** How much ore a deposit tile holds (units), 0 where there is
+ * no deposit. Pure function of (seed, x, y): base amount by
+ * abundance tier, scaled by the geological region's richness
+ * and a per-tile hash. Extraction state lives in the sim, not
+ * here — this is always the full, untouched amount. */
+export function depositAmountAt(x: number, y: number, seed: number): number {
+  const sym = elementAt(x, y, seed);
+  if (!sym) return 0;
+  const def = elementBySymbol(sym);
+  if (!def) return 0;
+  const base: Record<AbundanceTier, number> = {
+    abundant: 350,
+    common: 140,
+    uncommon: 55,
+    rare: 18,
+    trace: 0,
+    none: 0,
+  };
+  const { richness } = geoRegionAt(x, y, seed);
+  return Math.round(base[def.tier] * richness * (0.7 + 0.6 * hash2(x, y, seed ^ 0xa904)));
 }
 
 // — Elements: the full periodic table as world deposits —

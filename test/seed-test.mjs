@@ -216,6 +216,175 @@ const minDeposit = Math.min(...W.DEPOSIT_ELEMENTS.map((d) => stats.elements[d.sy
 check('rarest deposit element still appears', minDeposit >= 1, { minDeposit });
 check('element table is the full 118', W.ELEMENTS.length === 118, { elements: W.ELEMENTS.length });
 
-const fails = results.filter((r) => !r.ok).length;
-console.log(`\n${results.length - fails}/${results.length} seed checks passed`);
-process.exit(fails ? 1 : 0);
+// — 9. World simulation: plants, soil, water, geology. —
+//
+// The sim bundle is separate (src/sim.ts imports world.ts and
+// time.ts). Same seed + same ticks = identical sim state;
+// different seeds = different ecosystems, vegetation and minerals.
+const { build: buildSim } = require('esbuild');
+await buildSim({ entryPoints: ['src/sim.ts'], bundle: true, format: 'esm', outfile: '/tmp/lr-sim-test.mjs', logLevel: 'silent' });
+const S = await import('/tmp/lr-sim-test.mjs');
+
+// Digest a region's living state: plant kind+stage+growth and
+// soil moisture/fertility per tile, deposit units left.
+function simDigest(sim, x0, y0, x1, y1) {
+  const parts = [];
+  for (let y = y0; y <= y1; y++) {
+    for (let x = x0; x <= x1; x++) {
+      const p = sim.plantAt(x, y);
+      const s = sim.soilAt(x, y);
+      const d = sim.depositRemainingAt(x, y);
+      parts.push(
+        `${p ? p.kind[0] + p.stage[0] + p.growth.toFixed(2) : '--'}:${s.moisture.toFixed(3)}:${s.fertility.toFixed(3)}:${d ?? '-'}`,
+      );
+    }
+  }
+  return parts.join('|');
+}
+
+const SX0 = -48, SY0 = -48, SX1 = 47, SY1 = 47; // 96x96, inside the 7x7 active set around (0,0)
+const simA = new S.Sim(42);
+const simB = new S.Sim(42);
+simA.advanceToDay(10, 0, 0);
+simB.advanceToDay(10, 0, 0);
+const digA = simDigest(simA, SX0, SY0, SX1, SY1);
+const digB = simDigest(simB, SX0, SY0, SX1, SY1);
+check('same seed + same ticks: identical sim state', digA === digB, { len: digA.length });
+const simC = new S.Sim(99);
+simC.advanceToDay(10, 0, 0);
+const digC = simDigest(simC, SX0, SY0, SX1, SY1);
+let simDiff = 0;
+const pa = digA.split('|');
+const pc = digC.split('|');
+for (let i = 0; i < pa.length; i++) if (pa[i] !== pc[i]) simDiff++;
+check('different seed: genuinely different ecosystem (sim state differs)', simDiff / pa.length > 0.1, { frac: +(simDiff / pa.length).toFixed(3) });
+
+// A young tree in wet ground grows into a mature tree.
+const growSim = new S.Sim(42);
+growSim.advanceToDay(1, 0, 0);
+let growTile = null;
+let bestMoisture = 0;
+for (let y = SY0; y <= SY1; y++) {
+  for (let x = SX0; x <= SX1; x++) {
+    const p = growSim.plantAt(x, y);
+    if (!p || p.kind !== 'tree' || p.stage === 'mature') continue;
+    if (W.temperatureAt(x, y, 42) < 0.35) continue; // warm enough to grow
+    const m = growSim.soilAt(x, y).moisture;
+    if (m > bestMoisture) { bestMoisture = m; growTile = { x, y, growth: p.growth, stage: p.stage }; }
+  }
+}
+let grew = false;
+let growDetail = { growTile, bestMoisture: +bestMoisture.toFixed(3) };
+if (growTile) {
+  growSim.advanceToDay(41, 0, 0);
+  const after = growSim.plantAt(growTile.x, growTile.y);
+  grew = !!after && (after.stage === 'mature' || after.growth > growTile.growth + 0.3);
+  growDetail = { ...growDetail, before: growTile, after: after ? { stage: after.stage, growth: +after.growth.toFixed(3) } : null };
+}
+check('a young tree grows into a mature tree over 40 days', grew, growDetail);
+
+// Rain raises soil moisture: walk forward day by day and, on
+// the first day that rains on a chunk with a bare, mid-moisture
+// tile in it, watch that tile across the rain day.
+const rainSim = new S.Sim(42);
+let rainDay = 0;
+let rainTile = null;
+for (let d = 2; d <= 11 && !rainTile; d++) {
+  rainSim.advanceToDay(d - 1, 0, 0);
+  for (let cy = -3; cy <= 3 && !rainTile; cy++) {
+    for (let cx = -3; cx <= 3 && !rainTile; cx++) {
+      if (!rainSim.rainOn(d, cx, cy)) continue;
+      for (let y = cy * 16; y < cy * 16 + 16 && !rainTile; y++) {
+        for (let x = cx * 16; x < cx * 16 + 16; x++) {
+          if (W.elevationAt(x, y, 42) < W.SEA_LEVEL) continue;
+          if (rainSim.plantAt(x, y)) continue; // no plant drinking
+          const m = rainSim.soilAt(x, y).moisture;
+          if (m > 0.15 && m < 0.75) { rainTile = { x, y, before: m }; rainDay = d; }
+        }
+      }
+    }
+  }
+}
+let rainRose = false;
+let rainDetail = { rainDay, rainTile };
+if (rainTile) {
+  rainSim.advanceToDay(rainDay, 0, 0);
+  const after = rainSim.soilAt(rainTile.x, rainTile.y).moisture;
+  rainRose = after > rainTile.before + 0.1;
+  rainDetail = { ...rainDetail, tile: { ...rainTile, before: +rainTile.before.toFixed(3) }, after: +after.toFixed(3) };
+}
+check('rain raises soil moisture on a rain day', rainRose, rainDetail);
+
+// A dying plant returns nutrients: watch a wild crop until it
+// dies and compare fertility the day it dies vs the day before.
+const cropSim = new S.Sim(42);
+cropSim.advanceToDay(1, 0, 0);
+let cropTile = null;
+outer2: for (let y = SY0; y <= SY1; y++) {
+  for (let x = SX0; x <= SX1; x++) {
+    const p = cropSim.plantAt(x, y);
+    if (p && p.kind === 'crop') { cropTile = { x, y }; break outer2; }
+  }
+}
+let fertilityRose = false;
+let cropDetail = { cropTile };
+if (cropTile) {
+  let prevFert = cropSim.soilAt(cropTile.x, cropTile.y).fertility;
+  for (let d = 2; d <= 40; d++) {
+    cropSim.advanceToDay(d, 0, 0);
+    const p = cropSim.plantAt(cropTile.x, cropTile.y);
+    const fert = cropSim.soilAt(cropTile.x, cropTile.y).fertility;
+    if (p && p.stage === 'dead') {
+      fertilityRose = fert > prevFert + 0.05;
+      cropDetail = { ...cropDetail, diedOnDay: d, prevFert: +prevFert.toFixed(3), fert: +fert.toFixed(3) };
+      break;
+    }
+    prevFert = fert;
+  }
+}
+check('a dying plant returns nutrients to the soil', fertilityRose, cropDetail);
+
+// Deposits hold amounts and deplete when extracted.
+const depSim = new S.Sim(42);
+depSim.advanceToDay(1, 0, 0);
+let depTile = null;
+outer3: for (let y = SY0; y <= SY1; y++) {
+  for (let x = SX0; x <= SX1; x++) {
+    if (W.elementAt(x, y, 42)) { depTile = { x, y, element: W.elementAt(x, y, 42) }; break outer3; }
+  }
+}
+let depOk = false;
+let depDetail = { depTile };
+if (depTile) {
+  const full = depSim.depositRemainingAt(depTile.x, depTile.y);
+  const half = depSim.extractAt(depTile.x, depTile.y, Math.floor(full / 2));
+  const rest = depSim.extractAt(depTile.x, depTile.y, 99999);
+  const gone = depSim.simElementAt(depTile.x, depTile.y);
+  const staticStill = W.elementAt(depTile.x, depTile.y, 42);
+  depOk = full > 0 && half.extracted === Math.floor(full / 2) && half.remaining === full - half.extracted &&
+    rest.extracted === half.remaining && rest.remaining === 0 && gone === null && staticStill === depTile.element;
+  depDetail = { ...depDetail, full, half, rest, gone, staticStill };
+}
+check('a deposit depletes when extracted, and reads as gone', depOk, depDetail);
+
+// Region stats: plants, rain and deposits all present after 10 days.
+const statsSim = new S.Sim(42);
+statsSim.advanceToDay(10, 0, 0);
+const st = statsSim.stats(SX0, SY0, SX1, SY1);
+const plantTotal = Object.values(st.plants).reduce((a, b) => a + b, 0);
+check('sim stats: plants, rain days and deposits after 10 days', plantTotal > 100 && st.rainDays > 0 && st.depositsLeft > 0 && st.avgMoisture > 0.1 && st.avgMoisture < 0.9, { plants: st.plants, kinds: st.kinds, rainDays: st.rainDays, depositsLeft: st.depositsLeft, avgMoisture: +st.avgMoisture.toFixed(3), avgFertility: +st.avgFertility.toFixed(3) });
+
+// Geological regions vary: richness is not one flat number.
+let minRich = 2, maxRich = 0;
+for (let y = SY0; y <= SY1; y += 8) {
+  for (let x = SX0; x <= SX1; x += 8) {
+    const r = S.geoRegionAt(x, y, 42).richness;
+    if (r < minRich) minRich = r;
+    if (r > maxRich) maxRich = r;
+  }
+}
+check('geological regions vary in richness', maxRich - minRich > 0.2, { minRich: +minRich.toFixed(3), maxRich: +maxRich.toFixed(3) });
+
+const simFails = results.filter((r) => !r.ok).length;
+console.log(`\n${results.length - simFails}/${results.length} seed checks passed (incl. sim)`);
+process.exit(simFails ? 1 : 0);

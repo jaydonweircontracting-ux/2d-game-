@@ -330,6 +330,183 @@ const URL = 'http://localhost:8903/';
   await tapButton(page, 'map-close');
   await sleep(200);
 
+  // — World simulation: plants, soil, water, geology. —
+  // The clock is paused at noon; advance the sim by whole days.
+  const simBoot = await page.evaluate(() => {
+    let tree = null;
+    outer: for (let y = -64; y < 64; y += 2) {
+      for (let x = -64; x < 64; x += 2) {
+        if (window.__lr.tileAt(x, y) === 'tree') { tree = window.__lr.plantAt(x, y); if (tree) break outer; }
+      }
+    }
+    return { day: window.__lr.simDay(), tree };
+  });
+  check('the sim boots on day 1 with real plants on tree tiles', simBoot.day === 1 && simBoot.tree && simBoot.tree.kind === 'tree', { simBoot });
+
+  // A young tree in wet, warm ground grows into a mature tree.
+  // NB: the sim only ticks the active window around the camera
+  // (start chunk 6,0 -> tiles x 48..159, y -48..63), so every
+  // check below scans that window, not the origin.
+  const growth = await page.evaluate(() => {
+    let best = null;
+    let bestM = 0;
+    for (let y = -40; y < 56; y++) {
+      for (let x = 56; x < 152; x++) {
+        const p = window.__lr.plantAt(x, y);
+        if (!p || p.kind !== 'tree' || p.stage === 'mature') continue;
+        if (window.__lr.temperature(x, y) < 0.35) continue;
+        const m = window.__lr.soilAt(x, y).moisture;
+        if (m > bestM) { bestM = m; best = { x, y, growth: p.growth, stage: p.stage }; }
+      }
+    }
+    if (!best) return null;
+    window.__lr.advanceDays(40);
+    const after = window.__lr.plantAt(best.x, best.y);
+    return { best, bestM: +bestM.toFixed(3), after: after ? { stage: after.stage, growth: +after.growth.toFixed(3) } : null };
+  });
+  check('a young tree grows into a mature tree over 40 days', growth && growth.after && (growth.after.stage === 'mature' || growth.after.growth > growth.best.growth + 0.3), { growth });
+
+  // Rain, soil and death over time, measured on region stats.
+  const simStats = await page.evaluate(() => {
+    const before = window.__lr.simStats(48, -48, 159, 63);
+    window.__lr.advanceDays(30);
+    const after = window.__lr.simStats(48, -48, 159, 63);
+    return { before, after };
+  });
+  const deadAfter = simStats.after.plants.dead;
+  const matureBefore = simStats.before.plants.mature;
+  const matureAfter = simStats.after.plants.mature;
+  check('rain falls and plants die and regrow over 30 days', simStats.after.rainDays > 20 && deadAfter > 0 && matureAfter > 0, { rainDays: simStats.after.rainDays, dead: deadAfter, matureBefore, matureAfter, avgMoisture: +simStats.after.avgMoisture.toFixed(3), avgFertility: +simStats.after.avgFertility.toFixed(3) });
+
+  // Soil moisture moves with the weather, not just with the clock.
+  const soilMove = await page.evaluate(() => {
+    // Find a rain day in the next 10 days for a chunk near the view, then watch a bare tile across it.
+    let found = null;
+    for (let d = window.__lr.simDay() + 1; d <= window.__lr.simDay() + 10 && !found; d++) {
+      for (let cy = -3; cy <= 3 && !found; cy++) {
+        for (let cx = 3; cx <= 9 && !found; cx++) {
+          if (!window.__lr.rainOn(d, cx, cy)) continue;
+          for (let y = cy * 16; y < cy * 16 + 16 && !found; y++) {
+            for (let x = cx * 16; x < cx * 16 + 16; x++) {
+              if (window.__lr.elevation(x, y) < window.__lr.seaLevel()) continue;
+              if (window.__lr.plantAt(x, y)) continue;
+              const m = window.__lr.soilAt(x, y).moisture;
+              if (m > 0.15 && m < 0.75) found = { day: d, x, y, before: m };
+            }
+          }
+        }
+      }
+    }
+    if (!found) return null;
+    const target = found.day;
+    while (window.__lr.simDay() < target - 1) window.__lr.advanceDays(1);
+    const before = window.__lr.soilAt(found.x, found.y).moisture;
+    window.__lr.advanceDays(1);
+    const after = window.__lr.soilAt(found.x, found.y).moisture;
+    return { found, before: +before.toFixed(3), after: +after.toFixed(3) };
+  });
+  check('rain raises soil moisture on a rain day', soilMove && soilMove.after > soilMove.before + 0.1, { soilMove });
+
+  // Deposits hold ore and deplete when extracted.
+  const dep = await page.evaluate(() => {
+    const deps = window.__lr.depositsIn(-64, -64, 63, 63);
+    if (!deps.length) return null;
+    const d = deps[0];
+    const full = window.__lr.depositRemaining(d.x, d.y);
+    const half = window.__lr.extractAt(d.x, d.y, Math.floor(full / 2));
+    const rest = window.__lr.extractAt(d.x, d.y, 99999);
+    return { d, full, half, rest, gone: window.__lr.simElementAt(d.x, d.y) };
+  });
+  check('a deposit depletes when extracted and reads as gone', dep && dep.full > 0 && dep.half.extracted === Math.floor(dep.full / 2) && dep.rest.remaining === 0 && dep.gone === null, { dep });
+
+  // Harvesting a mature tree yields wood and clears the ground.
+  const harvest = await page.evaluate(() => {
+    let tree = null;
+    for (let y = -40; y < 56 && !tree; y++) {
+      for (let x = 56; x < 152; x++) {
+        const p = window.__lr.plantAt(x, y);
+        if (p && p.kind === 'tree' && p.stage === 'mature') { tree = { x, y }; break; }
+      }
+    }
+    if (!tree) return null;
+    const yld = window.__lr.harvestAt(tree.x, tree.y);
+    return { tree, yld, after: window.__lr.plantAt(tree.x, tree.y) };
+  });
+  check('harvesting a mature tree yields wood and clears the ground', harvest && harvest.yld && harvest.yld.wood > 0 && harvest.after === null, { harvest });
+
+  // Materials: the common resources have simple properties.
+  const mats = await page.evaluate(() => ({
+    iron: window.__lr.materialInfo('iron'),
+    gold: window.__lr.materialInfo('gold'),
+    grain: window.__lr.materialInfo('grain'),
+    count: window.__lr.materialsList().length,
+    feMat: window.__lr.materialForElement('Fe'),
+    missing: window.__lr.materialInfo('unobtainium'),
+  }));
+  check('materials: iron, gold and grain have properties and refine paths', mats.iron && mats.iron.hardness === 5 && mats.iron.refine === 'iron-ingot' && mats.gold.value === 5 && mats.grain.category === 'organic' && mats.count > 20 && mats.feMat && mats.feMat.id === 'iron' && mats.missing === null, { iron: mats.iron, gold: mats.gold, grain: mats.grain, count: mats.count });
+
+  // Different seeds grow different vegetation.
+  const veg42 = await page.evaluate(() => window.__lr.simStats(48, -48, 159, 63));
+  await page.evaluate(() => window.__lr.setSeed(99));
+  const veg99 = await page.evaluate(() => window.__lr.simStats(48, -48, 159, 63));
+  await page.evaluate(() => window.__lr.setSeed(42));
+  check('different seeds grow different vegetation', JSON.stringify(veg42.kinds) !== JSON.stringify(veg99.kinds) || JSON.stringify(veg42.plants) !== JSON.stringify(veg99.plants), { veg42: veg42.kinds, veg99: veg99.kinds });
+  await page.evaluate(() => window.__lr.pause());
+
+  // The map inspect shows the living layer, not just the rock.
+  await tapButton(page, 'map-btn');
+  await sleep(300);
+  const mapTap = await page.evaluate(() => {
+    const c = document.getElementById('map-canvas');
+    const r = c.getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  });
+  await page.touchscreen.tap(mapTap.x, mapTap.y);
+  await sleep(200);
+  const inspectSim = await page.evaluate(() => window.__lr.mapInfo());
+  check('tapping the map shows plant, soil and rain state', inspectSim.includes('💧') && inspectSim.includes('🌿') && inspectSim.includes('🌱'), { inspectSim });
+  await tapButton(page, 'map-close');
+  await sleep(200);
+
+  // Dead plants are visible on the ground: after 60 days some
+  // short-lived plants have died — pan to one and look for dry
+  // brown stalks on screen.
+  await page.evaluate(() => window.__lr.advanceDays(60));
+  const deadPx = await page.evaluate(async () => {
+    const c = document.getElementById('game');
+    const ctx = c.getContext('2d');
+    // Find a dead ground plant near the start.
+    let tile = null;
+    const start = window.__lr.startCenter();
+    outer: for (let r = 0; r <= 120; r += 8) {
+      for (let y = start.y - r; y <= start.y + r; y += 4) {
+        for (let x = start.x - r; x <= start.x + r; x += 4) {
+          const p = window.__lr.plantAt(x, y);
+          // Dead stalks read brown on green grass; trees are excluded
+          // (their bare trunks draw differently).
+          if (p && p.stage === 'dead' && p.kind !== 'tree' && window.__lr.terrainAt(x, y) === 'grass') { tile = { x, y, kind: p.kind }; break outer; }
+        }
+      }
+    }
+    if (!tile) return { tile: null };
+    window.__lr.panTo(tile.x, tile.y);
+    await new Promise((r) => setTimeout(r, 300));
+    const d = ctx.getImageData(0, 0, c.width, c.height).data;
+    // Dead stalks are brown (138,106,58): scan the tile's screen area.
+    // panTo puts the tile's left/top edge at the view centre.
+    const cx0 = Math.round(c.width / 2);
+    const cy0 = Math.round(c.height / 2);
+    let brown = 0;
+    for (let py = cy0 - 8; py <= cy0 + 72; py += 2) {
+      for (let px = cx0 - 8; px <= cx0 + 72; px += 2) {
+        const i = (py * c.width + px) * 4;
+        if (Math.abs(d[i] - 138) <= 45 && Math.abs(d[i + 1] - 106) <= 45 && Math.abs(d[i + 2] - 58) <= 45) brown++;
+      }
+    }
+    return { tile, brown };
+  });
+  check('a dead plant shows as dry brown stalks on the ground', deadPx.tile && deadPx.brown > 2, { deadPx });
+
   // — Day and night: a real clock, sun and moon, light, shadows. —
   // Noon: full light, sun high and drawn on screen.
   await page.evaluate(() => { window.__lr.setTime(12 * 60); window.__lr.pause(); });

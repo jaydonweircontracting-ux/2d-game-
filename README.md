@@ -60,8 +60,51 @@ Seasons advance automatically every 30 days; the 🍂 button stays
 a manual override. Time never touches world data: the same seed
 still builds exactly the same land.
 
-No character, no simulation, no gameplay yet — those build on
-this foundation next. No save/load in this version.
+## World simulation: plants, soil, water, geology
+
+The world is alive now, on top of the generator and the clock
+(`src/sim.ts`, ticked one game-day at a time, regionally, never
+every frame):
+
+- **Plants** — trees, bushes, flowers, grass and wild grain
+  crops, each in stages seed → growing → mature → dead. Growth
+  reads soil moisture and fertility, sunlight (season) and
+  temperature (biome climate). Mature plants seed neighbours,
+  bare ground sprouts on its own, dead plants feed nutrients
+  back to the soil and clear after a few days. Stages are
+  visible: sprouts, half-grown trees, full canopies, bare dead
+  trunks and dry stalks.
+- **Soil + water** — every land tile carries moisture and
+  fertility. Rain (per chunk, from the rainfall field and the
+  season) soaks the ground; evaporation is moisture-limited, so
+  a dry spell thins soil over weeks instead of killing a forest
+  in days; rivers, lakes and wetlands keep their banks wet;
+  plants drink and eat as they grow; fertility drifts toward
+  the biome baseline.
+- **Geology** — eight geological regions per world, each with
+  its own richness (0.6–1.4×), set the size of every deposit.
+  Deposits hold a real amount of ore that `extractAt` depletes;
+  a mined-out deposit reads as gone on the map and in the
+  Elements overlay.
+- **Materials** (`src/materials.ts`) — ~40 common materials
+  (iron, copper, gold, silver, carbon, silicon, wood per
+  species, grain, fibre…) with hardness, density, value,
+  source and a refine path (iron → iron-ingot, grain → flour),
+  wired for future crafting. The 118-element table underneath
+  is unchanged: no atoms, no chemical reactions.
+- **Determinism** — the starting world is still a pure function
+  of the seed; the sim is deterministic given the same tick
+  sequence (same seed + same days = identical state), and
+  different seeds grow genuinely different ecosystems.
+
+Tap any tile on the world map to inspect it: plant kind,
+species and stage, soil moisture and fertility, rain today,
+and deposit remaining. Harvesting is modelled
+(`harvestAt`: a mature oak yields 12 wood and clears the
+ground) but has no gameplay UI yet — same for mining.
+
+No character, no animals, no civilisation yet — the sim is
+built to expand into those next. No save/load in this version.
 
 ## Run it
 
@@ -86,14 +129,21 @@ node probe/probe-world.mjs
 The probe boots the game in a real phone-sized browser and checks
 terrain rendering, seed determinism (same seed reproduces, different
 seeds differ), clustered forests, the river and sea, the map, and
-the minimap following the view.
+the minimap following the view — plus the living systems: a young
+tree growing to mature over 40 days, rain raising soil moisture,
+plants dying and regrowing over 30 days, a deposit depleting when
+extracted, harvesting a mature tree for wood, materials, and
+different seeds growing different vegetation. `npm test` runs the
+seed suite (44 checks, incl. 9 sim checks: same seed + same ticks
+= identical sim state, different seeds = different ecosystems,
+growth, rain, fertility return, depletion, region richness).
 
 ## Next step
 
 The world foundation is live at
 https://jaydonweircontracting-ux.github.io/2d-game-/ (repo
 https://github.com/jaydonweircontracting-ux/2d-game-). Next: the
-living systems on top of it — ecosystem mechanics (light
-competition, water height ceiling, seed bank, pollinator
-speciation, fire succession, grazers, pests), then the character
-and the simulation.
+sun, moon, dark and light, shadows and time build is in; the
+ecosystem mechanics (light competition, water height ceiling,
+seed bank, pollinator speciation, fire succession, grazers,
+pests) implant on top of this sim, then the character.
