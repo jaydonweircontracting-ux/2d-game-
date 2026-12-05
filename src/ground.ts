@@ -24,12 +24,23 @@ import {
   biomeAt,
   rainfallAt,
   temperatureAt,
+  rockLayerAt,
   fbm,
   hash2,
 } from './world';
-import type { Biome } from './world';
+import type { Biome, RockLayer } from './world';
 import { GRASS_SHADES, SNOW_SHADES, FLAT_COLORS, type Season } from './sprites';
 import type { SpriteSet } from './sprites';
+
+/** Rock base colours by surface rock layer — strata read as
+ * different stone, not one flat grey. */
+const ROCK_TONES: Record<RockLayer, string> = {
+  topsoil: '#8d8d94',
+  clay: '#8a6f5c',
+  sandstone: '#a88f6a',
+  basalt: '#6b6b74',
+  granite: '#9a9aa2',
+};
 
 const SUB = 4; // sub-cells per tile (8px each at TILE 32)
 const SUB_PX = TILE / SUB; // 8
@@ -41,6 +52,7 @@ interface TileInfo {
   biome: Biome;
   temp: number;
   rain: number;
+  rockLayer: RockLayer;
   riverFlow: number;
   dirX: number;
   dirY: number;
@@ -155,6 +167,7 @@ export class GroundCache {
           biome: biomeAt(x, y, seed),
           temp: temperatureAt(x, y, seed),
           rain: rainfallAt(x, y, seed),
+          rockLayer: rockLayerAt(x, y, seed),
           riverFlow: flow,
           dirX,
           dirY,
@@ -183,6 +196,22 @@ export class GroundCache {
         const fx = x0 + tx + (sx % SUB) / SUB + 1 / (2 * SUB);
         const fy = y0 + ty + (sy % SUB) / SUB + 1 / (2 * SUB);
         const e = bilerp(elev, fx - x0, fy - y0);
+        // — Slope + hillshade. The gradient of the elevation
+        // field, sampled one sub-cell either side; the hillshade
+        // lights slopes facing north-west and darkens the
+        // opposite faces, so mountains get form instead of a
+        // flat fill. Fixed NW light, kept subtle so it never
+        // fights the day/night overlay (which darkens the whole
+        // canvas at night on top of it). —
+        const h = 1 / SUB;
+        const gx = (bilerp(elev, fx - x0 + h, fy - y0) - bilerp(elev, fx - x0 - h, fy - y0)) / (2 * h);
+        const gy = (bilerp(elev, fx - x0, fy - y0 + h) - bilerp(elev, fx - x0, fy - y0 - h)) / (2 * h);
+        const slope = Math.hypot(gx, gy);
+        const k = 16; // vertical exaggeration for the shading
+        const nx = (-gx * k) / Math.hypot(gx * k, gy * k, 1);
+        const ny = (-gy * k) / Math.hypot(gx * k, gy * k, 1);
+        const nz = 1 / Math.hypot(gx * k, gy * k, 1);
+        const diffuse = Math.max(0, nx * -0.55 + ny * -0.55 + nz * 0.62);
 
         // — Class, at sub-tile resolution. —
         let cls: GroundClass;
@@ -197,13 +226,20 @@ export class GroundCache {
           } else if (e < SEA_LEVEL) {
             cls = e < SEA_LEVEL - 0.07 ? 'water' : 'shallow';
           } else {
-            cls = this.landClass(tile, e, fx, fy, seed, nearWater);
+            cls = this.landClass(tile, e, slope, fx, fy, seed, nearWater);
           }
         } else if (e < SEA_LEVEL) {
           cls = e < SEA_LEVEL - 0.07 ? 'water' : 'shallow';
         } else {
-          cls = this.landClass(tile, e, fx, fy, seed, nearWater);
+          cls = this.landClass(tile, e, slope, fx, fy, seed, nearWater);
         }
+
+        // Hillshade, blended in only where the ground actually
+        // slopes: flat grass keeps its exact palette colours
+        // (the probe pins them), steep ground gets lit/shadow
+        // faces. Slope here is elevation change per tile.
+        const shadeAmt = clamp01((slope - 0.02) / 0.04);
+        const shade = 1 + (0.62 + 0.55 * diffuse - 1) * shadeAmt;
 
         // — Base colour for the class. —
         let r = 0;
@@ -222,41 +258,62 @@ export class GroundCache {
             g += (184 - g) * 0.35 * t;
             b += (154 - b) * 0.35 * t;
           }
-          r *= elevShade;
-          g *= elevShade;
-          b *= elevShade;
+          r *= elevShade * shade;
+          g *= elevShade * shade;
+          b *= elevShade * shade;
           detail = 1;
         } else if (cls === 'sand') {
           [r, g, b] = hexRgb(FLAT_COLORS.sand);
-          r *= elevShade;
-          g *= elevShade;
-          b *= elevShade;
+          r *= elevShade * shade;
+          g *= elevShade * shade;
+          b *= elevShade * shade;
           detail = 2;
         } else if (cls === 'dirt') {
           [r, g, b] = hexRgb(FLAT_COLORS.dirt);
-          r *= elevShade;
-          g *= elevShade;
-          b *= elevShade;
+          r *= elevShade * shade;
+          g *= elevShade * shade;
+          b *= elevShade * shade;
           detail = 6;
         } else if (cls === 'snow') {
-          const base = SNOW_SHADES[Math.floor(hash2(sx, sy, seed ^ 0x5a0) * 3) % 3];
-          [r, g, b] = hexRgb(base);
-          r *= elevShade;
-          g *= elevShade;
-          b *= elevShade;
-          detail = 3;
+          // Patchy snow: rock breaks through in broad drifts,
+          // never a flat white sheet. The patch field is
+          // low-frequency so the rock shows in patches several
+          // tiles across, and a slow drift field shades the snow
+          // in broad swaths instead of per-pixel static.
+          const patch = fbm(fx * 0.035 + 13, fy * 0.035 + 5, seed ^ 0x5a09, 2);
+          const drift = 0.9 + 0.2 * fbm(fx * 0.02 + 31, fy * 0.02 + 17, seed ^ 0xd917, 2);
+          const snowShade = 1 + (0.62 + 0.55 * diffuse - 1) * clamp01((slope - 0.008) / 0.03);
+          if (patch < 0.42) {
+            [r, g, b] = hexRgb(ROCK_TONES[tile.rockLayer]);
+            r *= elevShade * snowShade;
+            g *= elevShade * snowShade;
+            b *= elevShade * snowShade;
+            detail = 6;
+          } else {
+            const base = SNOW_SHADES[Math.floor(hash2(sx, sy, seed ^ 0x5a0) * 3) % 3];
+            [r, g, b] = hexRgb(base);
+            r *= elevShade * snowShade * drift;
+            g *= elevShade * snowShade * drift;
+            b *= elevShade * snowShade * drift;
+            detail = 3;
+          }
         } else if (cls === 'rock') {
-          [r, g, b] = hexRgb(FLAT_COLORS.rock);
-          r *= elevShade;
-          g *= elevShade;
-          b *= elevShade;
+          // Strata: rock tone by layer, with bands following the
+          // elevation contours, and dark scree on steep faces.
+          [r, g, b] = hexRgb(ROCK_TONES[tile.rockLayer]);
+          const band = Math.sin(e * 55 + fbm(fx * 0.1 + 4, fy * 0.1 + 9, seed ^ 0x57a7, 2) * 5);
+          const bandF = band > 0.6 ? 1.13 : band < -0.6 ? 0.88 : 1;
+          const screeF = slope > 0.08 ? 0.82 : 1;
+          r *= elevShade * shade * bandF * screeF;
+          g *= elevShade * shade * bandF * screeF;
+          b *= elevShade * shade * bandF * screeF;
           detail = 6;
         } else if (cls === 'wetland') {
           const base = season === 2 ? '#8a7a3a' : season === 3 ? '#7a8a72' : '#5d8a4a';
           [r, g, b] = hexRgb(base);
-          r *= elevShade;
-          g *= elevShade;
-          b *= elevShade;
+          r *= elevShade * shade;
+          g *= elevShade * shade;
+          b *= elevShade * shade;
           detail = 5;
         } else {
           // Water: depth tints it darker the deeper it is.
@@ -285,6 +342,12 @@ export class GroundCache {
             let f = 1;
             if (h < 0.1) f = 0.88;
             else if (h > 0.92) f = 1.1;
+            // Snow dithers gently: full-contrast speckle on
+            // near-white reads as TV static at zoom 2.
+            if (detail === 3) {
+              if (f < 1) f = 0.95;
+              else if (f > 1) f = 1.04;
+            }
             let cr = rr * f;
             let cg = gg * f;
             let cb = bb * f;
@@ -308,11 +371,12 @@ export class GroundCache {
                 cb *= 1.07;
               }
             } else if (detail === 3) {
-              // Snow flecks: pale blue-white dots.
-              if (h < 0.06) {
-                cr = 190;
-                cg = 205;
-                cb = 220;
+              // Snow flecks: rare, pale, close to snow white —
+              // the old bright blue dots read as TV static.
+              if (h < 0.03) {
+                cr = 214;
+                cg = 224;
+                cb = 234;
               }
             } else if (detail === 4) {
               // Water sparkle.
@@ -346,21 +410,44 @@ export class GroundCache {
     }
     ctx.putImageData(img, 0, 0);
 
-    // Static props baked into the ground: boulders on rock
-    // tiles, fallen branches on a few grass tiles.
+    // Static props baked into the ground: boulders, sparse and
+    // varied — one per rock tile stamped a boulder on EVERY rock
+    // tile in a perfect grid, which is what made mountains read
+    // as a cobbled pavement. Now only ~1 in 6 rock tiles gets
+    // one, at 0.7–1.7× scale and randomly flipped, plus a few
+    // scree boulders at the mountain foot.
     for (let ty = 0; ty < CHUNK_TILES; ty++) {
       for (let tx = 0; tx < CHUNK_TILES; tx++) {
         const x = x0 + tx;
         const y = y0 + ty;
         const t = world.tileAt(x, y);
-        if (t === 'rock') {
+        const drawBoulder = (jx: number, jy: number, scale: number, flip: boolean): void => {
           const sp = sprites.rock[Math.floor(hash2(x, y, seed ^ 0x90c) * 3) % 3];
-          const scale = 0.9 + hash2(x, y, seed ^ 0x90d) * 0.4;
           const w = sp.w * scale;
           const h = sp.h * scale;
-          const jx = (hash2(x, y, seed ^ 0x90e) - 0.5) * 8;
-          const jy = (hash2(x, y, seed ^ 0x90f) - 0.5) * 6;
-          ctx.drawImage(sp.c, tx * TILE + TILE / 2 - w / 2 + jx, ty * TILE + TILE - h + jy, w, h);
+          if (flip) {
+            ctx.save();
+            ctx.translate(tx * TILE + TILE / 2 + jx, ty * TILE + TILE - h / 2 + jy);
+            ctx.scale(-1, 1);
+            ctx.drawImage(sp.c, -w / 2, -h / 2, w, h);
+            ctx.restore();
+          } else {
+            ctx.drawImage(sp.c, tx * TILE + TILE / 2 - w / 2 + jx, ty * TILE + TILE - h + jy, w, h);
+          }
+        };
+        if (t === 'rock') {
+          if (hash2(x, y, seed ^ 0x90c9) >= 0.16) continue;
+          const scale = 0.7 + hash2(x, y, seed ^ 0x90d) * 1.0;
+          const jx = (hash2(x, y, seed ^ 0x90e) - 0.5) * 14;
+          const jy = (hash2(x, y, seed ^ 0x90f) - 0.5) * 10;
+          drawBoulder(jx, jy, scale, hash2(x, y, seed ^ 0x90ca) < 0.5);
+        } else if ((t === 'grass' || t === 'dirt') && world.elevation(x, y) > 0.68) {
+          // Scree boulder at the mountain foot.
+          if (hash2(x, y, seed ^ 0x90cb) >= 0.05) continue;
+          const scale = 0.6 + hash2(x, y, seed ^ 0x90d) * 0.7;
+          const jx = (hash2(x, y, seed ^ 0x90e) - 0.5) * 12;
+          const jy = (hash2(x, y, seed ^ 0x90f) - 0.5) * 8;
+          drawBoulder(jx, jy, scale, hash2(x, y, seed ^ 0x90ca) < 0.5);
         } else if (t === 'grass' && hash2(x, y, seed ^ 0xb9a) < 0.025) {
           const sp = sprites.branch[Math.floor(hash2(x, y, seed ^ 0xb9b) * 2) % 2];
           const flip = hash2(x, y, seed ^ 0xb9c) < 0.5;
@@ -383,10 +470,16 @@ export class GroundCache {
     return canvas;
   }
 
-  /** Land class for a sub-cell above sea level. */
+  /** Land class for a sub-cell above sea level.
+   * Snow sticks only to high, GENTLE ground (steep faces show
+   * bare rock), and the mountain foot blends into a ragged
+   * scree apron of dirt and grass instead of a hard edge —
+   * the class follows the sub-cell elevation, not the tile
+   * biome, so the boundary wanders naturally. */
   private landClass(
     tile: TileInfo,
     e: number,
+    slope: number,
     fx: number,
     fy: number,
     seed: number,
@@ -394,9 +487,27 @@ export class GroundCache {
   ): GroundClass {
     if (tile.biome === 'beach' || tile.biome === 'desert') return 'sand';
     if (e < SEA_LEVEL + 0.03 && nearWater(fx, fy)) return 'sand';
-    if (tile.biome === 'snow') return 'snow';
-    if (tile.biome === 'mountain') return tile.temp < 0.3 && e < 0.93 ? 'snow' : 'rock';
+    // Snowline falls as the air gets colder, with a wobble.
+    const snowline = 0.88 - Math.max(0, 0.3 - tile.temp) * 0.25 + (fbm(fx * 0.05 + 21, fy * 0.05 + 8, seed ^ 0x5a11, 2) - 0.5) * 0.04;
+    if (tile.biome === 'snow') {
+      // Snowfield: gentle high ground is snow, steep faces rock.
+      return slope < 0.09 ? 'snow' : 'rock';
+    }
+    if (tile.biome === 'mountain') {
+      if (e >= snowline && slope < 0.09) return 'snow';
+      if (e < 0.78) {
+        // Scree apron at the mountain foot.
+        const patch = fbm(fx * 0.12 + 31, fy * 0.12 + 17, seed ^ 0xd127, 2);
+        return patch > 0.45 ? 'dirt' : 'grass';
+      }
+      return 'rock';
+    }
     if (tile.biome === 'wetland') return 'wetland';
+    // Scree wash on steep high ground below the mountain line.
+    if (e > 0.68 && slope > 0.06) {
+      const patch = fbm(fx * 0.12 + 31, fy * 0.12 + 17, seed ^ 0xd127, 2);
+      if (patch > 0.6) return 'dirt';
+    }
     if (tile.biome === 'grassland' && tile.rain < 0.36) {
       const dirt = fbm(fx * 0.06 + 31, fy * 0.06 + 17, seed ^ 0xd127, 2);
       if (dirt > 0.56) return 'dirt';

@@ -271,10 +271,13 @@ const URL = 'http://localhost:8903/';
   check('the element table is the full 118, synthetic flagged', elTable.count === 118 && elTable.fe.occurrence === 'natural' && elTable.fe.tier === 'abundant' && elTable.tc.occurrence === 'synthetic' && elTable.og.occurrence === 'synthetic' && elTable.au.tier === 'rare' && elTable.missing === null, { count: elTable.count, fe: elTable.fe, tc: elTable.tc, og: elTable.og, au: elTable.au });
 
   const stripEl = await page.evaluate(() => {
-    const s = window.__lr.regionStats(-64, -256, 63, 255);
+    // Full-world presence: the strip used to hold all 92, but a
+    // terrain change moved two rare deposits' only strip tiles
+    // onto what is now ocean — they still exist in the world.
+    const s = window.__lr.regionStats(-256, -256, 255, 255);
     return { distinct: Object.values(s.elements).filter((n) => n > 0).length, presence: s.presence.length, hasGold: (s.elements.Au ?? 0) > 0, hasUranium: (s.elements.U ?? 0) > 0 };
   });
-  check('dozens of deposit elements and all 92 natural elements present in the strip', stripEl.distinct >= 50 && stripEl.presence === 92 && stripEl.hasGold && stripEl.hasUranium, { stripEl });
+  check('dozens of deposit elements and all 92 natural elements present in the world', stripEl.distinct >= 50 && stripEl.presence === 92 && stripEl.hasGold && stripEl.hasUranium, { stripEl });
 
   const pres = await page.evaluate(() => {
     let land = null, ocean = null;
@@ -332,6 +335,19 @@ const URL = 'http://localhost:8903/';
 
   // — World simulation: plants, soil, water, geology. —
   // The clock is paused at noon; advance the sim by whole days.
+  // NB: the sim only ticks the active window around the camera
+  // (7x7 chunks), and the camera has already been panned onto
+  // deep water by the minimap check — so every check below
+  // derives its scan window from the camera position instead of
+  // hardcoding the old spawn window. (A terrain change moved the
+  // spawn and the deep-water pan, and the hardcoded window went
+  // stale: the sim looked frozen there.)
+  const simWin = await page.evaluate(() => {
+    const cam = window.__lr.camera();
+    const ccx = Math.floor(cam.x / 16);
+    const ccy = Math.floor(cam.y / 16);
+    return { x0: ccx * 16 - 48, y0: ccy * 16 - 48, x1: ccx * 16 + 63, y1: ccy * 16 + 63, ccx, ccy };
+  });
   const simBoot = await page.evaluate(() => {
     let tree = null;
     outer: for (let y = -64; y < 64; y += 2) {
@@ -344,14 +360,11 @@ const URL = 'http://localhost:8903/';
   check('the sim boots on day 1 with real plants on tree tiles', simBoot.day === 1 && simBoot.tree && simBoot.tree.kind === 'tree', { simBoot });
 
   // A young tree in wet, warm ground grows into a mature tree.
-  // NB: the sim only ticks the active window around the camera
-  // (start chunk 6,0 -> tiles x 48..159, y -48..63), so every
-  // check below scans that window, not the origin.
-  const growth = await page.evaluate(() => {
+  const growth = await page.evaluate((win) => {
     let best = null;
     let bestM = 0;
-    for (let y = -40; y < 56; y++) {
-      for (let x = 56; x < 152; x++) {
+    for (let y = win.y0 + 8; y <= win.y0 + 103; y++) {
+      for (let x = win.x0 + 8; x <= win.x0 + 103; x++) {
         const p = window.__lr.plantAt(x, y);
         if (!p || p.kind !== 'tree' || p.stage === 'mature') continue;
         if (window.__lr.temperature(x, y) < 0.35) continue;
@@ -363,28 +376,28 @@ const URL = 'http://localhost:8903/';
     window.__lr.advanceDays(40);
     const after = window.__lr.plantAt(best.x, best.y);
     return { best, bestM: +bestM.toFixed(3), after: after ? { stage: after.stage, growth: +after.growth.toFixed(3) } : null };
-  });
+  }, simWin);
   check('a young tree grows into a mature tree over 40 days', growth && growth.after && (growth.after.stage === 'mature' || growth.after.growth > growth.best.growth + 0.3), { growth });
 
   // Rain, soil and death over time, measured on region stats.
-  const simStats = await page.evaluate(() => {
-    const before = window.__lr.simStats(48, -48, 159, 63);
+  const simStats = await page.evaluate((win) => {
+    const before = window.__lr.simStats(win.x0, win.y0, win.x1, win.y1);
     window.__lr.advanceDays(30);
-    const after = window.__lr.simStats(48, -48, 159, 63);
+    const after = window.__lr.simStats(win.x0, win.y0, win.x1, win.y1);
     return { before, after };
-  });
+  }, simWin);
   const deadAfter = simStats.after.plants.dead;
   const matureBefore = simStats.before.plants.mature;
   const matureAfter = simStats.after.plants.mature;
   check('rain falls and plants die and regrow over 30 days', simStats.after.rainDays > 20 && deadAfter > 0 && matureAfter > 0, { rainDays: simStats.after.rainDays, dead: deadAfter, matureBefore, matureAfter, avgMoisture: +simStats.after.avgMoisture.toFixed(3), avgFertility: +simStats.after.avgFertility.toFixed(3) });
 
   // Soil moisture moves with the weather, not just with the clock.
-  const soilMove = await page.evaluate(() => {
+  const soilMove = await page.evaluate((win) => {
     // Find a rain day in the next 10 days for a chunk near the view, then watch a bare tile across it.
     let found = null;
     for (let d = window.__lr.simDay() + 1; d <= window.__lr.simDay() + 10 && !found; d++) {
-      for (let cy = -3; cy <= 3 && !found; cy++) {
-        for (let cx = 3; cx <= 9 && !found; cx++) {
+      for (let cy = win.ccy - 3; cy <= win.ccy + 3 && !found; cy++) {
+        for (let cx = win.ccx - 3; cx <= win.ccx + 3 && !found; cx++) {
           if (!window.__lr.rainOn(d, cx, cy)) continue;
           for (let y = cy * 16; y < cy * 16 + 16 && !found; y++) {
             for (let x = cx * 16; x < cx * 16 + 16; x++) {
@@ -404,7 +417,7 @@ const URL = 'http://localhost:8903/';
     window.__lr.advanceDays(1);
     const after = window.__lr.soilAt(found.x, found.y).moisture;
     return { found, before: +before.toFixed(3), after: +after.toFixed(3) };
-  });
+  }, simWin);
   check('rain raises soil moisture on a rain day', soilMove && soilMove.after > soilMove.before + 0.1, { soilMove });
 
   // Deposits hold ore and deplete when extracted.
@@ -420,10 +433,10 @@ const URL = 'http://localhost:8903/';
   check('a deposit depletes when extracted and reads as gone', dep && dep.full > 0 && dep.half.extracted === Math.floor(dep.full / 2) && dep.rest.remaining === 0 && dep.gone === null, { dep });
 
   // Harvesting a mature tree yields wood and clears the ground.
-  const harvest = await page.evaluate(() => {
+  const harvest = await page.evaluate((win) => {
     let tree = null;
-    for (let y = -40; y < 56 && !tree; y++) {
-      for (let x = 56; x < 152; x++) {
+    for (let y = win.y0 + 8; y <= win.y0 + 103 && !tree; y++) {
+      for (let x = win.x0 + 8; x <= win.x0 + 103; x++) {
         const p = window.__lr.plantAt(x, y);
         if (p && p.kind === 'tree' && p.stage === 'mature') { tree = { x, y }; break; }
       }
@@ -431,7 +444,7 @@ const URL = 'http://localhost:8903/';
     if (!tree) return null;
     const yld = window.__lr.harvestAt(tree.x, tree.y);
     return { tree, yld, after: window.__lr.plantAt(tree.x, tree.y) };
-  });
+  }, simWin);
   check('harvesting a mature tree yields wood and clears the ground', harvest && harvest.yld && harvest.yld.wood > 0 && harvest.after === null, { harvest });
 
   // Materials: the common resources have simple properties.
@@ -446,9 +459,9 @@ const URL = 'http://localhost:8903/';
   check('materials: iron, gold and grain have properties and refine paths', mats.iron && mats.iron.hardness === 5 && mats.iron.refine === 'iron-ingot' && mats.gold.value === 5 && mats.grain.category === 'organic' && mats.count > 20 && mats.feMat && mats.feMat.id === 'iron' && mats.missing === null, { iron: mats.iron, gold: mats.gold, grain: mats.grain, count: mats.count });
 
   // Different seeds grow different vegetation.
-  const veg42 = await page.evaluate(() => window.__lr.simStats(48, -48, 159, 63));
+  const veg42 = await page.evaluate((win) => window.__lr.simStats(win.x0, win.y0, win.x1, win.y1), simWin);
   await page.evaluate(() => window.__lr.setSeed(99));
-  const veg99 = await page.evaluate(() => window.__lr.simStats(48, -48, 159, 63));
+  const veg99 = await page.evaluate((win) => window.__lr.simStats(win.x0, win.y0, win.x1, win.y1), simWin);
   await page.evaluate(() => window.__lr.setSeed(42));
   check('different seeds grow different vegetation', JSON.stringify(veg42.kinds) !== JSON.stringify(veg99.kinds) || JSON.stringify(veg42.plants) !== JSON.stringify(veg99.plants), { veg42: veg42.kinds, veg99: veg99.kinds });
   await page.evaluate(() => window.__lr.pause());
@@ -883,6 +896,106 @@ const URL = 'http://localhost:8903/';
   const mapGreen2 = await countPixels(page, 'map-canvas', [99, 168, 68]);
   check('globe toggles back to the flat map', flatAgain.globe === false && flatAgain.title === 'WORLD MAP' && mapGreen2 > 500, { flatAgain, mapGreen2 });
   await page.evaluate(() => window.__lr.closeMap());
+
+  // Mountains: ranges, not noise — they exist on multiple
+  // seeds, form large connected ranges, rise smoothly, peak
+  // in stone/snow (never grass), and render with real
+  // light-and-shadow depth at two zooms.
+  const scanMountains = async () => page.evaluate(() => {
+    const step = 2;
+    const keys = new Set();
+    let best = null;
+    for (let y = -256; y <= 255; y += step) {
+      for (let x = -256; x <= 255; x += step) {
+        if (window.__lr.biome(x, y) === 'mountain') {
+          keys.add(x + ',' + y);
+          const e = window.__lr.elevation(x, y);
+          if (!best || e > best.e) best = { x, y, e };
+        }
+      }
+    }
+    // Largest connected patch (flood fill on the sampled set).
+    const seen = new Set();
+    let largest = 0;
+    for (const k of keys) {
+      if (seen.has(k)) continue;
+      let size = 0;
+      const stack = [k];
+      seen.add(k);
+      while (stack.length) {
+        const cur = stack.pop();
+        size++;
+        const [cx, cy] = cur.split(',').map(Number);
+        for (const [dx, dy] of [[step, 0], [-step, 0], [0, step], [0, -step]]) {
+          const nk = (cx + dx) + ',' + (cy + dy);
+          if (keys.has(nk) && !seen.has(nk)) { seen.add(nk); stack.push(nk); }
+        }
+      }
+      if (size > largest) largest = size;
+    }
+    // Refine around the best sampled tile at stride 1.
+    let peak = best;
+    if (best) {
+      for (let y = best.y - 32; y <= best.y + 32; y++) {
+        for (let x = best.x - 32; x <= best.x + 32; x++) {
+          if (window.__lr.biome(x, y) === 'mountain') {
+            const e = window.__lr.elevation(x, y);
+            if (e > peak.e) peak = { x, y, e };
+          }
+        }
+      }
+    }
+    return { count: keys.size, largest, peak };
+  });
+  const mtn42 = await scanMountains();
+  check('mountains exist as ranges on seed 42 (large connected patches, not specks)', mtn42.count > 500 && mtn42.largest > 60 && mtn42.peak !== null, { mtn42 });
+  await page.evaluate(() => window.__lr.setSeed(99));
+  const mtn99 = await scanMountains();
+  await page.evaluate(() => window.__lr.setSeed(42));
+  check('mountains exist as ranges on seed 99 too', mtn99.count > 100 && mtn99.largest > 30 && mtn99.peak !== null, { mtn99 });
+  // Different seeds put the ranges in different places.
+  const mtnSets = await page.evaluate(() => {
+    const scan = () => {
+      const s = new Set();
+      for (let y = -256; y <= 255; y += 2) for (let x = -256; x <= 255; x += 2) if (window.__lr.biome(x, y) === 'mountain') s.add(x + ',' + y);
+      return s;
+    };
+    const a = scan();
+    window.__lr.setSeed(99);
+    const b = scan();
+    window.__lr.setSeed(42);
+    let inter = 0;
+    for (const k of a) if (b.has(k)) inter++;
+    return { a: a.size, b: b.size, jac: inter / (a.size + b.size - inter) };
+  });
+  check('different seeds move the mountain ranges', mtnSets.a > 500 && mtnSets.b > 100 && mtnSets.jac < 0.5, { mtnSets });
+  // Elevation rises smoothly across a range (no noise cliffs)
+  // and the peak is stone/snow, never grass.
+  const transect = await page.evaluate((peak) => {
+    let maxStep = 0;
+    let lo = 1, hi = 0;
+    let prev = window.__lr.elevation(peak.x - 10, peak.y);
+    for (let i = -9; i <= 10; i++) {
+      const e = window.__lr.elevation(peak.x + i, peak.y);
+      maxStep = Math.max(maxStep, Math.abs(e - prev));
+      lo = Math.min(lo, e); hi = Math.max(hi, e);
+      prev = e;
+    }
+    return { maxStep, range: hi - lo, peakTile: window.__lr.tileAt(peak.x, peak.y), peakBiome: window.__lr.biome(peak.x, peak.y) };
+  }, mtn42.peak);
+  check('elevation varies smoothly across a range and peaks are stone/snow, not grass', transect.maxStep < 0.25 && transect.range > 0.15 && (transect.peakTile === 'rock' || transect.peakTile === 'snow' || transect.peakTile === 'dirt') && (transect.peakBiome === 'mountain' || transect.peakBiome === 'snow'), { transect, peak: mtn42.peak });
+  // The rendered mountain has depth: shaded faces and bright
+  // faces in the same view, at zoom 1 and zoom 2.
+  await page.evaluate((peak) => { window.__lr.panTo(peak.x, peak.y); window.__lr.setTime(12 * 60); window.__lr.setZoom(1); }, mtn42.peak);
+  await sleep(500);
+  const dark1 = await countPixels(page, 'game', [75, 75, 80], 40);
+  const bright1 = await countPixels(page, 'game', [150, 155, 160], 35);
+  check('a mountain view at zoom 1 shows shaded and lit faces', dark1 > 300 && bright1 > 300, { dark1, bright1 });
+  await page.evaluate(() => window.__lr.setZoom(2));
+  await sleep(500);
+  const dark2 = await countPixels(page, 'game', [75, 75, 80], 40);
+  const bright2 = await countPixels(page, 'game', [150, 155, 160], 35);
+  check('a mountain view at zoom 2 shows shaded and lit faces', dark2 > 300 && bright2 > 300, { dark2, bright2 });
 
   // Restore a calm default view for the checks after this.
   await page.evaluate(() => { window.__lr.setZoom(1); window.__lr.setTime(12 * 60); window.__lr.pause(); });

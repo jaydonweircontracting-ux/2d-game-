@@ -355,18 +355,22 @@ function deadStalkSprite(rng: () => number): Sprite {
   return finish(c, 12, 12, 6, 11);
 }
 
-/** A boulder: grey blob cluster, dark base, light top-left. */
+/** A boulder: irregular grey rock, dark base, light top-left.
+ * (The old one was a round dome with a long dark line across
+ * it — on snow it read as a face.) */
 function rockSprite(rng: () => number): Sprite {
   const [c, ctx] = mkCanvas(18, 14);
   const w = 12 + Math.floor(rng() * 4);
   const cx = 9;
   blob(ctx, cx, 9, Math.floor(w / 2), '#8d8d94');
+  blob(ctx, cx + 4, 10, 3, '#7d7d84');
   blob(ctx, cx - 2, 7, Math.floor(w / 2) - 2, '#a5a5ac');
   blob(ctx, cx - 3, 5, 2, '#c2c2c8');
-  px(ctx, cx - 4, 11, w - 2, 1, '#6a6a72');
-  // Speckles.
+  px(ctx, cx - 3, 12, 6, 1, '#6a6a72');
+  // Speckles, kept low on the rock: dots in the upper half
+  // read as eyes on snow.
   for (let i = 0; i < 4; i++) {
-    px(ctx, cx - 5 + Math.floor(rng() * 10), 6 + Math.floor(rng() * 4), 1, 1, '#6a6a72');
+    px(ctx, cx - 5 + Math.floor(rng() * 10), 9 + Math.floor(rng() * 2), 1, 1, '#7d7d84');
   }
   return finish(c, 18, 14, cx, 12);
 }

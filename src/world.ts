@@ -188,22 +188,53 @@ function basinAt(x: number, y: number, seed: number): number {
 /** Elevation, 0..1. Pure function of (seed, x, y).
  * Components are contrast-stretched first: raw value-noise fbm
  * clusters too tightly around 0.5 (sd ~0.13) to give real relief,
- * so each field is stretched to sd ~0.2 before it is weighted. */
+ * so each field is stretched to sd ~0.2 before it is weighted.
+ *
+ * Mountains are RANGES, not a wash: a low-frequency mask picks
+ * out elongated range belts, and a domain-warped ridged field
+ * makes the crests inside them. Outside the belts there are no
+ * mountains at all — valleys and lowlands between ranges. The
+ * ridge value is cubed, so only the crest line reaches full
+ * height: peaks and slopes, never a flat mesa pegged at 1.0.
+ * The base (continent + hills) tops out below the mountain
+ * line on its own, so a tile only counts as mountain where the
+ * range actually rises — the biome gate checks the mountain
+ * strength too, which keeps lone speckled tiles out.
+ * (The old model gated one broad ridge field on the continent
+ * field and added a flat 0.38 everywhere it passed, so ~10% of
+ * the map — patches up to 12,000 tiles — sat clamped at
+ * elevation 1.0, and a 7-step quantisation terraced everything
+ * above 0.62 into flat steps. That is what made mountains read
+ * as grey slabs.) */
+/** The mountain contribution to elevation at a tile, 0..0.52.
+ * A low-frequency mask picks out elongated range belts, and a
+ * domain-warped ridged field makes the crests inside them; the
+ * ridge value is cubed, so only the crest line reaches full
+ * height. Exported so biomeAt can gate on it (elevation alone
+ * tips speckled single tiles over the mountain line). */
+export function mountainStrength(x: number, y: number, seed: number): number {
+  const rangeMask = smoothstep(0.48, 0.68, fbm(x * 0.007 + 11.3, y * 0.007 + 4.7, seed ^ 0x9a6e, 2));
+  const stretch = (v: number): number => clamp01((v - 0.5) * 1.8 + 0.5);
+  const wx = x + 9 * (fbm(x * 0.011 + 2.7, y * 0.011 + 8.3, seed ^ 0xd09, 2) - 0.5);
+  const wy = y + 9 * (fbm(x * 0.011 + 6.1, y * 0.011 + 1.9, seed ^ 0xd09a, 2) - 0.5);
+  const ridgeN = stretch(fbm(wx * 0.055 + 5.5, wy * 0.055 + 2.2, seed ^ 0x1d6, 3));
+  const ridge = 1 - Math.abs(2 * ridgeN - 1);
+  return rangeMask * Math.pow(ridge, 3.0) * 0.52;
+}
+
 export function elevationAt(x: number, y: number, seed: number): number {
   const stretch = (v: number): number => clamp01((v - 0.5) * 1.8 + 0.5);
   const continent = stretch(continentAt(x, y, seed));
   const hills = stretch(fbm(x * 0.04 + 3.1, y * 0.04 + 9.4, seed ^ 0x1111, 3));
-  const ridgeN = stretch(fbm(x * 0.03 + 5.5, y * 0.03 + 2.2, seed ^ 0x1d6, 3));
-  const ridge = 1 - Math.abs(2 * ridgeN - 1);
-  const mountain =
-    smoothstep(0.58, 0.78, ridge) * smoothstep(0.55, 0.72, continent);
-  let e = 0.14 + continent * 0.52 + hills * 0.18 + mountain * 0.38;
+  const mountain = mountainStrength(x, y, seed);
+  let e = 0.13 + continent * 0.44 + hills * 0.15 + mountain;
   // Ocean basins: where the broad basin field runs low, the land
   // drops well below sea level — big coherent oceans, not speckle.
   const basin = basinAt(x, y, seed);
   if (basin < 0.42) e -= Math.min(0.12, (0.42 - basin) * 0.5);
-  // Plateaus: gentle stair-stepping on high land.
-  if (e > 0.62) e = e * 0.7 + (Math.floor(e * 7) / 7) * 0.3;
+  // Soft cap: compress above 0.85 instead of clamping flat, so
+  // only true crests approach 1.0.
+  if (e > 0.85) e = 0.85 + (e - 0.85) * 0.45;
   return clamp01(e);
 }
 
@@ -260,7 +291,7 @@ export function biomeAt(x: number, y: number, seed: number): Biome {
   const rain =
     rainfallAt(x, y, seed) +
     (fbm(x * 0.05 + 9.9, y * 0.05 + 7.7, seed ^ 0xb2, 2) - 0.5) * 0.15;
-  if (e >= 0.82) return 'mountain';
+  if (e >= 0.82 && mountainStrength(x, y, seed) > 0.18) return 'mountain';
   if (temp < 0.16) return 'snow';
   if (temp < 0.3) return 'tundra';
   // Beach is a shore strip, not an elevation band: only land just
