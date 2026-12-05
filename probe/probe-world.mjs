@@ -685,10 +685,10 @@ const URL = 'http://localhost:8903/';
   const zoom2 = await page.evaluate(() => window.__lr.zoom());
   await page.evaluate(() => { window.__lr.setZoom(99); });
   const zoomMax = await page.evaluate(() => window.__lr.zoom());
-  await page.evaluate(() => { window.__lr.setZoom(0.01); });
+  await page.evaluate(() => { window.__lr.setZoom(0.001); });
   const zoomMin = await page.evaluate(() => window.__lr.zoom());
   await page.evaluate(() => { window.__lr.setZoom(1); });
-  check('zoom hooks work and clamp to 0.02x–5x', zoom2 === 2 && zoomMax === 5 && zoomMin === 0.02, { zoom2, zoomMax, zoomMin });
+  check('zoom hooks work and clamp to 0.005x–5x', zoom2 === 2 && zoomMax === 5 && zoomMin === 0.005, { zoom2, zoomMax, zoomMin });
 
   // Zoom buttons on screen.
   await tapButton(page, 'zoom-in');
@@ -778,6 +778,113 @@ const URL = 'http://localhost:8903/';
   } else {
     check('tapping the planet pans the camera to the tapped tile', false, { tapTarget });
   }
+  // Deepest zoom-out (0.005x): the earth is a small disc,
+  // centred, with starfield all around it.
+  await page.evaluate(() => { const sc = window.__lr.startCenter(); window.__lr.panTo(sc.x, sc.y); window.__lr.setZoom(0.005); });
+  await sleep(1500);
+  const deepPx = await page.evaluate(() => {
+    const c = document.getElementById('game');
+    const ctx = c.getContext('2d');
+    const d = ctx.getImageData(0, 0, c.width, c.height).data;
+    // The disc is found from ocean/land pixels only, in a
+    // window around the screen centre — the starfield is
+    // everywhere (and dim blue stars pass a loose ocean
+    // test), and the minimap globe sits top-right.
+    let black = 0, minX = 1e9, maxX = -1, minY = 1e9, maxY = -1, ocean = 0, land = 0;
+    for (let y = 650; y < 1050; y += 2) {
+      for (let x = 200; x < 580; x += 2) {
+        const i = (y * c.width + x) * 4;
+        const r = d[i], g = d[i + 1], b = d[i + 2];
+        if (r < 20 && g < 20 && b < 30) { black++; continue; }
+        // Ocean is green-blue (g well above r); dim blue
+        // stars are grey-blue (g barely above r).
+        if (b > r + 30 && g > r + 20 && g > 40) ocean++;
+        else if (g > r + 15 && g > b && g > 70) land++;
+        else continue;
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+    return { black, box: { minX, maxX, minY, maxY, w: maxX - minX, h: maxY - minY, cx: (minX + maxX) / 2, cy: (minY + maxY) / 2 }, ocean, land };
+  });
+  check('deepest zoom-out: small centred earth, starfield around it', deepPx.black > 20000 && deepPx.box.w > 20 && deepPx.box.w < 150 && Math.abs(deepPx.box.cx - 390) < 80 && Math.abs(deepPx.box.cy - 844) < 120 && deepPx.ocean + deepPx.land > 50, { deepPx });
+  await page.screenshot({ path: 'probe/shots/planet-deep-0005.png' });
+  // Starfield catalogue: 420 precomputed stars, three sizes,
+  // bright/mid/faint mix, a near parallax layer, a milky-way
+  // band — the same catalogue feeds every zoom level.
+  const sf = await page.evaluate(() => window.__lr.starfield());
+  check('starfield has varied brightness/size, a near layer and a milky-way band', sf.count === 420 && sf.sizes.length === 3 && sf.bright >= 50 && sf.mid >= 50 && sf.dim >= 100 && sf.near >= 20 && sf.band >= 50, { sf });
+  // A fresh globe bake at the current centre is fast (chunks
+  // already generated): the per-frame translation, not the
+  // bake, carries the spin.
+  const bakeMs = await page.evaluate(() => window.__lr.planetBakeMs());
+  check('globe bake is fast once chunks exist', bakeMs < 200, { bakeMs: +bakeMs.toFixed(1) });
+  // Spin smoothness: a real fast drag, sampled every frame.
+  // The centre must move in small steps (no jumps), the
+  // baked surface must stay close behind the camera (small
+  // residual), and after release the globe must keep spinning
+  // (inertia) and ease to a stop. Warm the chunk cache along
+  // the drag path first: a bake over ungenerated territory
+  // takes hundreds of ms in headless and would stall the
+  // drag itself (on a phone the chunks are cheaper and
+  // usually already generated from panning around).
+  await page.evaluate(() => { window.__lr.setZoom(0.05); });
+  await sleep(1200);
+  await page.evaluate(() => { const c = window.__lr.camera(); window.__lr.panTo(c.x - 160, c.y); });
+  await sleep(1200);
+  await page.evaluate(() => { const c = window.__lr.camera(); window.__lr.panTo(c.x + 160, c.y); });
+  await sleep(1200);
+  await page.evaluate(() => {
+    window.__rec = [];
+    window.__recOn = true;
+    const loop = () => {
+      if (window.__recOn) window.__rec.push({ t: performance.now(), ...window.__lr.planetView() });
+      requestAnimationFrame(loop);
+    };
+    requestAnimationFrame(loop);
+  });
+  await page.mouse.move(195, 422);
+  await page.mouse.down();
+  for (let i = 1; i <= 24; i++) { await page.mouse.move(195 + i * 10, 422, { steps: 1 }); await sleep(20); }
+  await page.mouse.up();
+  const camAtRelease = await page.evaluate(() => window.__lr.camera());
+  // The real drag must register a flick velocity (the
+  // drag-to-velocity path). Its magnitude is limited by
+  // Playwright's dispatch rate in headless, so the big
+  // glide is measured through the flick seam below.
+  const velRelease = await page.evaluate(() => { const v = window.__lr.planetView(); return +Math.hypot(v.vx, v.vy).toFixed(1); });
+  await sleep(2500);
+  await page.evaluate(() => { window.__recOn = false; });
+  const rec = await page.evaluate(() => window.__rec);
+  const camAfter = await page.evaluate(() => window.__lr.camera());
+  const spinStats = (() => {
+    if (rec.length < 10) return { n: rec.length };
+    let maxStep = 0, maxResid = 0;
+    for (let i = 1; i < rec.length; i++) {
+      const d = Math.hypot(rec[i].cx - rec[i - 1].cx, rec[i].cy - rec[i - 1].cy);
+      if (d > maxStep) maxStep = d;
+      const r = Math.hypot(rec[i].cx - rec[i].bx, rec[i].cy - rec[i].by);
+      if (r > maxResid) maxResid = r;
+    }
+    return { n: rec.length, maxStep: +maxStep.toFixed(1), maxResid: +maxResid.toFixed(1) };
+  })();
+  const inertiaTravel = +Math.hypot(camAfter.x - camAtRelease.x, camAfter.y - camAtRelease.y).toFixed(1);
+  const endVel = await page.evaluate(() => { const v = window.__lr.planetView(); return +Math.hypot(v.vx, v.vy).toFixed(1); });
+  check('planet spin is smooth: no frame jumps, bake stays close to the camera', spinStats.n >= 10 && spinStats.maxStep < 10 && spinStats.maxResid < 40, { spinStats });
+  check('a real drag registers a flick velocity and the globe glides on', velRelease > 5 && inertiaTravel > 10 && endVel === 0, { velRelease, inertiaTravel, endVel });
+  // The big glide, through the flick seam: 300 tiles/s must
+  // carry the globe ~150 tiles (integral of exp decay) and
+  // ease to a stop.
+  const flickStart = await page.evaluate(() => window.__lr.camera());
+  await page.evaluate(() => window.__lr.flickPlanet(300, 0));
+  await sleep(2500);
+  const flickEnd = await page.evaluate(() => window.__lr.camera());
+  const flickTravel = +Math.hypot(flickEnd.x - flickStart.x, flickEnd.y - flickStart.y).toFixed(1);
+  const flickEndVel = await page.evaluate(() => { const v = window.__lr.planetView(); return +Math.hypot(v.vx, v.vy).toFixed(1); });
+  check('planet keeps spinning after a flick and eases to a stop', flickTravel > 50 && flickEndVel === 0, { flickTravel, flickEndVel });
+  await page.screenshot({ path: 'probe/shots/planet-mid-spin.png' });
   // Zooming back in returns to the flat world.
   await page.evaluate(() => { window.__lr.setZoom(0.2); });
   await sleep(800);
@@ -789,13 +896,13 @@ const URL = 'http://localhost:8903/';
   const in5 = await voidAndPalette();
   check('max zoom-in is crisp and detailed: no void, many colours', in5.black === 0 && in5.distinct > 60, { in5 });
   // The buttons reach the extremes too. (Zoom is at 5x here:
-  // 25 taps of /1.25 covers 5 -> 0.02, and 25 taps of x1.25
-  // covers 0.02 -> 5.)
-  for (let i = 0; i < 25; i++) { await tapButton(page, 'zoom-out'); await sleep(60); }
+  // 32 taps of /1.25 covers 5 -> 0.005, and 32 taps of x1.25
+  // covers 0.005 -> 5.)
+  for (let i = 0; i < 32; i++) { await tapButton(page, 'zoom-out'); await sleep(60); }
   const btnMin = await page.evaluate(() => window.__lr.zoom());
-  for (let i = 0; i < 25; i++) { await tapButton(page, 'zoom-in'); await sleep(60); }
+  for (let i = 0; i < 32; i++) { await tapButton(page, 'zoom-in'); await sleep(60); }
   const btnMax = await page.evaluate(() => window.__lr.zoom());
-  check('zoom buttons reach both extremes', btnMin === 0.02 && btnMax === 5, { btnMin, btnMax });
+  check('zoom buttons reach both extremes', btnMin === 0.005 && btnMax === 5, { btnMin, btnMax });
   await page.evaluate(() => { window.__lr.setZoom(1); });
 
   // Pan to a forest for the visual checks.

@@ -33,6 +33,7 @@ import {
   geoRegionAt,
   depositAmountAt,
   hash2,
+  mulberry32,
   SEA_LEVEL,
 } from './world';
 import type { Terrain, Biome, Ore, RockLayer, TreeSpecies, Habitat, WaterDepth, ElementDef, GeoRegion } from './world';
@@ -129,7 +130,7 @@ let people = makePeople();
 // the chunk cache cannot hold the screen at that scale, and
 // below 0.1x the flat world curves away into the planet. —
 let zoom = 1;
-const ZOOM_MIN = 0.02;
+const ZOOM_MIN = 0.005;
 const ZOOM_MAX = 5;
 /** Below this zoom the flat world is replaced by the planet. */
 const PLANET_ZOOM = 0.1;
@@ -276,6 +277,10 @@ const pointers = new Map<number, { x: number; y: number }>();
 let pinchDist = 0;
 let dragging = false;
 let dragLast = { x: 0, y: 0 };
+// Recent camera samples while dragging, for the planet's
+// flick inertia: the velocity at release is the camera's
+// movement over the last ~250ms of the drag.
+let dragSamples: Array<{ x: number; y: number; t: number }> = [];
 // Tap vs drag: a planet tap only counts if the pointer barely
 // moved since pointerdown, so panning the planet never also
 // jumps the camera to the release point.
@@ -294,6 +299,8 @@ gameCanvas.addEventListener('pointerdown', (e) => {
     dragLast = { x: e.clientX, y: e.clientY };
     downPos = { x: e.clientX, y: e.clientY };
     dragMoved = false;
+    planetVel = { x: 0, y: 0 };
+    dragSamples = [{ x: camera.x, y: camera.y, t: performance.now() }];
   }
 });
 gameCanvas.addEventListener('pointermove', (e) => {
@@ -314,6 +321,13 @@ gameCanvas.addEventListener('pointermove', (e) => {
   camera.x -= (e.clientX - dragLast.x) / (TILE * zoom);
   camera.y -= (e.clientY - dragLast.y) / (TILE * zoom);
   dragLast = { x: e.clientX, y: e.clientY };
+  // Sampled on the EVENT timestamp, not handler time: a
+  // bake can block the main thread mid-drag and the queued
+  // moves then fire in a burst — handler times would
+  // compress the window and read the flick far too slow.
+  const evMs = e.timeStamp;
+  dragSamples.push({ x: camera.x, y: camera.y, t: evMs });
+  while (dragSamples.length > 2 && evMs - dragSamples[0].t > 250) dragSamples.shift();
 });
 function endPointer(e: PointerEvent): void {
   const wasLast = pointers.size === 1;
@@ -321,6 +335,25 @@ function endPointer(e: PointerEvent): void {
   if (pointers.size < 2) pinchDist = 0;
   if (pointers.size === 0) dragging = false;
   if (wasLast && !dragMoved) planetTap(e.clientX, e.clientY);
+  // A flick on the planet keeps it spinning: the release
+  // velocity is the camera's movement over the drag's last
+  // 250ms, capped so a wild flick stays sane. Flat view
+  // keeps its old feel — no inertia there.
+  if (wasLast && dragMoved && zoom < PLANET_ZOOM && dragSamples.length >= 2) {
+    const a = dragSamples[0];
+    const b = dragSamples[dragSamples.length - 1];
+    const dtS = (b.t - a.t) / 1000;
+    if (dtS > 0.05) {
+      let vx = (b.x - a.x) / dtS;
+      let vy = (b.y - a.y) / dtS;
+      const sp = Math.hypot(vx, vy);
+      if (sp > 1500) {
+        vx = (vx / sp) * 1500;
+        vy = (vy / sp) * 1500;
+      }
+      planetVel = { x: vx, y: vy };
+    }
+  }
 }
 gameCanvas.addEventListener('pointerup', endPointer);
 gameCanvas.addEventListener('pointercancel', endPointer);
@@ -436,6 +469,96 @@ function plantSprite(
   return null;
 }
 
+// — The starfield: one precomputed catalogue per seed, shared
+// by the ground sky and the planet view. —
+//
+// A real night sky is not 70 identical dots: most stars are
+// faint, a few are bright, a handful are brilliant, and they
+// come in warm and cool tints. The catalogue holds ~420 stars
+// in two depth layers (far: fixed to the viewport, at infinity;
+// near: a few bright ones that drift a few px as the globe
+// spins, for parallax) plus a milky-way band — a denser run of
+// faint stars along a diagonal, with a soft glow behind it.
+// Precomputed once per seed (never per frame), so drawing it
+// is a few hundred fillRects.
+//
+// The first 70 entries ARE starAt(i) — the probe's star check
+// reads pixels at those positions, and the ground sky draws
+// them at the same screen mapping, so the check keeps working.
+interface StarDef {
+  x: number;
+  y: number;
+  size: number;
+  alpha: number;
+  tint: string;
+  layer: 0 | 1; // 0 far (fixed), 1 near (parallax drift)
+  twPhase: number;
+  twSpeed: number;
+  band: boolean;
+}
+let starfield: StarDef[] | null = null;
+let starfieldSeed = -1;
+function getStarfield(): StarDef[] {
+  if (starfield && starfieldSeed === world.seed) return starfield;
+  const rng = mulberry32(world.seed ^ 0x5a7a);
+  const stars: StarDef[] = [];
+  // Milky-way band: a diagonal across the screen, angle -24°.
+  const bandAngle = (-24 * Math.PI) / 180;
+  const bandY = (x: number): number => 0.5 + (x - 0.5) * Math.tan(bandAngle);
+  const gauss = (): number => (rng() + rng() + rng() - 1.5) / 1.5;
+  for (let i = 0; i < 70; i++) {
+    const s = starAt(i);
+    stars.push({
+      x: s.x,
+      y: s.y,
+      size: 2,
+      alpha: Math.max(0.45, s.twinkle),
+      tint: '#ffffff',
+      layer: 0,
+      twPhase: rng() * Math.PI * 2,
+      twSpeed: 0.6 + rng() * 1.4,
+      band: false,
+    });
+  }
+  for (let i = 70; i < 420; i++) {
+    const onBand = rng() < 0.3;
+    let x = rng();
+    let y = rng();
+    if (onBand) {
+      x = rng();
+      y = bandY(x) + gauss() * 0.09;
+      if (y < 0.02 || y > 0.98) { y = rng(); }
+    }
+    // Brightness distribution: many faint, few bright, a
+    // handful brilliant.
+    const r = rng();
+    const alpha = r < 0.55 ? 0.22 + rng() * 0.2 : r < 0.85 ? 0.45 + rng() * 0.25 : r < 0.97 ? 0.7 + rng() * 0.2 : 0.95;
+    const size = alpha > 0.9 ? 3 : alpha > 0.65 ? 2 : 1;
+    const tr = rng();
+    const tint = tr < 0.6 ? '#ffffff' : tr < 0.8 ? '#ffe0b3' : '#bcd2ff';
+    stars.push({
+      x,
+      y,
+      size,
+      alpha,
+      tint,
+      layer: rng() < 0.3 && alpha > 0.5 ? 1 : 0,
+      twPhase: rng() * Math.PI * 2,
+      twSpeed: 0.6 + rng() * 1.8,
+      band: onBand,
+    });
+  }
+  starfield = stars;
+  starfieldSeed = world.seed;
+  return stars;
+}
+
+/** Subtle twinkle for one star at the animation clock: the
+ * alpha breathes between 0.72x and 1x, never blinking out. */
+function twinkleFactor(s: StarDef): number {
+  return 0.72 + 0.28 * Math.sin(animTime * s.twSpeed + s.twPhase);
+}
+
 // — The sky: stars only. —
 //
 // The sun and moon are LIGHT, not discs: no sun or moon disc
@@ -447,14 +570,34 @@ function plantSprite(
 // beneath them is correct.
 function drawSkyBodies(): void {
   const nf = nightFactor(minutesOfDay);
-  if (nf > 0.05) {
-    // Stars: deterministic positions, alpha by how night it is.
-    for (let i = 0; i < 70; i++) {
-      const s = starAt(i);
-      gameCtx.fillStyle = `rgba(255, 255, 255, ${(nf * s.twinkle * 0.9).toFixed(3)})`;
-      gameCtx.fillRect(s.x * viewW, s.y * viewH * 0.8, 2, 2);
-    }
+  if (nf <= 0.05) return;
+  const stars = getStarfield();
+  // The milky-way band: a faint diagonal glow behind the
+  // stars, same angle as the band stars.
+  gameCtx.save();
+  gameCtx.translate(viewW / 2, viewH / 2);
+  gameCtx.rotate((-24 * Math.PI) / 180);
+  const band = gameCtx.createLinearGradient(0, -viewH * 0.14, 0, viewH * 0.14);
+  band.addColorStop(0, 'rgba(170, 195, 255, 0)');
+  band.addColorStop(0.5, `rgba(170, 195, 255, ${(0.05 * nf).toFixed(3)})`);
+  band.addColorStop(1, 'rgba(170, 195, 255, 0)');
+  gameCtx.fillStyle = band;
+  gameCtx.fillRect(-viewW, -viewH * 0.14, viewW * 2, viewH * 0.28);
+  gameCtx.restore();
+  for (const s of stars) {
+    const a = nf * s.alpha * twinkleFactor(s);
+    if (a < 0.05) continue;
+    gameCtx.fillStyle = s.tint === '#ffffff' ? `rgba(255, 255, 255, ${a.toFixed(3)})` : hexA(s.tint, a);
+    gameCtx.fillRect(s.x * viewW, s.y * viewH * 0.8, s.size, s.size);
   }
+}
+
+/** '#rrggbb' + alpha -> rgba() string. */
+function hexA(hex: string, a: number): string {
+  const r = parseInt(hex.slice(1, 3), 16);
+  const g = parseInt(hex.slice(3, 5), 16);
+  const b = parseInt(hex.slice(5, 7), 16);
+  return `rgba(${r}, ${g}, ${b}, ${a.toFixed(3)})`;
 }
 
 /** The screen-space light overlays, shared by the flat view
@@ -1195,12 +1338,17 @@ function renderGlobe(cx: number, cy: number): HTMLCanvasElement {
       const i = (py * S + px) * 4;
       const r2 = dx * dx + dy * dy;
       if (r2 > R * R) {
-        // Starfield on black, deterministic per seed.
+        // Starfield on black, deterministic per seed: three
+        // brightness tiers (a few bright, more mid, many dim)
+        // instead of one flat white — the same sky as the
+        // planet view, baked into the globe.
         const h = hash2(px, py, world.seed ^ 0x57a2);
-        if (h > 0.995) {
+        if (h > 0.9985) {
           d[i] = 255; d[i + 1] = 255; d[i + 2] = 255; d[i + 3] = 255;
-        } else if (h > 0.985) {
-          d[i] = 200; d[i + 1] = 200; d[i + 2] = 220; d[i + 3] = 255;
+        } else if (h > 0.992) {
+          d[i] = 215; d[i + 1] = 222; d[i + 2] = 255; d[i + 3] = 255;
+        } else if (h > 0.978) {
+          d[i] = 140; d[i + 1] = 152; d[i + 2] = 190; d[i + 3] = 255;
         } else {
           d[i] = 4; d[i + 1] = 6; d[i + 2] = 14; d[i + 3] = 255;
         }
@@ -1318,46 +1466,110 @@ function drawGlobeMap(): void {
 // sphere: the same globe render the map panel shows, centred
 // on the camera, filling the screen height at the 0.1x switch
 // and shrinking into the starfield as you zoom further out.
-// The globe re-bakes when its rounded centre moves; the bake
-// is throttled while dragging so a pan does not hitch every
-// 32 tiles — the sphere lags a beat, then settles.
+//
+// The spin is smooth, not stepped: the globe is baked at a
+// centre rounded to 32 tiles, but the drawn surface is the
+// cached bake TRANSLATED by the residual (camera − baked
+// centre), so it follows the camera continuously between
+// bakes instead of jumping 32 tiles at a time. The bake is
+// throttled while dragging, and a residual over 12 tiles
+// forces an immediate re-bake (beyond that the translation's
+// limb error would show). A flick keeps the globe spinning
+// briefly and eases to a stop (planetVel, decayed per frame).
 
-/** The globe's centre, rounded to 32 tiles so the bake is
- * stable while the camera drifts. */
-function planetCentre(): { x: number; y: number } {
+/** The globe's bake centre: the camera rounded to 32 tiles. */
+function planetBakeCentre(): { x: number; y: number } {
   return { x: Math.floor(camera.x / 32) * 32, y: Math.floor(camera.y / 32) * 32 };
 }
 
+/** The centre the planet's cached canvas was baked at. */
+let planetBaked = { x: 0, y: 0 };
+/** The planet's own cached canvas (separate from the map
+ * panel's globeCache, so opening the map never swaps the
+ * planet's surface mid-drag). */
+let planetCache: { key: string; canvas: HTMLCanvasElement } | null = null;
 let planetBakeAt = 0;
+const PLANET_BAKE_MS = 90;
+const PLANET_MAX_RESIDUAL = 12;
+
+/** Inertia after a flick on the planet, tiles per second. */
+let planetVel = { x: 0, y: 0 };
 
 function drawPlanet(): void {
-  // Black starfield, deterministic per seed, over the whole
-  // screen — space around the sphere, not just inside it.
+  const stars = getStarfield();
+  // Black space, the milky-way band, then the stars: the far
+  // layer stays fixed to the viewport (at infinity); the near
+  // layer drifts a few px as the globe spins, for parallax.
   gameCtx.fillStyle = '#04060e';
   gameCtx.fillRect(0, 0, viewW, viewH);
-  for (let i = 0; i < 240; i++) {
-    const hx = hash2(i * 3 + 1, 7, world.seed ^ 0x57a2);
-    const hy = hash2(i * 5 + 2, 11, world.seed ^ 0x57a3);
-    const bright = hash2(i, 13, world.seed ^ 0x57a4);
-    const a = bright > 0.9 ? 0.9 : bright > 0.7 ? 0.5 : 0.25;
-    gameCtx.fillStyle = `rgba(255, 255, 255, ${a})`;
-    const sz = bright > 0.9 ? 2 : 1;
-    gameCtx.fillRect(hx * viewW, hy * viewH, sz, sz);
+  gameCtx.save();
+  gameCtx.translate(viewW / 2, viewH / 2);
+  gameCtx.rotate((-24 * Math.PI) / 180);
+  const band = gameCtx.createLinearGradient(0, -viewH * 0.16, 0, viewH * 0.16);
+  band.addColorStop(0, 'rgba(170, 195, 255, 0)');
+  band.addColorStop(0.5, 'rgba(170, 195, 255, 0.07)');
+  band.addColorStop(1, 'rgba(170, 195, 255, 0)');
+  gameCtx.fillStyle = band;
+  gameCtx.fillRect(-viewW, -viewH * 0.16, viewW * 2, viewH * 0.32);
+  gameCtx.restore();
+  // Bounded sinusoidal drift: continuous, never jumps, and it
+  // moves as the globe spins.
+  const driftX = 7 * Math.sin((camera.x * Math.PI * 2) / 512);
+  const driftY = 7 * Math.sin((camera.y * Math.PI * 2) / 512);
+  for (const s of stars) {
+    const a = s.alpha * twinkleFactor(s);
+    if (a < 0.05) continue;
+    const px = s.x * viewW + (s.layer === 1 ? driftX : 0);
+    const py = s.y * viewH + (s.layer === 1 ? driftY : 0);
+    gameCtx.fillStyle = s.tint === '#ffffff' ? `rgba(255, 255, 255, ${a.toFixed(3)})` : hexA(s.tint, a);
+    gameCtx.fillRect(px, py, s.size, s.size);
+    // The brightest stars get a cross sparkle.
+    if (s.size >= 3) {
+      gameCtx.fillRect(px - 2, py + 1, 7, 1);
+      gameCtx.fillRect(px + 1, py - 2, 1, 7);
+    }
   }
-  const c = planetCentre();
-  const key = globeKey(c.x, c.y);
+  const bc = planetBakeCentre();
+  const key = globeKey(bc.x, bc.y);
+  const residual = Math.max(Math.abs(camera.x - planetBaked.x), Math.abs(camera.y - planetBaked.y));
+  // A bake over new territory generates chunks and can take
+  // hundreds of ms — during an active drag it would stall
+  // the pointer, so drags throttle bakes harder (400ms) and
+  // let the surface slide further (24 tiles) before forcing
+  // one; the translation below keeps the motion continuous
+  // and the bake catches up when the drag slows or ends.
+  const bakeMs = dragging ? 400 : PLANET_BAKE_MS;
+  const residCap = dragging ? 24 : PLANET_MAX_RESIDUAL;
   let cv: HTMLCanvasElement;
-  if (globeCache && globeCache.key === key) {
-    cv = globeCache.canvas;
-  } else if (globeCache && performance.now() - planetBakeAt < 250) {
-    cv = globeCache.canvas; // stale globe while dragging — settles when the drag pauses
+  if (planetCache && planetCache.key === key) {
+    cv = planetCache.canvas;
+    planetBaked = bc;
+  } else if (planetCache && performance.now() - planetBakeAt < bakeMs && residual <= residCap) {
+    cv = planetCache.canvas; // stale globe while dragging — the translation below keeps it continuous
   } else {
     planetBakeAt = performance.now();
-    cv = globeCanvas(c.x, c.y);
+    cv = globeCanvas(bc.x, bc.y);
+    planetCache = { key, canvas: cv };
+    planetBaked = bc;
   }
   const D = (zoom / PLANET_ZOOM) * viewH;
+  // Screen px per tile at the disc centre (orthographic
+  // projection, linear near the centre): the residual
+  // translation that keeps the surface glued to the camera
+  // between bakes. x flips (centre +x moves the surface −x);
+  // y does not (the projection's latitude sign).
+  const pxPerTile = (D / 2) * (106 / 110) * (Math.PI / 2) / 256;
+  const ox = -(camera.x - planetBaked.x) * pxPerTile;
+  const oy = (camera.y - planetBaked.y) * pxPerTile;
+  const R = (D / 2) * (106 / 110);
+  // The disc stays centred; only the surface inside it slides.
+  gameCtx.save();
+  gameCtx.beginPath();
+  gameCtx.arc(viewW / 2, viewH / 2, R, 0, Math.PI * 2);
+  gameCtx.clip();
   gameCtx.imageSmoothingEnabled = true;
-  gameCtx.drawImage(cv, viewW / 2 - D / 2, viewH / 2 - D / 2, D, D);
+  gameCtx.drawImage(cv, viewW / 2 - D / 2 + ox, viewH / 2 - D / 2 + oy, D, D);
+  gameCtx.restore();
   // Night dims the planet, same as the land.
   const mapDark = (1 - lightLevel(minutesOfDay)) * 0.55;
   if (mapDark > 0.01) {
@@ -1385,7 +1597,10 @@ function planetTileAt(sx: number, sy: number): { x: number; y: number } | null {
   if (r2 > R * R) return null;
   const lon = Math.atan2(ox, Math.sqrt(R * R - r2));
   const lat = -Math.asin(oy / R);
-  const c = planetCentre();
+  // The displayed surface is centred on the camera (the
+  // translation in drawPlanet keeps it glued there), so the
+  // inverse projection uses the camera, not the bake centre.
+  const c = { x: camera.x, y: camera.y };
   return {
     x: Math.floor(c.x + (lon / (Math.PI / 2)) * GLOBE_HALF),
     y: Math.floor(c.y + (lat / (Math.PI / 2)) * GLOBE_HALF),
@@ -1515,6 +1730,18 @@ function frame(now: number): void {
   // and a paused clock pauses them.
   people.update(dt, TIME_SPEEDS[timeSpeedIdx], day);
   stepKeys(dt);
+  // Planet inertia: after a flick the globe keeps spinning
+  // and eases to a stop. Frame-rate independent (exponential
+  // decay on real dt); stops dead below a crawl so the globe
+  // never drifts forever.
+  if (zoom < PLANET_ZOOM && !dragging && (planetVel.x !== 0 || planetVel.y !== 0)) {
+    camera.x += planetVel.x * dt;
+    camera.y += planetVel.y * dt;
+    const decay = Math.exp(-dt * 2.0);
+    planetVel.x *= decay;
+    planetVel.y *= decay;
+    if (Math.hypot(planetVel.x, planetVel.y) < 3) planetVel = { x: 0, y: 0 };
+  }
   const pcx = Math.floor(camera.x / CHUNK_TILES);
   const pcy = Math.floor(camera.y / CHUNK_TILES);
   const pkey = `${pcx},${pcy}`;
@@ -1682,6 +1909,53 @@ function advanceDays(n: number): void {
   // Planet-level zoom: below 0.1x the flat world is the planet.
   planet: (): boolean => zoom < PLANET_ZOOM,
   planetTileAt: (sx: number, sy: number): { x: number; y: number } | null => planetTileAt(sx, sy),
+  /** The planet's displayed centre (camera), the centre its
+   * cached bake was rendered at, and the flick velocity. */
+  planetView: () => ({
+    cx: camera.x,
+    cy: camera.y,
+    bx: planetBaked.x,
+    by: planetBaked.y,
+    vx: planetVel.x,
+    vy: planetVel.y,
+    zoom,
+  }),
+  /** Time a fresh globe bake in ms (probe only): forces the
+   * shared cache clear so the number is a real bake, not a
+   * cache hit. */
+  planetBakeMs: (): number => {
+    const t0 = performance.now();
+    const c = planetBakeCentre();
+    globeCache = null;
+    planetCache = null;
+    globeCanvas(c.x, c.y);
+    return performance.now() - t0;
+  },
+  /** Set the planet's flick velocity directly (probe only):
+   * the frame loop then glides and decays it, exactly as a
+   * real drag flick would. A real Playwright drag dispatches
+   * moves too slowly to build a big flick, so the inertia
+   * travel/decay is measured through this seam while the
+   * drag-to-velocity path is checked separately. */
+  flickPlanet: (vx: number, vy: number): void => {
+    if (zoom < PLANET_ZOOM) planetVel = { x: vx, y: vy };
+  },
+  /** The starfield catalogue (probe only): counts by layer
+   * and brightness, for the star-variety checks. */
+  starfield: () => {
+    const stars = getStarfield();
+    let bright = 0, mid = 0, dim = 0, near = 0, band = 0;
+    const sizes = new Set<number>();
+    for (const s of stars) {
+      if (s.alpha >= 0.7) bright++;
+      else if (s.alpha >= 0.45) mid++;
+      else dim++;
+      if (s.layer === 1) near++;
+      if (s.band) band++;
+      sizes.add(s.size);
+    }
+    return { count: stars.length, bright, mid, dim, near, band, sizes: [...sizes].sort() };
+  },
   // Place-names: seeded, deterministic — continents, areas,
   // chunks. Same seed = same names; different seed = different.
   continentNameAt: (x: number, y: number): string => names.continentNameAt(x, y),
