@@ -1,6 +1,7 @@
 // probe-world — The Long Run, world-generation milestone.
-// Terrain, rivers, biomes, geology, vegetation, seeds — verified
-// in a real phone-sized browser. No character, no sim, no gameplay.
+// Terrain, rivers, biomes, geology, vegetation, seeds, and the
+// full periodic table as deposits — verified in a real
+// phone-sized browser. No character, no sim, no gameplay.
 //
 // Deterministic where it counts: seeds are fixed with ?seed= and
 // chunk strings / data are compared across reloads and seeds —
@@ -232,8 +233,9 @@ const URL = 'http://localhost:8903/';
   check('different seeds build different elevation (mean abs diff > 0.05)', elevDiff > 0.05, { meanAbsDiff: +elevDiff.toFixed(4) });
 
   // Ores, biomes, habitats: present in real numbers across a
-  // latitude strip (64 wide, 512 tall).
-  const strip = await page.evaluate(() => window.__lr.regionStats(-32, -256, 31, 255));
+  // latitude strip (128 wide, 512 tall — wide enough that even
+  // the rarest legacy ores turn up).
+  const strip = await page.evaluate(() => window.__lr.regionStats(-64, -256, 63, 255));
   const biomesPresent = Object.values(strip.biome).filter((n) => n > 0).length;
   const oresPresent = Object.values(strip.ore).filter((n) => n > 0).length;
   const habitatsPresent = Object.values(strip.habitat).filter((n) => n > 0).length;
@@ -251,6 +253,77 @@ const URL = 'http://localhost:8903/';
   const grassAutumn = await countPixels(page, 'game', [99, 168, 68]);
   check('the season button changes the season and the palette', seasonName === 'Autumn' && grassAutumn < grassSummer * 0.5, { seasonName, grassSummer, grassAutumn });
   await page.evaluate(() => window.__lr.setSeason(1));
+  await sleep(200);
+
+  // Elements: the full table, deposits in the ground, presence.
+  const elTable = await page.evaluate(() => ({
+    count: window.__lr.elementsList().length,
+    fe: window.__lr.elementInfo('Fe'),
+    tc: window.__lr.elementInfo('Tc'),
+    og: window.__lr.elementInfo('Og'),
+    au: window.__lr.elementInfo('Au'),
+    missing: window.__lr.elementInfo('Xx'),
+  }));
+  check('the element table is the full 118, synthetic flagged', elTable.count === 118 && elTable.fe.occurrence === 'natural' && elTable.fe.tier === 'abundant' && elTable.tc.occurrence === 'synthetic' && elTable.og.occurrence === 'synthetic' && elTable.au.tier === 'rare' && elTable.missing === null, { count: elTable.count, fe: elTable.fe, tc: elTable.tc, og: elTable.og, au: elTable.au });
+
+  const stripEl = await page.evaluate(() => {
+    const s = window.__lr.regionStats(-64, -256, 63, 255);
+    return { distinct: Object.values(s.elements).filter((n) => n > 0).length, presence: s.presence.length, hasGold: (s.elements.Au ?? 0) > 0, hasUranium: (s.elements.U ?? 0) > 0 };
+  });
+  check('dozens of deposit elements and all 92 natural elements present in the strip', stripEl.distinct >= 50 && stripEl.presence === 92 && stripEl.hasGold && stripEl.hasUranium, { stripEl });
+
+  const pres = await page.evaluate(() => {
+    let land = null, ocean = null;
+    outer: for (let y = -64; y < 64; y += 4) for (let x = -64; x < 64; x += 4) {
+      if (!land && window.__lr.elevation(x, y) >= window.__lr.seaLevel()) land = [x, y];
+      if (!ocean && window.__lr.biome(x, y) === 'ocean') ocean = [x, y];
+      if (land && ocean) break outer;
+    }
+    return { land: land ? window.__lr.elementsAt(land[0], land[1]) : null, ocean: ocean ? window.__lr.elementsAt(ocean[0], ocean[1]) : null };
+  });
+  check('presence: air over land, seawater in the ocean', pres.land?.includes('N') && pres.land?.includes('O') && pres.ocean?.includes('H') && pres.ocean?.includes('Cl'), { pres });
+
+  // Different seeds move the deposits.
+  const dep42 = await page.evaluate(() => window.__lr.depositsIn(-64, -64, 63, 63).map((d) => d.x + ',' + d.y).sort());
+  await page.evaluate(() => window.__lr.setSeed(99));
+  const dep99 = await page.evaluate(() => window.__lr.depositsIn(-64, -64, 63, 63).map((d) => d.x + ',' + d.y).sort());
+  await page.evaluate(() => window.__lr.setSeed(42));
+  const depSet99 = new Set(dep99);
+  const depShared = dep42.filter((k) => depSet99.has(k)).length;
+  const depJac = depShared / Math.max(1, dep42.length + dep99.length - depShared);
+  check('different seeds move the deposits', dep42.length > 100 && dep99.length > 100 && depJac < 0.8, { dep42: dep42.length, dep99: dep99.length, jaccard: +depJac.toFixed(3) });
+
+  // The Elements overlay on the world map: markers you can see,
+  // and tap-to-inspect on a real deposit.
+  await tapButton(page, 'map-btn');
+  await sleep(300);
+  await tapButton(page, 'elements-btn');
+  await sleep(300);
+  const overlay = await page.evaluate(() => ({
+    on: window.__lr.elementsOverlay(),
+    legend: document.getElementById('map-legend').textContent,
+  }));
+  const blueDots = await countPixels(page, 'map-canvas', [122, 168, 232]);
+  check('the Elements overlay shows deposit markers and a legend', overlay.on === true && overlay.legend.includes('deposits in view') && blueDots > 100, { overlay, blueDots });
+  const markerTap = await page.evaluate(() => {
+    const g = window.__lr.mapGeom();
+    const deps = window.__lr.depositsIn(g.ox, g.oy, g.ox + g.tiles - 1, g.oy + g.tiles - 1);
+    if (!deps.length) return null;
+    const d = deps[Math.floor(deps.length / 2)];
+    const c = document.getElementById('map-canvas');
+    const r = c.getBoundingClientRect();
+    return { x: r.left + ((d.x - g.ox) * g.scale + g.scale / 2) * (r.width / c.width), y: r.top + ((d.y - g.oy) * g.scale + g.scale / 2) * (r.height / c.height), element: d.element };
+  });
+  let inspectOk = false;
+  let inspectText = '';
+  if (markerTap) {
+    await page.touchscreen.tap(markerTap.x, markerTap.y);
+    await sleep(200);
+    inspectText = await page.evaluate(() => window.__lr.mapInfo());
+    inspectOk = inspectText.includes(markerTap.element) && inspectText.includes('·');
+  }
+  check('tapping a deposit marker inspects it', inspectOk, { markerTap, inspectText });
+  await tapButton(page, 'map-close');
   await sleep(200);
 
   check('no page errors', errors.length === 0, { errors });

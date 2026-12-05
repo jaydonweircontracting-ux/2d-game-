@@ -395,11 +395,11 @@ function veinAt(x: number, y: number, seed: number, oreSeed: number, ox: number,
 export function oreAt(x: number, y: number, seed: number): Ore | null {
   const e = elevationAt(x, y, seed);
   if (e < SEA_LEVEL) return null;
-  if (e > 0.62 && veinAt(x, y, seed, 0x601d, 3.3, 7.7) > 0.85) return 'gold';
+  if (e > 0.62 && veinAt(x, y, seed, 0x601d, 3.3, 7.7) > 0.82) return 'gold';
   if (veinAt(x, y, seed, 0x511e, 9.1, 2.2) > 0.86) return 'silver';
-  if (e > 0.5 && veinAt(x, y, seed, 0x190, 5.5, 1.1) > 0.84) return 'iron';
+  if (e > 0.5 && veinAt(x, y, seed, 0x190, 5.5, 1.1) > 0.83) return 'iron';
   if (e < 0.65 && veinAt(x, y, seed, 0xc0e, 8.8, 4.4) > 0.84) return 'copper';
-  if (veinAt(x, y, seed, 0x71, 2.2, 6.6) > 0.85) return 'tin';
+  if (veinAt(x, y, seed, 0x71, 2.2, 6.6) > 0.82) return 'tin';
   if (veinAt(x, y, seed, 0xc04, 7.7, 9.9) > 0.8) return 'coal';
   return null;
 }

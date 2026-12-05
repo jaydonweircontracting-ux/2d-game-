@@ -86,7 +86,7 @@ const ROWS: Row[] = [
   [3, 'Li', 'Lithium', 'alkali metal', 'natural', 'common', 20, 'deposit', ['granite'], undefined, ['water']],
   [4, 'Be', 'Beryllium', 'alkaline earth metal', 'natural', 'uncommon', 2.8, 'deposit', ['granite']],
   [5, 'B', 'Boron', 'metalloid', 'natural', 'common', 10, 'deposit', ['clay', 'sandstone'], 'desert', ['water']],
-  [6, 'C', 'Carbon', 'reactive nonmetal', 'natural', 'abundant', 200, 'deposit', []], // coal — legacy ore
+  [6, 'C', 'Carbon', 'reactive nonmetal', 'natural', 'abundant', 200, 'deposit', [], undefined, ['air']], // coal — legacy ore; also CO2 in air
   [7, 'N', 'Nitrogen', 'reactive nonmetal', 'natural', 'none', 19, 'air', []],
   [8, 'O', 'Oxygen', 'reactive nonmetal', 'natural', 'none', 461000, 'air', [], undefined, ['rock', 'water']],
   [9, 'F', 'Fluorine', 'halogen', 'natural', 'common', 585, 'deposit', ['granite', 'sandstone'], undefined, ['water']],
