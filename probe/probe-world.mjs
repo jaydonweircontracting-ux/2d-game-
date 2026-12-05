@@ -65,8 +65,8 @@ const URL = 'http://localhost:8903/';
     season: window.__lr.seasonName(),
   }));
   const grassPx = await countPixels(page, 'game', [99, 168, 68]);
-  const waterDeepPx = await countPixels(page, 'game', [28, 78, 138]);
-  const waterShallowPx = await countPixels(page, 'game', [58, 122, 181]);
+  const waterDeepPx = await countPixels(page, 'game', [31, 111, 125]);
+  const waterShallowPx = await countPixels(page, 'game', [63, 168, 160]);
   const waterPx = waterDeepPx + waterShallowPx;
   const treePx = await countPixels(page, 'game', [47, 107, 42]);
   check('boots and the land renders: grass, river water, trees', boot.seed === 42 && grassPx > 1000 && waterPx > 50 && treePx > 50, { boot, grassPx, waterPx, treePx });
@@ -179,7 +179,7 @@ const URL = 'http://localhost:8903/';
   // The world map renders the generated terrain.
   const mapOpen = await page.evaluate(() => window.__lr.mapOpen());
   const mapGreen = await countPixels(page, 'map-canvas', [99, 168, 68]);
-  const mapBlue = await countPixels(page, 'map-canvas', [28, 78, 138]);
+  const mapBlue = await countPixels(page, 'map-canvas', [31, 111, 125]);
   check('the world map opens and shows grass and water', mapOpen && mapGreen > 500 && mapBlue > 20, { mapOpen, mapGreen, mapBlue });
   await tapButton(page, 'map-close');
   await sleep(200);
@@ -201,8 +201,8 @@ const URL = 'http://localhost:8903/';
   const expectedGrass = [[78, 143, 54], [99, 168, 68], [121, 182, 87]];
   let miniMatches = false;
   if (miniInfo.terrain === 'grass') miniMatches = expectedGrass.some((c) => closeTo(miniPxBefore, c));
-  else if (miniInfo.terrain === 'water') miniMatches = closeTo(miniPxBefore, [28, 78, 138]);
-  else if (miniInfo.terrain === 'shallow') miniMatches = closeTo(miniPxBefore, [58, 122, 181]);
+  else if (miniInfo.terrain === 'water') miniMatches = closeTo(miniPxBefore, [31, 111, 125]);
+  else if (miniInfo.terrain === 'shallow') miniMatches = closeTo(miniPxBefore, [63, 168, 160]);
   else if (miniInfo.terrain === 'sand') miniMatches = closeTo(miniPxBefore, [217, 194, 122]);
   else if (miniInfo.terrain === 'dirt') miniMatches = closeTo(miniPxBefore, [138, 106, 68]);
   else if (miniInfo.terrain === 'rock') miniMatches = closeTo(miniPxBefore, [141, 141, 148], 40);
@@ -220,7 +220,7 @@ const URL = 'http://localhost:8903/';
   });
   await sleep(400);
   const miniPxSea = await pixelAt(page, 'minimap', 70, 64);
-  const seaFollows = closeTo(miniPxSea, [28, 78, 138]);
+  const seaFollows = closeTo(miniPxSea, [31, 111, 125]);
   check('panning onto deep water moves the minimap with the view', seaFollows, { miniPxSea });
 
   // Seed difference, measured on data: elevation grids differ.
@@ -522,7 +522,9 @@ const URL = 'http://localhost:8903/';
 
   // — Day and night: a real clock, sun and moon, light, shadows. —
   // Noon: full light, sun high and drawn on screen.
-  await page.evaluate(() => { window.__lr.setTime(12 * 60); window.__lr.setSeason(1); window.__lr.pause(); });
+  // Pan back to the sky anchor first, so the sun sits at its
+  // arc spot on screen (it moves with the world when panning).
+  await page.evaluate(() => { window.__lr.setTime(12 * 60); window.__lr.setSeason(1); window.__lr.pause(); const sc = window.__lr.startCenter(); window.__lr.panTo(sc.x, sc.y); });
   await sleep(300);
   const noon = await page.evaluate(() => ({
     light: window.__lr.lightLevel(),
@@ -533,10 +535,13 @@ const URL = 'http://localhost:8903/';
     clockText: document.getElementById('clock-label').textContent,
   }));
   const sunColor = await page.evaluate(() => {
-    const s = window.__lr.sunPosition();
+    // Sample at the sun's actual screen position (parallax),
+    // not the arc fraction — the sun moves with the world.
+    const s = window.__lr.sunScreen();
     const c = document.getElementById('game');
     const ctx = c.getContext('2d');
-    const d = ctx.getImageData(Math.round(s.x * c.width), Math.round(s.y * c.height), 1, 1).data;
+    const dpr = c.width / window.innerWidth;
+    const d = ctx.getImageData(Math.round(s.x * dpr), Math.round(s.y * dpr), 1, 1).data;
     return [d[0], d[1], d[2]];
   });
   check('at noon the sun is up high, light is full, and the sun is drawn', noon.light > 0.95 && noon.phase === 'day' && noon.sun.visible && noon.sun.elevation > 0.9 && noon.clock.hour === 12 && closeTo(sunColor, [255, 214, 90], 25) && noon.clockText.includes('Day 1'), { noon, sunColor });
@@ -552,10 +557,11 @@ const URL = 'http://localhost:8903/';
     clock: window.__lr.time(),
   }));
   const moonColor = await page.evaluate(() => {
-    const m = window.__lr.moonPosition();
+    const m = window.__lr.moonScreen();
     const c = document.getElementById('game');
     const ctx = c.getContext('2d');
-    const d = ctx.getImageData(Math.round(m.x * c.width), Math.round(m.y * c.height), 1, 1).data;
+    const dpr = c.width / window.innerWidth;
+    const d = ctx.getImageData(Math.round(m.x * dpr), Math.round(m.y * dpr), 1, 1).data;
     return [d[0], d[1], d[2]];
   });
   const starCheck = await page.evaluate(() => {
@@ -577,6 +583,38 @@ const URL = 'http://localhost:8903/';
     return { hits };
   });
   check('at midnight the moon is up, stars are out, and light is low', night.light < 0.3 && night.phase === 'night' && night.moon.visible && night.moon.elevation > 0.9 && night.isNight && closeTo(moonColor, [233, 237, 243], 25) && starCheck.hits >= 3, { night, moonColor, starCheck });
+
+  // Golden hour (17:00): long diagonal sunbeams cut across,
+  // and the warm wash turns the grass gold. At noon there are
+  // no beams at all.
+  await page.evaluate(() => { const sc = window.__lr.startCenter(); window.__lr.panTo(sc.x, sc.y); window.__lr.setTime(17 * 60); });
+  await sleep(300);
+  const golden = await page.evaluate(() => window.__lr.skyFx());
+  check('golden hour draws sunbeams', golden.beams > 0.1 && golden.warm > 0.9, { golden });
+  await page.evaluate(() => window.__lr.setTime(12 * 60));
+  await sleep(300);
+  const noonFx = await page.evaluate(() => window.__lr.skyFx());
+  check('no sunbeams at noon', noonFx.beams === 0, { noonFx });
+  // Night fireflies: warm-yellow motes drift and flicker in
+  // the dark — countable as bright warm pixels on the night
+  // ground (the moon and stars are pale blue-white, not warm).
+  await page.evaluate(() => window.__lr.setTime(0));
+  await sleep(300);
+  const nightFx = await page.evaluate(() => window.__lr.skyFx());
+  const fireflyPx = await page.evaluate(() => {
+    const c = document.getElementById('game');
+    const ctx = c.getContext('2d');
+    const d = ctx.getImageData(0, 0, c.width, c.height).data;
+    let n = 0;
+    for (let i = 0; i < d.length; i += 4) {
+      const r = d[i], g = d[i + 1], b = d[i + 2];
+      if (r > 120 && g > 90 && b < 110 && r > b + 40) n++;
+    }
+    return n;
+  });
+  check('night fireflies glow: warm-yellow motes on the dark ground', nightFx.fireflies > 0 && fireflyPx > 20, { nightFx, fireflyPx });
+  await page.evaluate(() => window.__lr.setTime(12 * 60));
+  await sleep(300);
 
   // Light differs between day and night, measured on data.
   check('day is much brighter than night (light level)', noon.light - night.light > 0.6, { noonLight: +noon.light.toFixed(3), nightLight: +night.light.toFixed(3) });
@@ -842,25 +880,113 @@ const URL = 'http://localhost:8903/';
   });
   check('water animates: pixels change between frames on a river', waterAnim.changed > 200, { waterAnim });
 
-  // The sun is a sky object: the same screen spot after
-  // panning and zooming; the moon likewise at night.
+  // The sun is a sky object in world space, NOT glued to the
+  // viewport: panning slides it across the screen (and can
+  // carry it off it), zooming moves it too, and panning back
+  // returns it to the same spot. The moon likewise at night.
   await page.evaluate(() => { window.__lr.closeMap(); window.__lr.setTime(12 * 60); window.__lr.setZoom(1); });
   await sleep(300);
+  const cam0 = await page.evaluate(() => window.__lr.camera());
   const sunA = await page.evaluate(() => window.__lr.sunScreen());
-  await page.evaluate(() => { const c = window.__lr.camera(); window.__lr.panTo(c.x + 40, c.y + 25); });
+  await page.evaluate((c) => window.__lr.panTo(c.x + 40, c.y + 25), cam0);
   await sleep(300);
   const sunB = await page.evaluate(() => window.__lr.sunScreen());
   await page.evaluate(() => window.__lr.setZoom(2));
   await sleep(300);
   const sunC = await page.evaluate(() => window.__lr.sunScreen());
-  check('the sun follows the viewport: same screen spot after panning and zooming', sunA.visible && sunA.x === sunB.x && sunA.y === sunB.y && sunA.x === sunC.x && sunA.y === sunC.y, { sunA, sunB, sunC });
+  await page.evaluate((c) => { window.__lr.setZoom(1); window.__lr.panTo(c.x, c.y); }, cam0);
+  await sleep(300);
+  const sunBack = await page.evaluate(() => window.__lr.sunScreen());
+  const sunMoved = Math.hypot(sunB.x - sunA.x, sunB.y - sunA.y);
+  const sunZoomMoved = Math.hypot(sunC.x - sunB.x, sunC.y - sunB.y);
+  const sunReturned = Math.hypot(sunBack.x - sunA.x, sunBack.y - sunA.y);
+  check('the sun moves with the world: panning 40 tiles slides it, zooming moves it, panning back returns it', sunA.visible && sunMoved > 100 && sunZoomMoved > 50 && sunReturned < 1, { sunA, sunB, sunC, sunBack, sunMoved: +sunMoved.toFixed(1), sunZoomMoved: +sunZoomMoved.toFixed(1), sunReturned: +sunReturned.toFixed(1) });
   await page.evaluate(() => { window.__lr.setTime(0); window.__lr.setZoom(1); });
   await sleep(300);
+  const camM = await page.evaluate(() => window.__lr.camera());
   const moonA = await page.evaluate(() => window.__lr.moonScreen());
-  await page.evaluate(() => { const c = window.__lr.camera(); window.__lr.panTo(c.x - 30, c.y - 20); });
+  await page.evaluate((c) => window.__lr.panTo(c.x - 30, c.y - 20), camM);
   await sleep(300);
   const moonB = await page.evaluate(() => window.__lr.moonScreen());
-  check('the moon follows the viewport too', moonA.visible && moonA.x === moonB.x && moonA.y === moonB.y, { moonA, moonB });
+  await page.evaluate((c) => window.__lr.panTo(c.x, c.y), camM);
+  const moonMoved = Math.hypot(moonB.x - moonA.x, moonB.y - moonA.y);
+  check('the moon moves with the world too', moonA.visible && moonMoved > 100, { moonA, moonB, moonMoved: +moonMoved.toFixed(1) });
+
+  // Wind: trees and grass sway — the field is seeded and
+  // gusty, the whole forest leans one way in a gust, and
+  // calm means nearly still. A test override pins the wind
+  // so the probe can replay each state.
+  const wind0 = await page.evaluate(() => window.__lr.wind());
+  const windDrift = await page.evaluate(() => ({ a: window.__lr.windAt(1000), b: window.__lr.windAt(1060) }));
+  check('wind hooks exist: live wind in range, field varies over a minute', wind0 && wind0.speed >= 0 && wind0.speed <= 1 && (Math.abs(windDrift.a.dir - windDrift.b.dir) > 0.001 || Math.abs(windDrift.a.speed - windDrift.b.speed) > 0.001), { wind0, windDrift });
+  // A forest view: find real sim trees near the camera.
+  const windForest = await page.evaluate(() => {
+    const c = window.__lr.camera();
+    for (let r = 0; r <= 200; r += 8) {
+      for (let y = c.y - r; y <= c.y + r; y += 2) {
+        for (let x = c.x - r; x <= c.x + r; x += 2) {
+          if (window.__lr.terrainAt(x, y) === 'tree') return { x, y };
+        }
+      }
+    }
+    return null;
+  });
+  check("a forest exists near the camera for the wind checks", windForest !== null, { windForest });
+  if (windForest) {
+    await page.evaluate((f) => { window.__lr.panTo(f.x, f.y); window.__lr.setTime(12 * 60); window.__lr.setZoom(2); }, windForest);
+    await sleep(800); // sim chunks build around the new camera
+    const trees = await page.evaluate(() => {
+      const c = window.__lr.camera();
+      const out = [];
+      for (let y = Math.floor(c.y) - 5; y <= Math.floor(c.y) + 5 && out.length < 3; y++) {
+        for (let x = Math.floor(c.x) - 5; x <= Math.floor(c.x) + 5 && out.length < 3; x++) {
+          const p = window.__lr.plantAt(x, y);
+          if (p && p.kind === 'tree' && p.stage === 'mature') out.push({ x, y });
+        }
+      }
+      return out;
+    });
+    check('three mature sim trees in the wind view', trees.length === 3, { trees });
+    if (trees.length === 3) {
+      const swayEast = await page.evaluate((ts) => { window.__lr.setWind(0.9, 0); return ts.map((t) => window.__lr.plantSway(t.x, t.y)); }, trees);
+      check('in an east gust every tree leans east (coherent direction)', swayEast.every((s) => s.dx > 1), { swayEast });
+      // Frames change while the wind blows: canopies move.
+      const windyDiff = await page.evaluate(async () => {
+        const c = document.getElementById('game');
+        const ctx = c.getContext('2d');
+        const grab = () => ctx.getImageData(0, 0, c.width, c.height).data;
+        const a = grab();
+        await new Promise((r) => setTimeout(r, 600));
+        const b = grab();
+        let changed = 0;
+        for (let i = 0; i < a.length; i += 4) {
+          if (Math.abs(a[i] - b[i]) > 15 || Math.abs(a[i + 1] - b[i + 1]) > 15 || Math.abs(a[i + 2] - b[i + 2]) > 15) changed++;
+        }
+        return changed;
+      });
+      check('trees visibly sway in a gust: pixels change between frames', windyDiff > 200, { windyDiff });
+      const swayWest = await page.evaluate((ts) => { window.__lr.setWind(0.9, 180); return ts.map((t) => window.__lr.plantSway(t.x, t.y)); }, trees);
+      check('reversing the wind reverses every tree', swayWest.every((s) => s.dx < -1), { swayWest });
+      await page.evaluate(() => window.__lr.setWind(0, 0));
+      await sleep(300);
+      const swayCalm = await page.evaluate((ts) => ts.map((t) => window.__lr.plantSway(t.x, t.y)), trees);
+      const calmDiff = await page.evaluate(async () => {
+        const c = document.getElementById('game');
+        const ctx = c.getContext('2d');
+        const grab = () => ctx.getImageData(0, 0, c.width, c.height).data;
+        const a = grab();
+        await new Promise((r) => setTimeout(r, 600));
+        const b = grab();
+        let changed = 0;
+        for (let i = 0; i < a.length; i += 4) {
+          if (Math.abs(a[i] - b[i]) > 15 || Math.abs(a[i + 1] - b[i + 1]) > 15 || Math.abs(a[i + 2] - b[i + 2]) > 15) changed++;
+        }
+        return changed;
+      });
+      check('in calm the trees return to rest: no sway and far fewer moving pixels', swayCalm.every((s) => Math.abs(s.dx) < 0.5) && calmDiff < windyDiff * 0.4, { swayCalm, calmDiff, windyDiff });
+      await page.evaluate(() => window.__lr.clearWind());
+    }
+  }
 
   // Planet view: the map panel renders the world as a sphere —
   // black starfield, dark ocean, green/tan continents, a white
@@ -895,7 +1021,86 @@ const URL = 'http://localhost:8903/';
   const flatAgain = await page.evaluate(() => ({ globe: window.__lr.globe(), title: document.getElementById('map-title').textContent }));
   const mapGreen2 = await countPixels(page, 'map-canvas', [99, 168, 68]);
   check('globe toggles back to the flat map', flatAgain.globe === false && flatAgain.title === 'WORLD MAP' && mapGreen2 > 500, { flatAgain, mapGreen2 });
-  await page.evaluate(() => window.__lr.closeMap());
+
+  // Map mountains: hand-drawn ridge glyphs where the real
+  // ranges are — lit and shaded faces, clustered along the
+  // ridges, never on flat land, different per seed.
+  await page.evaluate(() => { window.__lr.closeMap(); window.__lr.setSeed(42); window.__lr.setTime(12 * 60); });
+  await sleep(300);
+  const crest42 = await page.evaluate(() => {
+    for (let y = -256; y < 256; y += 2) for (let x = -256; x < 256; x += 2)
+      if (window.__lr.mountainStrength(x, y) > 0.35) return { x, y };
+    return null;
+  });
+  check('a real mountain crest exists to map on seed 42', crest42 !== null, { crest42 });
+  let peaks42 = [];
+  if (crest42) {
+    await page.evaluate((c) => { window.__lr.panTo(c.x, c.y); window.__lr.openMap(); }, crest42);
+    await sleep(500);
+    peaks42 = await page.evaluate(() => window.__lr.mapPeaks());
+    const peakTruth = await page.evaluate((ps) => {
+      // Truth is the mountain signal alone (ms > 0.05), same
+      // rule as the seed test: foothill satellites sit on weak
+      // signal at lower elevation and are legitimate.
+      let bad = 0;
+      for (const p of ps) if (window.__lr.mountainStrength(p.x, p.y) <= 0.05) bad++;
+      return { n: ps.length, bad };
+    }, peaks42);
+    check('map peaks sit on real mountain data (range, not decoration)', peakTruth.n >= 3 && peakTruth.bad === 0, { peakTruth });
+    const mapBrownLit = await countPixels(page, 'map-canvas', [176, 141, 94], 30);
+    const mapBrownShade = await countPixels(page, 'map-canvas', [111, 81, 56], 30);
+    // This crest is cold, so most peaks are snowy (grey-white
+    // faces), not brown — count both palettes.
+    const mapSnowLit = await countPixels(page, 'map-canvas', [221, 227, 232], 25);
+    const mapSnowShade = await countPixels(page, 'map-canvas', [147, 160, 168], 25);
+    check('map peaks draw as lit and shaded faces', mapBrownLit + mapSnowLit > 50 && mapBrownShade + mapSnowShade > 30, { mapBrownLit, mapBrownShade, mapSnowLit, mapSnowShade });
+    await page.evaluate(() => window.__lr.closeMap());
+  }
+  // Flat lowland shows no peaks: find a centre whose actual
+  // chunk-aligned map window (what mapPeaks() will use) has no
+  // mountain signal at all, then open the map on it.
+  const flatC = await page.evaluate(() => {
+    for (let cy = -240; cy <= 240; cy += 16) {
+      for (let cx = -240; cx <= 240; cx += 16) {
+        if (window.__lr.biome(cx, cy) !== 'grassland') continue;
+        const ox = (Math.floor(cx / 16) - 3) * 16;
+        const oy = (Math.floor(cy / 16) - 3) * 16;
+        let ok = true;
+        outer: for (let y = oy; y < oy + 112; y += 2) {
+          for (let x = ox; x < ox + 112; x += 2) {
+            if (window.__lr.mountainStrength(x, y) >= 0.05) { ok = false; break outer; }
+          }
+        }
+        if (ok) return { x: cx, y: cy };
+      }
+    }
+    return null;
+  });
+  check('a flat grassland window exists to test', flatC !== null, { flatC });
+  if (flatC) {
+    await page.evaluate((c) => { window.__lr.panTo(c.x, c.y); window.__lr.openMap(); }, flatC);
+    await sleep(500);
+    const flatPeaks = await page.evaluate(() => window.__lr.mapPeaks());
+    check('no mountain glyphs on flat lowland', flatPeaks.length === 0, { flatPeaks: flatPeaks.length });
+    await page.evaluate(() => window.__lr.closeMap());
+  }
+  // Different seeds draw different ranges.
+  await page.evaluate(() => window.__lr.setSeed(99));
+  await sleep(300);
+  const crest99 = await page.evaluate(() => {
+    for (let y = -256; y < 256; y += 2) for (let x = -256; x < 256; x += 2)
+      if (window.__lr.mountainStrength(x, y) > 0.35) return { x, y };
+    return null;
+  });
+  let peaks99 = [];
+  if (crest99) {
+    await page.evaluate((c) => { window.__lr.panTo(c.x, c.y); window.__lr.openMap(); }, crest99);
+    await sleep(500);
+    peaks99 = await page.evaluate(() => window.__lr.mapPeaks());
+    await page.evaluate(() => window.__lr.closeMap());
+  }
+  check('map ranges differ across seeds', peaks99.length >= 3 && JSON.stringify(peaks99) !== JSON.stringify(peaks42), { n42: peaks42.length, n99: peaks99.length });
+  await page.evaluate(() => { window.__lr.setSeed(42); window.__lr.closeMap(); });
 
   // Mountains: ranges, not noise — they exist on multiple
   // seeds, form large connected ranges, rise smoothly, peak
@@ -996,6 +1201,64 @@ const URL = 'http://localhost:8903/';
   const dark2 = await countPixels(page, 'game', [75, 75, 80], 40);
   const bright2 = await countPixels(page, 'game', [150, 155, 160], 35);
   check('a mountain view at zoom 2 shows shaded and lit faces', dark2 > 300 && bright2 > 300, { dark2, bright2 });
+
+  // The reference treatment, on the ground: temperate peaks
+  // draw as brown ridge glyphs with lit and shaded faces, on
+  // top of the hillshade — while the hills themselves keep
+  // their look (grass, no triangles on them).
+  const warmPeak = await page.evaluate(() => {
+    const c = window.__lr.startCenter();
+    for (let r = 0; r <= 400; r += 8) {
+      for (let y = c.y - r; y <= c.y + r; y += 4) {
+        for (let x = c.x - r; x <= c.x + r; x += 4) {
+          const e = window.__lr.elevation(x, y);
+          const t = window.__lr.temperature(x, y);
+          if (window.__lr.mountainStrength(x, y) > 0.35 && t > 0.3 && t < 0.6 && e > 0.8 && e < 0.93) return { x, y };
+        }
+      }
+    }
+    return null;
+  });
+  check('a temperate (brown, not snowy) peak exists for the glyph check', warmPeak !== null, { warmPeak });
+  if (warmPeak) {
+    await page.evaluate((p) => { window.__lr.panTo(p.x, p.y); window.__lr.setTime(12 * 60); window.__lr.setZoom(1); }, warmPeak);
+    await sleep(500);
+    const brownLit = await countPixels(page, 'game', [176, 141, 94], 35);
+    const brownShade = await countPixels(page, 'game', [111, 81, 56], 30);
+    check('temperate peaks draw brown lit and shaded faces on the ground', brownLit > 100 && brownShade > 50, { brownLit, brownShade });
+  }
+  const hill = await page.evaluate(() => {
+    const c = window.__lr.startCenter();
+    for (let r = 0; r <= 400; r += 8) {
+      for (let y = c.y - r; y <= c.y + r; y += 4) {
+        for (let x = c.x - r; x <= c.x + r; x += 4) {
+          const e = window.__lr.elevation(x, y);
+          if (window.__lr.biome(x, y) !== 'grassland' || e <= 0.55 || e >= 0.7 || window.__lr.mountainStrength(x, y) >= 0.02) continue;
+          // No range within 6 tiles either: a foothill hill may
+          // legitimately have a peak glyph nearby.
+          let clear = true;
+          for (let dy = -6; dy <= 6 && clear; dy++) {
+            for (let dx = -6; dx <= 6; dx++) {
+              if (window.__lr.mountainStrength(x + dx, y + dy) >= 0.1) { clear = false; break; }
+            }
+          }
+          if (clear) return { x, y };
+        }
+      }
+    }
+    return null;
+  });
+  check('a grassy hill exists for the no-regression check', hill !== null, { hill });
+  if (hill) {
+    await page.evaluate((p) => { window.__lr.panTo(p.x, p.y); window.__lr.setTime(12 * 60); window.__lr.setZoom(1); }, hill);
+    await sleep(500);
+    const hillGrass = await countPixels(page, 'game', [99, 168, 68], 28);
+    const hillPeaks = await page.evaluate((p) => {
+      const peaks = window.__lr.groundPeaks(Math.floor(p.x / 16), Math.floor(p.y / 16));
+      return peaks.filter((gp) => Math.hypot(gp.x - p.x, gp.y - p.y) <= 6).length;
+    }, hill);
+    check('hills keep their look: grass reads, no peak glyphs on them', hillGrass > 1000 && hillPeaks === 0, { hillGrass, hillPeaks });
+  }
 
   // Restore a calm default view for the checks after this.
   await page.evaluate(() => { window.__lr.setZoom(1); window.__lr.setTime(12 * 60); window.__lr.pause(); });

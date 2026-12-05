@@ -385,6 +385,101 @@ for (let y = SY0; y <= SY1; y += 8) {
 }
 check('geological regions vary in richness', maxRich - minRich > 0.2, { minRich: +minRich.toFixed(3), maxRich: +maxRich.toFixed(3) });
 
+// — 10. Mountain peaks for the map and ground views. —
+//
+// Placement is a pure function of (seed, window): same seed =
+// same peaks, different seed = different ranges, every peak
+// sits on real mountain data, and the ground chunk peaks agree
+// with the map window peaks (same ridges, same data).
+const { build: buildPeaks } = require('esbuild');
+await buildPeaks({ entryPoints: ['src/mapMountains.ts'], bundle: true, format: 'esm', outfile: '/tmp/lr-peaks-test.mjs', logLevel: 'silent' });
+const M = await import('/tmp/lr-peaks-test.mjs');
+
+function findCrest(seed) {
+  for (let y = -256; y < 256; y += 2) {
+    for (let x = -256; x < 256; x += 2) {
+      if (W.mountainStrength(x, y, seed) > 0.35) return { x, y };
+    }
+  }
+  return null;
+}
+const crest42 = findCrest(42);
+const mWin = { ox: crest42.x - 56, oy: crest42.y - 56, tiles: 112 };
+const peaks42 = M.peaksForWindow(42, mWin.ox, mWin.oy, mWin.tiles);
+const peaks42b = M.peaksForWindow(42, mWin.ox, mWin.oy, mWin.tiles);
+const peaks99 = M.peaksForWindow(99, mWin.ox, mWin.oy, mWin.tiles);
+const badPeaks = peaks42.filter((p) => W.mountainStrength(p.x, p.y, 42) <= 0.05);
+check('map peaks exist on a real range, all on mountain data', peaks42.length >= 3 && badPeaks.length === 0, { crest: crest42, peaks: peaks42.length, main: peaks42.filter((p) => !p.satellite).length, sat: peaks42.filter((p) => p.satellite).length, bad: badPeaks.length });
+check('same seed: identical map peaks', JSON.stringify(peaks42) === JSON.stringify(peaks42b), { n: peaks42.length });
+const samePos = JSON.stringify(peaks42.map((p) => [p.x, p.y])) === JSON.stringify(peaks99.map((p) => [p.x, p.y]));
+check('different seed: different mountain ranges', !samePos, { peaks42: peaks42.length, peaks99: peaks99.length });
+// A flat grassland window draws no peaks at all: the centre
+// is grassland AND no tile in the whole 112-tile window
+// carries mountain signal.
+let flatWin = null;
+outerFlat: for (let y = -256; y < 256; y += 16) {
+  for (let x = -256; x < 256; x += 16) {
+    if (W.biomeAt(x, y, 42) !== 'grassland') continue;
+    let maxMs = 0;
+    for (let wy = y - 56; wy < y + 56 && maxMs < 0.05; wy++) {
+      for (let wx = x - 56; wx < x + 56; wx++) {
+        const ms = W.mountainStrength(wx, wy, 42);
+        if (ms > maxMs) maxMs = ms;
+      }
+    }
+    if (maxMs < 0.05) { flatWin = { x, y }; break outerFlat; }
+  }
+}
+const flatPeaks = M.peaksForWindow(42, flatWin.x - 56, flatWin.y - 56, 112);
+check('no mountain glyphs on flat lowland', flatPeaks.length === 0, { flat: flatWin });
+// Ground chunk peaks: same data, denser and smaller — take
+// the chunk of the strongest map peak, so the chunk is known
+// to hold real mountain, and every ground peak has a map peak
+// from the same range nearby.
+const gChunk = { cx: Math.floor(peaks42[0].x / 16), cy: Math.floor(peaks42[0].y / 16) };
+const gPeaks = M.groundPeaksForChunk(42, gChunk.cx, gChunk.cy);
+const gPeaks2 = M.groundPeaksForChunk(42, gChunk.cx, gChunk.cy);
+const gBad = gPeaks.filter((p) => W.mountainStrength(p.x, p.y, 42) <= 0.05);
+const gNearMap = gPeaks.filter((gp) => peaks42.some((mp) => Math.hypot(mp.x - gp.x, mp.y - gp.y) <= 10));
+// Radius 10, not 8: in a dense range the map's wider spacing
+// (minSep 5) can thin the nearest map peak to ~8 tiles from a
+// strong ground crest on the same ridge — still the same range.
+check('ground peaks exist on mountain data, same seed identical', gPeaks.length >= 2 && gBad.length === 0 && JSON.stringify(gPeaks) === JSON.stringify(gPeaks2), { chunk: gChunk, ground: gPeaks.length, bad: gBad.length });
+check('map and ground agree: every ground peak has a map peak nearby', gNearMap.length === gPeaks.length, { ground: gPeaks.length, nearMap: gNearMap.length });
+
+// — 11. Wind: deterministic, with gusts and calm, and per-plant sway. —
+await build({ entryPoints: ['src/wind.ts'], bundle: true, format: 'esm', outfile: '/tmp/lr-wind-test.mjs', logLevel: 'silent' });
+const Wi = await import('/tmp/lr-wind-test.mjs');
+const wA = Wi.windAt(42, 1000);
+const wA2 = Wi.windAt(42, 1000);
+const wB = Wi.windAt(99, 1000);
+check('wind is deterministic for a seed and differs across seeds', JSON.stringify(wA) === JSON.stringify(wA2) && (Math.abs(wA.dir - wB.dir) > 0.01 || Math.abs(wA.speed - wB.speed) > 0.01), { wA, wB });
+// Scan 10 simulated minutes: calm moments and gusts both occur.
+let minSpeed = 1, maxSpeed = 0, maxDirStep = 0;
+let prevDir = Wi.windAt(42, 0).dir;
+for (let t = 0; t <= 600; t += 5) {
+  const w = Wi.windAt(42, t);
+  minSpeed = Math.min(minSpeed, w.speed);
+  maxSpeed = Math.max(maxSpeed, w.speed);
+  let step = Math.abs(w.dir - prevDir);
+  if (step > Math.PI) step = Math.PI * 2 - step;
+  maxDirStep = Math.max(maxDirStep, step);
+  prevDir = w.dir;
+}
+check('wind has calm moments and gusts over 10 minutes', minSpeed < 0.15 && maxSpeed > 0.6, { minSpeed: +minSpeed.toFixed(3), maxSpeed: +maxSpeed.toFixed(3) });
+check('wind direction drifts slowly, never jumps', maxDirStep < 0.15, { maxDirStep: +maxDirStep.toFixed(3) });
+// Sway: same plant + moment identical; neighbours differ in
+// phase; dead plants never sway; calm wind means ~no sway.
+const tree = { x: 10, y: -20 };
+const ws1 = Wi.swayAt(42, tree.x, tree.y, 100, { dir: 0, speed: 0.9, gust: 0.9 }, 'tree', 'mature');
+const ws1b = Wi.swayAt(42, tree.x, tree.y, 100, { dir: 0, speed: 0.9, gust: 0.9 }, 'tree', 'mature');
+const wsNeighbour = Wi.swayAt(42, tree.x + 1, tree.y, 100, { dir: 0, speed: 0.9, gust: 0.9 }, 'tree', 'mature');
+const wsCalm = Wi.swayAt(42, tree.x, tree.y, 100, { dir: 0, speed: 0.05, gust: 0 }, 'tree', 'mature');
+const wsDead = Wi.swayAt(42, tree.x, tree.y, 100, { dir: 0, speed: 0.9, gust: 0.9 }, 'tree', 'dead');
+const wsWest = Wi.swayAt(42, tree.x, tree.y, 100, { dir: Math.PI, speed: 0.9, gust: 0.9 }, 'tree', 'mature');
+check('sway is deterministic, neighbours differ, calm and dead plants still', JSON.stringify(ws1) === JSON.stringify(ws1b) && Math.abs(ws1.dx - wsNeighbour.dx) > 0.01 && Math.abs(wsCalm.dx) < 1 && wsDead.dx === 0 && wsDead.lean === 0, { ws1, wsNeighbour, wsCalm, wsDead });
+check('sway follows the wind direction: east leans east, west leans west', ws1.dx > 1 && wsWest.dx < -1 && ws1.lean < 0 && wsWest.lean > 0, { ws1, wsWest });
+
 const simFails = results.filter((r) => !r.ok).length;
 console.log(`\n${results.length - simFails}/${results.length} seed checks passed (incl. sim)`);
 process.exit(simFails ? 1 : 0);

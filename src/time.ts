@@ -76,9 +76,11 @@ export function nightFactor(minutes: number): number {
 }
 
 export interface BodyPos {
-  /** 0..1 across the screen: 0 = west (left), 1 = east (right). */
+  /** 0..1 along the daily arc: 0 = west (left), 1 = east (right).
+   * An arc position, not a screen position — the renderer hangs
+   * it in sky space with parallax against the camera. */
   x: number;
-  /** 0..1 down the screen: 0 = top, 1 = lower arc. */
+  /** 0..1 down the arc: 0 = top, 1 = lower arc. */
   y: number;
   /** -1..1, how high the body is. */
   elevation: number;
@@ -86,7 +88,7 @@ export interface BodyPos {
 }
 
 /**
- * The sun's screen position: rises in the east (right), arcs
+ * The sun's arc position: rises in the east (right), arcs
  * over the top at noon, sets in the west (left). y is an arc:
  * high at noon, low near the horizon at dawn/dusk.
  */

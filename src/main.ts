@@ -17,6 +17,7 @@ import {
   baseTerrainAt,
   grassShade,
   elevationAt,
+  mountainStrength,
   biomeAt,
   temperatureAt,
   rainfallAt,
@@ -66,6 +67,10 @@ import {
 } from './sprites';
 import type { Sprite, SpriteSet } from './sprites';
 import { GroundCache } from './ground';
+import { peaksForWindow, drawMapPeaks, groundPeaksForChunk } from './mapMountains';
+import type { MapPeak } from './mapMountains';
+import { windAt, swayAt } from './wind';
+import type { Wind, SwayKind } from './wind';
 
 // Seasons: 0 spring, 1 summer, 2 autumn, 3 winter. The palette
 // shifts with the season; the world data never changes.
@@ -97,6 +102,13 @@ let world = new World(seedFromUrl() ?? Math.floor(Math.random() * 2147483647));
 // water and deposits, ticked one game-day at a time.
 let sim = new Sim(world.seed);
 let camera = world.startCenter();
+// Sky anchor: the camera position the sun and moon are hung
+// from. The bodies sit in sky space with slow parallax against
+// it (see drawSkyBodies), so panning away moves them across
+// the screen and can carry them off it; panning back brings
+// them back. Reset whenever the world (and camera) resets.
+let skyRef = world.startCenter();
+const SKY_PARALLAX = 0.25;
 
 // — Zoom: 0.5x (whole landscape) to 3x (ground detail). The
 // world is drawn at TILE * zoom screen pixels per tile; the
@@ -120,6 +132,15 @@ function setZoom(z: number, focusX = viewW / 2, focusY = viewH / 2): void {
 
 // Animation clock (seconds) — water glints drift with it.
 let animTime = 0;
+
+// — Wind: one coherent field for the world, from src/wind.ts.
+// A test override (setWind/clearWind) pins it for the probe;
+// normal play never sets it, so the live wind is always the
+// seeded field at the animation clock.
+let windOverride: Wind | null = null;
+function windNow(): Wind {
+  return windOverride ?? windAt(world.seed, animTime);
+}
 
 // — Time: a 24-hour clock. Day 1 starts at noon so the world
 // boots in full daylight. Time advances while the game runs;
@@ -295,6 +316,10 @@ interface DrawPlant {
   sprite: Sprite;
   scale: number;
   shadowRx: number; // 0 = no shadow (sprouts, dead plants, ground plants)
+  tx: number; // tile, for the wind phase (per-plant sway)
+  ty: number;
+  kind: SwayKind;
+  stage: PlantStage;
 }
 
 /** Resolve the sprite for a plant at a tile, given its kind,
@@ -329,21 +354,33 @@ function plantSprite(
     case 'bush':
       return { sprite: sprites.bush[Math.floor(hash2(tx, ty, world.seed) * 2) % 2], scale: jitter, shadowRx: 0 };
     case 'flower':
-      return { sprite: sprites.flower[Math.floor(hash2(tx, ty, world.seed) * 4) % 4], scale: jitter, shadowRx: 0 };
+      return { sprite: sprites.flower[Math.floor(hash2(tx, ty, world.seed) * sprites.flower.length) % sprites.flower.length], scale: jitter, shadowRx: 0 };
   }
   return null;
 }
 
-// — The sky: sun, moon and stars as independent sky objects. —
+// — The sky: sun, moon and stars. —
 //
-// This layer lives in pure screen space: it never reads the
-// camera, the zoom or the terrain. The sun and moon are bodies
-// at infinity, so they track the viewport while the world
-// scrolls beneath them — panning or zooming never moves them
-// on screen, and they stay visible while scrolling around.
-// Their positions still follow the clock (sun by day, moon by
-// night); the light level and shadows are driven by the same
-// clock in time.ts.
+// The sun and moon are bodies in sky space, not glued to the
+// viewport. Each has an arc position from the clock (time.ts:
+// east at dawn, overhead at noon, west at dusk) hung from the
+// sky anchor with slow parallax (0.25): panning the camera
+// slides them across the screen — 40 tiles moves them ~320 px
+// at zoom 1 — and a long pan can carry them off the screen
+// entirely; panning back brings them back. Zooming scales
+// their offset from the anchor and their disc, like any world
+// object. The light level and shadows are driven by the same
+// clock and do not move. Stars stay viewport-locked: they are
+// at infinity, so the world sliding beneath them is correct.
+/** Arc position (0..1 fractions) -> screen px, with parallax. */
+function skyScreenPos(pos: { x: number; y: number }): { x: number; y: number } {
+  const s = TILE * zoom;
+  return {
+    x: pos.x * viewW - (camera.x - skyRef.x) * s * SKY_PARALLAX,
+    y: pos.y * viewH - (camera.y - skyRef.y) * s * SKY_PARALLAX,
+  };
+}
+
 function drawSkyBodies(): void {
   const nf = nightFactor(minutesOfDay);
   if (nf > 0.05) {
@@ -354,45 +391,52 @@ function drawSkyBodies(): void {
       gameCtx.fillRect(s.x * viewW, s.y * viewH * 0.8, 2, 2);
     }
   }
+  // Discs scale gently with zoom, like world objects. The
+  // sun's glow swells when it hangs low — warm morning and
+  // evening light spilling across the land.
+  const rs = 0.5 + 0.5 * zoom;
   const sun = sunPosition(minutesOfDay);
   if (sun.visible) {
-    const sx = sun.x * viewW;
-    const sy = sun.y * viewH;
-    const glow = gameCtx.createRadialGradient(sx, sy, 4, sx, sy, 52);
-    glow.addColorStop(0, 'rgba(255, 214, 90, 0.9)');
-    glow.addColorStop(0.35, 'rgba(255, 190, 80, 0.45)');
-    glow.addColorStop(1, 'rgba(255, 190, 80, 0)');
-    gameCtx.fillStyle = glow;
-    gameCtx.beginPath();
-    gameCtx.arc(sx, sy, 52, 0, Math.PI * 2);
-    gameCtx.fill();
-    gameCtx.fillStyle = '#ffd65a';
-    gameCtx.beginPath();
-    gameCtx.arc(sx, sy, 16, 0, Math.PI * 2);
-    gameCtx.fill();
+    const { x: sx, y: sy } = skyScreenPos(sun);
+    const glowR = 52 * rs * (sun.elevation < 0.55 ? 1.6 - sun.elevation : 1);
+    if (sx > -70 && sx < viewW + 70 && sy > -70 && sy < viewH + 70) {
+      const glow = gameCtx.createRadialGradient(sx, sy, 4, sx, sy, glowR);
+      glow.addColorStop(0, 'rgba(255, 214, 90, 0.9)');
+      glow.addColorStop(0.35, 'rgba(255, 190, 80, 0.45)');
+      glow.addColorStop(1, 'rgba(255, 190, 80, 0)');
+      gameCtx.fillStyle = glow;
+      gameCtx.beginPath();
+      gameCtx.arc(sx, sy, glowR, 0, Math.PI * 2);
+      gameCtx.fill();
+      gameCtx.fillStyle = '#ffd65a';
+      gameCtx.beginPath();
+      gameCtx.arc(sx, sy, 16 * rs, 0, Math.PI * 2);
+      gameCtx.fill();
+    }
   }
   const moon = moonPosition(minutesOfDay);
   if (moon.visible) {
-    const mx = moon.x * viewW;
-    const my = moon.y * viewH;
-    const glow = gameCtx.createRadialGradient(mx, my, 4, mx, my, 42);
-    glow.addColorStop(0, 'rgba(220, 230, 245, 0.55)');
-    glow.addColorStop(1, 'rgba(220, 230, 245, 0)');
-    gameCtx.fillStyle = glow;
-    gameCtx.beginPath();
-    gameCtx.arc(mx, my, 42, 0, Math.PI * 2);
-    gameCtx.fill();
-    gameCtx.fillStyle = '#e9edf3';
-    gameCtx.beginPath();
-    gameCtx.arc(mx, my, 13, 0, Math.PI * 2);
-    gameCtx.fill();
-    // Craters.
-    gameCtx.fillStyle = 'rgba(160, 170, 190, 0.7)';
-    gameCtx.beginPath();
-    gameCtx.arc(mx - 4, my - 3, 3, 0, Math.PI * 2);
-    gameCtx.arc(mx + 5, my + 4, 2, 0, Math.PI * 2);
-    gameCtx.arc(mx + 2, my - 6, 2, 0, Math.PI * 2);
-    gameCtx.fill();
+    const { x: mx, y: my } = skyScreenPos(moon);
+    if (mx > -60 && mx < viewW + 60 && my > -60 && my < viewH + 60) {
+      const glow = gameCtx.createRadialGradient(mx, my, 4, mx, my, 42 * rs);
+      glow.addColorStop(0, 'rgba(220, 230, 245, 0.55)');
+      glow.addColorStop(1, 'rgba(220, 230, 245, 0)');
+      gameCtx.fillStyle = glow;
+      gameCtx.beginPath();
+      gameCtx.arc(mx, my, 42 * rs, 0, Math.PI * 2);
+      gameCtx.fill();
+      gameCtx.fillStyle = '#e9edf3';
+      gameCtx.beginPath();
+      gameCtx.arc(mx, my, 13 * rs, 0, Math.PI * 2);
+      gameCtx.fill();
+      // Craters.
+      gameCtx.fillStyle = 'rgba(160, 170, 190, 0.7)';
+      gameCtx.beginPath();
+      gameCtx.arc(mx - 4 * rs, my - 3 * rs, 3 * rs, 0, Math.PI * 2);
+      gameCtx.arc(mx + 5 * rs, my + 4 * rs, 2 * rs, 0, Math.PI * 2);
+      gameCtx.arc(mx + 2 * rs, my - 6 * rs, 2 * rs, 0, Math.PI * 2);
+      gameCtx.fill();
+    }
   }
 }
 
@@ -463,6 +507,10 @@ function drawMain(): void {
         sprite: resolved.sprite,
         scale: resolved.scale,
         shadowRx: resolved.shadowRx,
+        tx,
+        ty,
+        kind,
+        stage,
       });
     }
   }
@@ -488,26 +536,173 @@ function drawMain(): void {
     }
   }
   plants.sort((a, b) => a.baseY - b.baseY);
+  // Wind: the live plants bend — canopies sway and trunks flex
+  // in the shared wind direction, each plant out of step with
+  // its neighbours by its tile phase. The shear pivots at the
+  // base (translate first), so the trunk flexes and the canopy
+  // moves most: a bend, not a rigid rotation. The baked ground
+  // canvases never move — only this live pass sways, so the
+  // cost is a few dozen transforms a frame.
+  const wind = windNow();
   for (const p of plants) {
     const w = p.sprite.w * p.scale * zoom;
     const h = p.sprite.h * p.scale * zoom;
-    gameCtx.drawImage(p.sprite.c, p.baseX - p.sprite.ax * p.scale * zoom, p.baseY - p.sprite.ay * p.scale * zoom, w, h);
+    const sway = swayAt(world.seed, p.tx, p.ty, animTime, wind, p.kind, p.stage);
+    if (sway.dx === 0 && sway.dy === 0 && sway.lean === 0) {
+      gameCtx.drawImage(p.sprite.c, p.baseX - p.sprite.ax * p.scale * zoom, p.baseY - p.sprite.ay * p.scale * zoom, w, h);
+      continue;
+    }
+    gameCtx.save();
+    gameCtx.translate(p.baseX, p.baseY);
+    // Shear (lean, 1): a point (x, y) -> (x + lean*y, y); the
+    // sprite hangs above the base (y < 0), so a negative lean
+    // shifts the canopy +x — swayAt signs lean for that.
+    gameCtx.transform(1, 0, sway.lean, 1, sway.dx * zoom, sway.dy * zoom);
+    gameCtx.drawImage(p.sprite.c, -p.sprite.ax * p.scale * zoom, -p.sprite.ay * p.scale * zoom, w, h);
+    gameCtx.restore();
   }
 
   // Darkness: a cool blue veil that deepens as the light falls,
-  // plus a warm orange wash at dawn and dusk. Drawn over the
-  // land, under the sky bodies so the sun and moon stay bright.
+  // deeper at true night so the pines read as near-silhouettes.
+  // Drawn over the land, under the sky bodies so the sun and
+  // moon stay bright.
   const light = lightLevel(minutesOfDay);
-  const dark = (1 - light) * 0.62;
+  const warm = warmFactor(minutesOfDay);
+  const night = nightFactor(minutesOfDay);
+  const dark = Math.min(0.88, (1 - light) * 0.62 + night * 0.55);
   if (dark > 0.01) {
     gameCtx.fillStyle = `rgba(6, 10, 32, ${dark.toFixed(3)})`;
     gameCtx.fillRect(0, 0, viewW, viewH);
   }
-  const warm = warmFactor(minutesOfDay);
+  // Golden hour: the warm wash deepens so grass turns
+  // yellow-gold, and long diagonal sunbeams cut across from
+  // the upper right. Trees get orange rims on the sun-facing
+  // canopy edge (below).
   if (warm > 0.01) {
-    gameCtx.fillStyle = `rgba(255, 140, 60, ${(warm * 0.1).toFixed(3)})`;
+    gameCtx.fillStyle = `rgba(255, 140, 60, ${(warm * (warm > 0.6 ? 0.16 : 0.1)).toFixed(3)})`;
     gameCtx.fillRect(0, 0, viewW, viewH);
   }
+  if (warm > 0.35) {
+    const sun = sunPosition(minutesOfDay);
+    const side = sun.x > 0.5 ? 1 : -1; // morning sun east, evening west
+    gameCtx.strokeStyle = `rgba(255, 170, 80, ${(warm * 0.55).toFixed(3)})`;
+    gameCtx.lineWidth = Math.max(1.5, 2 * zoom);
+    gameCtx.lineCap = 'round';
+    for (const p of plants) {
+      if (p.kind !== 'tree') continue;
+      const w = p.sprite.w * p.scale * zoom;
+      const h = p.sprite.h * p.scale * zoom;
+      gameCtx.beginPath();
+      gameCtx.moveTo(p.baseX + side * w * 0.26, p.baseY - h * 0.78);
+      gameCtx.lineTo(p.baseX + side * w * 0.3, p.baseY - h * 0.42);
+      gameCtx.stroke();
+    }
+  }
+  if (warm > 0.3) drawBeams(warm);
+  // Night water glints: pale dashes on the water, drawn over
+  // the veil so they still read in the dark (dark teal water,
+  // pale glints).
+  if (night > 0.4) {
+    gameCtx.fillStyle = `rgba(190, 230, 225, ${(0.22 * night).toFixed(3)})`;
+    for (const w of waterTiles) {
+      const h = hash2(w.tx, w.ty, world.seed);
+      const drift = ((animTime * 3 + h * 40) % 26 - 13) * zoom;
+      gameCtx.fillRect(w.px + (4 + h * 12) * zoom + drift, w.py + (10 + h * 12) * zoom, 9 * zoom, 2 * zoom);
+    }
+  }
+  // Heavy vignette at night: the edges go near-black.
+  if (night > 0.05) {
+    const vg = gameCtx.createRadialGradient(
+      viewW / 2, viewH / 2, Math.min(viewW, viewH) * 0.35,
+      viewW / 2, viewH / 2, Math.hypot(viewW, viewH) * 0.62,
+    );
+    vg.addColorStop(0, 'rgba(2, 4, 12, 0)');
+    vg.addColorStop(1, `rgba(2, 4, 12, ${(0.55 * night).toFixed(3)})`);
+    gameCtx.fillStyle = vg;
+    gameCtx.fillRect(0, 0, viewW, viewH);
+  }
+  if (night > 0.35) drawFireflies(night);
+}
+
+/** Long diagonal sunbeams from the upper right: wide
+ * translucent orange-white bands, soft-edged, rotated so
+ * they cut diagonally across the screen. Additive ('lighter')
+ * so they genuinely brighten the ground like sun through
+ * cloud gaps — a normal alpha overlay over green grass is
+ * nearly invisible. Screen-space light, one rotated fill
+ * per beam. */
+function drawBeams(warm: number): void {
+  const a = 0.22 * warm;
+  const span = Math.hypot(viewW, viewH);
+  gameCtx.save();
+  gameCtx.globalCompositeOperation = 'lighter';
+  gameCtx.translate(viewW / 2, viewH / 2);
+  gameCtx.rotate(-0.6); // diagonal from upper right
+  const bands: Array<[number, number]> = [[-0.32, 0.1], [-0.08, 0.06], [0.16, 0.13], [0.38, 0.07]];
+  for (const [off, wdt] of bands) {
+    const y0 = off * span - (wdt * span) / 2;
+    const y1 = off * span + (wdt * span) / 2;
+    const g = gameCtx.createLinearGradient(0, y0, 0, y1);
+    g.addColorStop(0, 'rgba(255, 200, 130, 0)');
+    g.addColorStop(0.5, `rgba(255, 200, 130, ${a.toFixed(3)})`);
+    g.addColorStop(1, 'rgba(255, 200, 130, 0)');
+    gameCtx.fillStyle = g;
+    gameCtx.fillRect(-span / 2, y0, span, y1 - y0);
+  }
+  gameCtx.restore();
+}
+
+/** Fireflies: warm-yellow motes drifting and flickering in
+ * the dark. Cell-anchored to absolute 32-tile cells, so each
+ * mote sits at a fixed world tile and pans with the world;
+ * the drift and flicker run on the animation clock. */
+function drawFireflies(night: number): void {
+  const cell = 32;
+  const ccx = Math.floor(camera.x / cell);
+  const ccy = Math.floor(camera.y / cell);
+  const s = TILE * zoom;
+  const ox = viewW / 2 - camera.x * s;
+  const oy = viewH / 2 - camera.y * s;
+  for (let i = 0; i < 48; i++) {
+    const hx = hash2(ccx * 7 + i, ccy * 3 + i, world.seed ^ 0xf19e);
+    const hy = hash2(ccx * 5 + i * 2, ccy * 11 + i, world.seed ^ 0xf19f);
+    const tx = ccx * cell + hx * cell;
+    const ty = ccy * cell + hy * cell;
+    const dx = Math.sin(animTime * 0.3 + i * 1.7) * 8 * zoom;
+    const dy = Math.cos(animTime * 0.23 + i * 2.3) * 6 * zoom;
+    const px = ox + tx * s + dx;
+    const py = oy + ty * s + dy;
+    if (px < -10 || px > viewW + 10 || py < -10 || py > viewH + 10) continue;
+    const flick = 0.35 + 0.65 * Math.abs(Math.sin(animTime * 1.3 + i * 3.1));
+    const a = flick * night;
+    const glow = gameCtx.createRadialGradient(px, py, 0, px, py, 7 * zoom);
+    glow.addColorStop(0, `rgba(255, 205, 90, ${(a * 0.5).toFixed(3)})`);
+    glow.addColorStop(1, 'rgba(255, 205, 90, 0)');
+    gameCtx.fillStyle = glow;
+    gameCtx.beginPath();
+    gameCtx.arc(px, py, 7 * zoom, 0, Math.PI * 2);
+    gameCtx.fill();
+    gameCtx.fillStyle = `rgba(255, 214, 110, ${a.toFixed(3)})`;
+    gameCtx.beginPath();
+    gameCtx.arc(px, py, Math.max(1.5, 1.6 * zoom), 0, Math.PI * 2);
+    gameCtx.fill();
+  }
+}
+
+/** The sky effects the renderer is drawing right now, for
+ * tests: beam alpha, fireflies per cell, vignette alpha, and
+ * the warm/night factors behind them. Same values the draw
+ * code uses, so the hook and the picture cannot disagree. */
+function skyFxNow(): { beams: number; fireflies: number; vignette: number; warm: number; night: number } {
+  const warm = warmFactor(minutesOfDay);
+  const night = nightFactor(minutesOfDay);
+  return {
+    beams: warm > 0.3 ? 0.22 * warm : 0,
+    fireflies: night > 0.35 ? 48 : 0,
+    vignette: 0.55 * night,
+    warm,
+    night,
+  };
 }
 
 // — Minimap: a circle showing the land around the view centre. —
@@ -568,7 +763,23 @@ function drawMinimap(): void {
 
 // — World map: every chunk generated so far, at a glance. —
 
-/** Paint the world map: terrain, and — when the Elements
+/** Map mountain peaks for the current map window, cached by
+ * seed + window — the placement scan is only re-run when the
+ * window moves (drawMap runs every 30 frames). */
+let mapPeakCache: { key: string; peaks: MapPeak[] } | null = null;
+function mapPeaks(): MapPeak[] {
+  const key = `${world.seed}:${mapGeom.ox}:${mapGeom.oy}:${mapGeom.tiles}`;
+  if (!mapPeakCache || mapPeakCache.key !== key) {
+    mapPeakCache = {
+      key,
+      peaks: peaksForWindow(world.seed, mapGeom.ox, mapGeom.oy, mapGeom.tiles),
+    };
+  }
+  return mapPeakCache.peaks;
+}
+
+/** Paint the world map: terrain, hand-drawn ridge mountains
+ * from the real elevation data, and — when the Elements
  * overlay is on — a coloured dot on every deposit tile
  * (colour = periodic-table category), plus a legend. */
 function drawMap(): void {
@@ -585,6 +796,9 @@ function drawMap(): void {
       mapCtx.fillRect(tx * scale, ty * scale, scale, scale);
     }
   }
+  // Ridge-style mountain glyphs on top of the flat terrain,
+  // before the elements dots, the night dim and the marker.
+  drawMapPeaks(mapCtx, world.seed, mapPeaks(), ox, oy, scale);
   if (showElements) {
     const deps = world.depositsIn(ox, oy, ox + tiles - 1, oy + tiles - 1);
     const byCat = new Map<string, number>();
@@ -901,6 +1115,7 @@ function advanceDays(n: number): void {
     world = new World(n);
     sim = new Sim(n);
     camera = world.startCenter();
+    skyRef = world.startCenter();
     showSeed();
   },
   tileAt: (x: number, y: number): Terrain => world.tileAt(x, y),
@@ -910,6 +1125,9 @@ function advanceDays(n: number): void {
   chunkCount: () => world.generatedChunks(),
   counts: () => world.counts(),
   elevation: (x: number, y: number): number => world.elevation(x, y),
+  mountainStrength: (x: number, y: number): number => mountainStrength(x, y, world.seed),
+  mapPeaks: (): MapPeak[] => mapPeaks(),
+  groundPeaks: (cx: number, cy: number) => groundPeaksForChunk(world.seed, cx, cy),
   biome: (x: number, y: number): Biome => biomeAt(x, y, world.seed),
   temperature: (x: number, y: number): number => temperatureAt(x, y, world.seed),
   rainfall: (x: number, y: number): number => rainfallAt(x, y, world.seed),
@@ -1017,10 +1235,33 @@ function advanceDays(n: number): void {
   setGlobe: (on: boolean) => setGlobeMode(on),
   sunScreen: () => {
     const s = sunPosition(minutesOfDay);
-    return { x: +(s.x * viewW).toFixed(1), y: +(s.y * viewH).toFixed(1), visible: s.visible };
+    const p = skyScreenPos(s);
+    return { x: +p.x.toFixed(1), y: +p.y.toFixed(1), visible: s.visible };
   },
   moonScreen: () => {
     const m = moonPosition(minutesOfDay);
-    return { x: +(m.x * viewW).toFixed(1), y: +(m.y * viewH).toFixed(1), visible: m.visible };
+    const p = skyScreenPos(m);
+    return { x: +p.x.toFixed(1), y: +p.y.toFixed(1), visible: m.visible };
+  },
+  // Sky effects (golden-hour beams, night fireflies/vignette).
+  skyFx: () => skyFxNow(),
+  // — Wind: the live field, the pure field at any moment, the
+  // sway of one plant right now, and a test override that pins
+  // the wind (probe only; normal play never sets it).
+  wind: (): Wind => windNow(),
+  windAt: (tSec: number): Wind => windAt(world.seed, tSec),
+  plantSway: (x: number, y: number) => {
+    const plant = sim.plantAt(x, y);
+    const kind: SwayKind = plant
+      ? plant.kind === 'tree' ? 'tree' : plant.kind === 'grass' ? 'tuft' : plant.kind === 'flower' ? 'flower' : plant.kind === 'crop' ? 'crop' : 'bush'
+      : 'tree';
+    const stage = plant ? plant.stage : 'mature';
+    return swayAt(world.seed, x, y, animTime, windNow(), kind, stage);
+  },
+  setWind: (speed: number, dirDeg: number) => {
+    windOverride = { dir: (dirDeg * Math.PI) / 180, speed, gust: speed };
+  },
+  clearWind: () => {
+    windOverride = null;
   },
 };

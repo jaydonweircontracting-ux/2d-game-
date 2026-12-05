@@ -31,6 +31,7 @@ import {
 import type { Biome, RockLayer } from './world';
 import { GRASS_SHADES, SNOW_SHADES, FLAT_COLORS, type Season } from './sprites';
 import type { SpriteSet } from './sprites';
+import { groundPeaksForChunk, drawPeakGlyph } from './mapMountains';
 
 /** Rock base colours by surface rock layer — strata read as
  * different stone, not one flat grey. */
@@ -353,7 +354,10 @@ export class GroundCache {
             let cb = bb * f;
             // Detail pixels, placed by cheap per-pixel hashes.
             if (detail === 1) {
-              // Grass blades: darker or lighter strokes.
+              // Grass blades: darker or lighter strokes; plus
+              // fallen leaves, tiny wildflowers and small stones
+              // scattered through the grass — the ground reads
+              // as a living floor, not a flat fill.
               if (h < 0.05) {
                 cr *= 0.72;
                 cg *= 0.72;
@@ -362,6 +366,16 @@ export class GroundCache {
                 cr *= 1.18;
                 cg *= 1.18;
                 cb *= 1.18;
+              } else if (h >= 0.10 && h < 0.115) {
+                // Fallen leaf: warm tan dot.
+                cr = 178; cg = 144; cb = 78;
+              } else if (h >= 0.115 && h < 0.125) {
+                // Wildflower: tiny blue or white dot.
+                if (hash2(px0 + px + 7, py0 + py, seed ^ 0xde72) < 0.5) { cr = 122; cg = 152; cb = 232; }
+                else { cr = 240; cg = 240; cb = 235; }
+              } else if (h >= 0.125 && h < 0.135) {
+                // Small stone: grey dot.
+                cr = 140; cg = 140; cb = 145;
               }
             } else if (detail === 2) {
               // Sand ripples: faint horizontal bands.
@@ -379,18 +393,18 @@ export class GroundCache {
                 cb = 234;
               }
             } else if (detail === 4) {
-              // Water sparkle.
+              // Water sparkle: bright white shimmer.
               if (h < 0.015) {
-                cr = 200;
-                cg = 220;
-                cb = 240;
+                cr = 235;
+                cg = 245;
+                cb = 250;
               }
             } else if (detail === 5) {
-              // Wetland water flecks.
+              // Wetland water flecks, teal now.
               if (h < 0.08) {
-                cr = 58;
-                cg = 122;
-                cb = 181;
+                cr = 62;
+                cg = 148;
+                cb = 140;
               }
             } else if (detail === 6) {
               // Stones on dirt/rock: small grey dots.
@@ -466,6 +480,85 @@ export class GroundCache {
           }
         }
       }
+    }
+
+    // Bank life and forest floor: reeds and small grey rocks
+    // along the water's edge, mushrooms and ferns on forest
+    // grass. Baked once per chunk like the boulders — no
+    // per-frame cost.
+    for (let ty = 0; ty < CHUNK_TILES; ty++) {
+      for (let tx = 0; tx < CHUNK_TILES; tx++) {
+        const x = x0 + tx;
+        const y = y0 + ty;
+        const t = world.tileAt(x, y);
+        const jx = (hash2(x, y, seed ^ 0xb1) - 0.5) * 16;
+        const jy = (hash2(x, y, seed ^ 0xb2) - 0.5) * 12;
+        if (t === 'grass' || t === 'sand') {
+          // Bank? Any neighbour water or shallow.
+          let bank = false;
+          for (let dy = -1; dy <= 1 && !bank; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+              if (dx === 0 && dy === 0) continue;
+              const nt = world.tileAt(x + dx, y + dy);
+              if (nt === 'water' || nt === 'shallow') { bank = true; break; }
+            }
+          }
+          if (bank) {
+            const rh = hash2(x, y, seed ^ 0x9eed);
+            if (rh < 0.3) {
+              // Reeds: thin vertical strokes at the water's edge.
+              const n = 2 + Math.floor(hash2(x, y, seed ^ 0x9ee) * 3);
+              for (let i = 0; i < n; i++) {
+                const rx = tx * TILE + 6 + hash2(x * 3 + i, y, seed ^ 0x9ef) * 20;
+                const hgt = 8 + hash2(x + i, y + i, seed ^ 0x9f1) * 8;
+                ctx.fillStyle = i % 2 === 0 ? '#4a7a3a' : '#5d9148';
+                ctx.fillRect(rx, ty * TILE + 26 - hgt, 2, hgt);
+              }
+            } else if (rh < 0.45) {
+              // Small grey rock on the bank.
+              const sp = sprites.rock[Math.floor(hash2(x, y, seed ^ 0x90c) * 3) % 3];
+              const w = sp.w * 0.45;
+              const h = sp.h * 0.45;
+              ctx.drawImage(sp.c, tx * TILE + TILE / 2 - w / 2 + jx, ty * TILE + TILE - h + jy, w, h);
+            }
+          }
+        }
+        if (t === 'grass') {
+          const biome = tiles[ty * CHUNK_TILES + tx].biome;
+          if (biome === 'forest' || biome === 'denseForest') {
+            const mh = hash2(x, y, seed ^ 0x6a9a);
+            if (mh < 0.015) {
+              const sp = sprites.mushroom;
+              ctx.drawImage(sp.c, tx * TILE + TILE / 2 - sp.w / 2 + jx, ty * TILE + TILE - sp.h + jy, sp.w, sp.h);
+            } else if (mh < 0.045) {
+              const sp = sprites.fern;
+              ctx.drawImage(sp.c, tx * TILE + TILE / 2 - sp.w / 2 + jx, ty * TILE + TILE - sp.h + jy, sp.w, sp.h);
+            }
+          }
+        }
+      }
+    }
+
+    // Drawn ridge peaks, baked into the ground like the
+    // boulders: the same crests the map draws, clustered along
+    // the real ridgelines (same placement data, denser and
+    // smaller here), lit face west / shaded face east, snowy
+    // where cold or very high. The hillshade + strata ground
+    // underneath stays as the rocky slope, so a range reads as
+    // drawn peaks on real terrain instead of a textured blob.
+    // Drawn last so peaks sit on top of boulders, and trees
+    // (drawn live, on top of the ground) still overlap peaks
+    // that stand behind them.
+    for (const p of groundPeaksForChunk(seed, cx, cy)) {
+      drawPeakGlyph(
+        ctx,
+        (p.x - x0) * TILE + TILE / 2,
+        (p.y - y0) * TILE + TILE * 0.95,
+        p.wTiles * TILE,
+        p.hTiles * TILE,
+        p.snowy,
+        p.warm,
+      );
     }
     return canvas;
   }

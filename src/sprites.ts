@@ -40,24 +40,28 @@ export interface SpriteSet {
   deadStalk: Sprite;
   rock: Sprite[];
   branch: Sprite[];
+  /** Red-capped mushroom with white spots (forest floor). */
+  mushroom: Sprite;
+  /** Arching fern fronds (forest floor). */
+  fern: Sprite;
 }
 
 // — Palette (the one source of truth; main.ts imports these). —
 
 export const GRASS_SHADES: string[][] = [
-  ['#5da33f', '#6fb84e', '#4c8f33'], // spring — fresh green
-  ['#4e8f36', '#63a844', '#79b657'], // summer — deep green
-  ['#a8873a', '#b89a4a', '#c2a95a'], // autumn — dry gold
-  ['#a8b89a', '#b9c4a8', '#98a88a'], // winter — pale frost
+  ['#4e9438', '#5fae45', '#3f8a2c'], // spring — fresh green
+  ['#3f7d2c', '#4e9a35', '#67b34a'], // summer — deep saturated green
+  ['#9a7a30', '#b08a3a', '#c29a4a'], // autumn — dry gold
+  ['#9aa88c', '#aab89a', '#8a9a7c'], // winter — pale frost
 ];
 
 export const SNOW_SHADES = ['#eef2f5', '#e6ecf1', '#dde6ec'];
 
 export const FLAT_COLORS: Record<string, string> = {
-  grass: '#63a844',
-  tree: '#2f6b2a',
-  water: '#1c4e8a', // deep water
-  shallow: '#3a7ab5', // shallow water / rivers
+  grass: '#4e9a35',
+  tree: '#2a6126',
+  water: '#1f6f7d', // deep water — pale turquoise, not navy
+  shallow: '#3fa8a0', // shallow water / rivers — pale turquoise
   sand: '#d9c27a',
   dirt: '#8a6a44',
   rock: '#8d8d94',
@@ -68,12 +72,12 @@ export const FLAT_COLORS: Record<string, string> = {
 // Canopy colours per species per season (autumn oak/birch vary
 // per tree by hash — picked at draw time in main.ts).
 export const CANOPY: Record<TreeSpecies, [string, string, string, string]> = {
-  oak: ['#3a7a33', '#2f6b2a', '#c2702e', '#6b7a5a'],
-  birch: ['#8fbf5a', '#7fb84a', '#d8b13a', '#7a8a6a'],
-  pine: ['#27592e', '#1f5233', '#245029', '#2c4a38'],
-  spruce: ['#2c5e36', '#27592e', '#2a5530', '#33493e'],
-  palm: ['#4a8a35', '#3f7a2a', '#4a7a2a', '#4a6a3a'],
-  willow: ['#9ab854', '#8fae4a', '#c2a13a', '#7a8a5a'],
+  oak: ['#33702c', '#2a6126', '#c2702e', '#6b7a5a'],
+  birch: ['#84b452', '#74ad40', '#d8b13a', '#7a8a6a'],
+  pine: ['#22572c', '#1a4a2c', '#1f4d26', '#26443a'],
+  spruce: ['#26582f', '#1e4d2a', '#23512c', '#2c463c'],
+  palm: ['#44852e', '#38702a', '#4a7a2a', '#4a6a3a'],
+  willow: ['#92ae4e', '#8fae4a', '#c2a13a', '#7a8a5a'],
 };
 export const AUTUMN_OAK = ['#c2702e', '#b8542e', '#d8a03a'];
 
@@ -190,8 +194,11 @@ function roundTree(
   return finish(c, lw, lh, cx, baseY);
 }
 
-/** Conifer (pine / spruce): stacked jagged tiers, dark green,
- * lighter on the sun side, trunk at the bottom. */
+/** Conifer (pine / spruce): tall conical pine, layered
+ * feathery tiers, dark green, brown trunk showing below the
+ * lowest tier. Pines are the tall ones (6 tiers); spruce a
+ * little shorter (5). Tier edges get ragged 1px needle tips
+ * so the layers read feathery, not solid triangles. */
 function conifer(
   season: Season,
   canopy: string,
@@ -199,31 +206,37 @@ function conifer(
   rng: () => number,
   tall: boolean,
 ): Sprite {
-  const lw = 28;
-  const lh = 40;
+  const tiers = tall ? 6 : 5;
+  const trunkH = tall ? 9 : 7;
+  const lh = tall ? 54 : 46;
+  const lw = 30;
   const [c, ctx] = mkCanvas(lw, lh);
-  const cx = 14;
+  const cx = 15;
   const topY = 2;
-  const baseY = 37;
-  const tiers = 4;
-  const dark = shade(canopy, 0.75);
-  const light = shade(canopy, 1.3);
+  const baseY = lh - 3;
+  const dark = shade(canopy, 0.72);
+  const light = shade(canopy, 1.32);
+  const tierH = Math.floor((baseY - trunkH - topY) / tiers);
+  // Brown trunk first: the tiers overlap its top.
+  px(ctx, cx - 1, baseY - trunkH, 3, trunkH, '#5a3d24');
+  px(ctx, cx - 1, baseY - trunkH, 1, trunkH, '#3d2a18');
   for (let t = 0; t < tiers; t++) {
-    const y0 = topY + t * 8;
+    const y0 = topY + t * tierH;
     const half = 3 + t * 2 + Math.floor(rng() * 2);
-    for (let row = 0; row < 7; row++) {
-      const w = Math.max(1, half - Math.floor(row * 0.4) + (rng() < 0.3 ? 1 : 0));
+    for (let row = 0; row < tierH; row++) {
+      const w = Math.max(1, half - Math.floor(row * 0.35) + (rng() < 0.3 ? 1 : 0));
       px(ctx, cx - w, y0 + row, w * 2, 1, row < 2 ? dark : canopy);
       // Sunlit edge on the right.
       px(ctx, cx + w - 1, y0 + row, 1, 1, light);
+      // Feathery needle tips on the tier edges.
+      if (rng() < 0.4) px(ctx, cx - w - 1, y0 + row, 1, 1, row < 2 ? dark : canopy);
+      if (rng() < 0.4) px(ctx, cx + w, y0 + row, 1, 1, light);
     }
   }
-  // Trunk peeks out below the lowest tier.
-  px(ctx, cx - 1, baseY - 4, 3, 4, '#5a3d24');
   if (season === 3) {
     // Snow on the tier tops.
     for (let t = 0; t < tiers; t++) {
-      const y0 = topY + t * 8;
+      const y0 = topY + t * tierH;
       const half = 3 + t * 2;
       px(ctx, cx - half + 1, y0, half * 2 - 2, 1, 'rgba(238, 242, 245, 0.9)');
     }
@@ -285,7 +298,7 @@ function deadTreeSprite(rng: () => number): Sprite {
 
 function tuftSprite(season: Season, rng: () => number): Sprite {
   const [c, ctx] = mkCanvas(12, 10);
-  const col = season === 2 ? '#8a7a3a' : season === 3 ? '#8a9a80' : '#3f7a2e';
+  const col = season === 2 ? '#8a7a3a' : season === 3 ? '#8a9a80' : '#356b26';
   const light = shade(col, 1.25);
   const blades = 3 + Math.floor(rng() * 3);
   for (let i = 0; i < blades; i++) {
@@ -297,7 +310,7 @@ function tuftSprite(season: Season, rng: () => number): Sprite {
   return finish(c, 12, 10, 6, 9);
 }
 
-function bushSprite(season: Season, rng: () => number): Sprite {
+function bushSprite(season: Season, rng: () => number, flowering = false): Sprite {
   const [c, ctx] = mkCanvas(16, 12);
   const col = season === 2 ? '#7a5a2a' : '#2a5a26';
   const dark = shade(col, 0.75);
@@ -306,10 +319,45 @@ function bushSprite(season: Season, rng: () => number): Sprite {
   blob(ctx, 11, 8, 4, dark);
   blob(ctx, 8, 6, 4, col);
   blob(ctx, 6, 5, 2, light);
+  if (flowering) {
+    // Red and pink blossoms on the round bush.
+    blob(ctx, 5, 5, 1, '#e86a8a');
+    blob(ctx, 10, 4, 1, '#e85a5a');
+    blob(ctx, 12, 7, 1, '#e86a8a');
+    blob(ctx, 7, 8, 1, '#e85a5a');
+  }
   return finish(c, 16, 12, 8, 11);
 }
 
-const FLOWER_COLS = ['#e86a8a', '#e8d44a', '#f2f2f2', '#a86ae8'];
+/** Red-capped mushroom with white spots, cream stem. */
+function mushroomSprite(rng: () => number): Sprite {
+  const [c, ctx] = mkCanvas(10, 10);
+  px(ctx, 4, 6, 2, 3, '#e8dcc0'); // stem
+  blob(ctx, 5, 5, 4, '#c23a2a'); // red cap
+  blob(ctx, 5, 4, 3, '#d84a35');
+  px(ctx, 3, 3, 1, 1, '#f2f2f2'); // white spots
+  px(ctx, 6, 2, 1, 1, '#f2f2f2');
+  px(ctx, 7, 4, 1, 1, '#f2f2f2');
+  px(ctx, 4, 5, 1, 1, '#f2f2f2');
+  return finish(c, 10, 10, 5, 9);
+}
+
+/** Fern: arching fronds drooping out from the base. */
+function fernSprite(rng: () => number): Sprite {
+  const [c, ctx] = mkCanvas(16, 12);
+  const col = '#3f7a35';
+  const light = shade(col, 1.3);
+  const dark = shade(col, 0.75);
+  for (let i = -3; i <= 3; i++) {
+    const len = 5 + Math.floor(rng() * 4);
+    const x0 = 8 + i * 2;
+    line(ctx, x0, 11, x0 + i * 2, 11 - len, i % 2 === 0 ? col : light);
+    px(ctx, x0 + i * 2, 11 - len, 1, 1, dark);
+  }
+  return finish(c, 16, 12, 8, 11);
+}
+
+const FLOWER_COLS = ['#e86a8a', '#e8d44a', '#f2f2f2', '#a86ae8', '#6a8ae8'];
 
 function flowerSprite(color: string, rng: () => number): Sprite {
   const [c, ctx] = mkCanvas(10, 12);
@@ -415,7 +463,7 @@ export function makeSprites(season: Season): SpriteSet {
   return {
     trees,
     tuft: [tuftSprite(season, mulberry32(0x7f7)), tuftSprite(season, mulberry32(0x7f8)), tuftSprite(season, mulberry32(0x7f9))],
-    bush: [bushSprite(season, mulberry32(0xb051)), bushSprite(season, mulberry32(0xb052))],
+    bush: [bushSprite(season, mulberry32(0xb051)), bushSprite(season, mulberry32(0xb052), true)],
     flower: FLOWER_COLS.map((col, i) => flowerSprite(col, mulberry32(0xf109 + i))),
     cactus: cactusSprite(),
     crop: cropSprite(true),
@@ -423,5 +471,7 @@ export function makeSprites(season: Season): SpriteSet {
     deadStalk: deadStalkSprite(mulberry32(0xdead ^ (season * 104729))),
     rock: [rockSprite(mulberry32(0x90c1)), rockSprite(mulberry32(0x90c2)), rockSprite(mulberry32(0x90c3))],
     branch: [branchSprite(mulberry32(0xb9a1)), branchSprite(mulberry32(0xb9a2))],
+    mushroom: mushroomSprite(mulberry32(0x6a9a)),
+    fern: fernSprite(mulberry32(0xfe9a)),
   };
 }
