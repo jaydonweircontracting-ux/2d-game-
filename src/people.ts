@@ -378,7 +378,10 @@ export class People {
    * the hungry walk farther. Deterministic from the seed. */
   private findSite(cx: number, cy: number, minR: number, maxR: number): { x: number; y: number } | null {
     let fallback: { x: number; y: number } | null = null;
-    for (let tries = 0; tries < 24; tries++) {
+    // 48 tries: late in the game the >=30-from-every-site
+    // rule excludes most of the annulus, and a failed search
+    // strands the tribe at a full site.
+    for (let tries = 0; tries < 48; tries++) {
       const angle = this.rng() * Math.PI * 2;
       const dist = minR + this.rng() * (maxR - minR);
       const x = Math.round(cx + Math.cos(angle) * dist);
@@ -788,14 +791,18 @@ export class People {
     if (fire && fire.lit && fire.fuel < 12 && p.carried >= FIRE_REFUEL_WOOD) {
       if (this.goFire(p)) return;
     }
+    // Learn first, while the lesson is underfoot: a person
+    // standing next to sharp stone notices it before they
+    // walk off to chop — observation is passive, work can
+    // wait one decision. (tryLearn returns false unless a
+    // lesson is actually open, so work still runs normally.)
+    if (this.tryLearn(p)) return;
     // Work: wood is needed for huts, for experiments, and
     // to feed the fire — chop when any of those is open.
     if (this.hutsAt(p.site) < HUTS_PER_SITE || this.needsWood(p) || (fire && fire.lit && fire.fuel < 12)) {
       this.pickTree(p);
       return;
     }
-    // Learn: observe or experiment while idle.
-    if (this.tryLearn(p)) return;
     // Live: drift off, or stand and watch the site.
     if (this.rng() < 0.45) {
       if (!this.wander(p)) {
@@ -858,15 +865,17 @@ export class People {
   }
 
   /** Walk to water and drink. Finds the nearest water tile
-   * within WATER_RADIUS of home and an approach tile beside
-   * it. Returns false if there is no water in reach. */
+   * within WATER_RADIUS of the person — not of home, so a
+   * thirsty person drinks where they stand instead of
+   * idling when home is far away — and an approach tile
+   * beside it. Returns false if there is no water in reach. */
   private goDrink(p: Person): boolean {
     for (let r = 1; r <= WATER_RADIUS; r++) {
       for (let dy = -r; dy <= r; dy++) {
         for (let dx = -r; dx <= r; dx++) {
           if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
-          const wx = p.homeX + dx;
-          const wy = p.homeY + dy;
+          const wx = p.x + dx;
+          const wy = p.y + dy;
           const t = this.w.terrainAt(wx, wy);
           if (t !== 'water' && t !== 'shallow') continue;
           // An approach tile beside the water.
@@ -890,9 +899,11 @@ export class People {
     return false;
   }
 
-  /** Walk to the nearest edible plant and gather it. */
+  /** Walk to the nearest edible plant and gather it —
+   * nearest to the person, not to home, for the same reason
+   * as goDrink. */
   private goGather(p: Person): boolean {
-    const found = this.findFoodNear(p.homeX, p.homeY, FOOD_RADIUS);
+    const found = this.findFoodNear(p.x, p.y, FOOD_RADIUS);
     if (!found) return false;
     const dirs = [{ x: 1, y: 0 }, { x: -1, y: 0 }, { x: 0, y: 1 }, { x: 0, y: -1 }];
     for (let i = dirs.length - 1; i > 0; i--) {
@@ -1338,11 +1349,11 @@ export class People {
     }
   }
 
-  /** Pick an edible plant within FOOD_RADIUS of home and walk
-   * to a tile beside it to gather. Returns false if nothing
-   * edible is in reach. */
+  /** Pick an edible plant within FOOD_RADIUS of the person
+   * and walk to a tile beside it to gather. Returns false
+   * if nothing edible is in reach. */
   private pickFood(p: Person): boolean {
-    const found = this.findFoodNear(p.homeX, p.homeY, FOOD_RADIUS);
+    const found = this.findFoodNear(p.x, p.y, FOOD_RADIUS);
     if (!found) {
       p.state = 'idle';
       p.wait = 8;
@@ -1407,9 +1418,17 @@ export class People {
       this.version++;
       p.carried = Math.max(0, p.carried - HUT_WOOD);
       // A full site moves the tribe on (siteFull walks them
-      // to the new site) — do not decide over that move.
+      // to the new site) — do not decide over that move. But
+      // if no new site could be found, the tribe stays: the
+      // builder must decide something else, or they build a
+      // hut every step at the same full site forever.
       filled = this.hutsAt(p.site) >= HUTS_PER_SITE;
-      if (filled) this.siteFull(p.site);
+      const moved = filled ? this.siteFull(p.site) : false;
+      if (filled && !moved) {
+        p.state = 'idle';
+        p.wait = 10;
+        return;
+      }
     } else {
       // Nowhere to build after all — keep the wood, try later.
       p.state = 'idle';
@@ -1439,6 +1458,20 @@ export class People {
           const pl = this.w.plantAt(x, y);
           if (pl && pl.kind === 'tree') continue;
           if (this.huts.some((h) => Math.max(Math.abs(h.x - x), Math.abs(h.y - y)) <= 1)) continue;
+          // Never a third hut in a row: skip a spot that is
+          // collinear with any two huts already at this site
+          // (same row, column or diagonal). The jitter alone
+          // only makes rows unlikely — this makes them
+          // impossible.
+          let inRow = false;
+          const mine = this.huts.filter((h) => h.site === site);
+          for (let i = 0; i < mine.length && !inRow; i++) {
+            for (let j = i + 1; j < mine.length && !inRow; j++) {
+              const a = mine[i], b = mine[j];
+              if ((b.x - a.x) * (y - a.y) === (b.y - a.y) * (x - a.x)) inRow = true;
+            }
+          }
+          if (inRow) continue;
           // Cluster near an existing hut of this site (within
           // 4 tiles), but not at a fixed distance from it —
           // the jitter below is what breaks the rows.
@@ -1467,12 +1500,15 @@ export class People {
 
   /** A site with 4 huts is full: a new person founds a new
    * site (the tribe grows), and the people here walk to it —
-   * the frontier moves on. */
-  private siteFull(siteIdx: number): void {
+   * the frontier moves on. Returns false when no new site
+   * can be found — the tribe stays, and the caller must not
+   * leave the builder in 'build' state (it would build a
+   * hut every step, forever). */
+  private siteFull(siteIdx: number): boolean {
     const old = this.sites[siteIdx];
-    if (!old) return;
+    if (!old) return false;
     const next = this.findSite(old.x, old.y, 30, 80);
-    if (!next) return;
+    if (!next) return false;
     const newIdx = this.sites.length;
     this.sites.push(next);
     if (this.people.length < PEOPLE_MAX) {
@@ -1494,6 +1530,7 @@ export class People {
       p.path = path ?? [];
       p.pathI = 0;
     }
+    return true;
   }
 
   // — Trails: wear where people walk —
