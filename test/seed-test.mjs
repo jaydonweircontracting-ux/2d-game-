@@ -385,16 +385,13 @@ for (let y = SY0; y <= SY1; y += 8) {
 }
 check('geological regions vary in richness', maxRich - minRich > 0.2, { minRich: +minRich.toFixed(3), maxRich: +maxRich.toFixed(3) });
 
-// — 10. Mountain peaks for the map and ground views. —
+// — 10. Mountains: terrain ranges, no glyphs. —
 //
-// Placement is a pure function of (seed, window): same seed =
-// same peaks, different seed = different ranges, every peak
-// sits on real mountain data, and the ground chunk peaks agree
-// with the map window peaks (same ridges, same data).
-const { build: buildPeaks } = require('esbuild');
-await buildPeaks({ entryPoints: ['src/mapMountains.ts'], bundle: true, format: 'esm', outfile: '/tmp/lr-peaks-test.mjs', logLevel: 'silent' });
-const M = await import('/tmp/lr-peaks-test.mjs');
-
+// The triangle peak glyphs were removed (they read as paper
+// cutouts stamped on the terrain). What remains is the
+// 9f8180f mountain generation itself: real ranges from the
+// elevation field. Same seed = same ranges, different seed =
+// different ranges, flat lowland carries no mountain signal.
 function findCrest(seed) {
   for (let y = -256; y < 256; y += 2) {
     for (let x = -256; x < 256; x += 2) {
@@ -404,19 +401,31 @@ function findCrest(seed) {
   return null;
 }
 const crest42 = findCrest(42);
-const mWin = { ox: crest42.x - 56, oy: crest42.y - 56, tiles: 112 };
-const peaks42 = M.peaksForWindow(42, mWin.ox, mWin.oy, mWin.tiles);
-const peaks42b = M.peaksForWindow(42, mWin.ox, mWin.oy, mWin.tiles);
-const peaks99 = M.peaksForWindow(99, mWin.ox, mWin.oy, mWin.tiles);
-const badPeaks = peaks42.filter((p) => W.mountainStrength(p.x, p.y, 42) <= 0.05);
-check('map peaks exist on a real range, all on mountain data', peaks42.length >= 3 && badPeaks.length === 0, { crest: crest42, peaks: peaks42.length, main: peaks42.filter((p) => !p.satellite).length, sat: peaks42.filter((p) => p.satellite).length, bad: badPeaks.length });
-check('same seed: identical map peaks', JSON.stringify(peaks42) === JSON.stringify(peaks42b), { n: peaks42.length });
-const samePos = JSON.stringify(peaks42.map((p) => [p.x, p.y])) === JSON.stringify(peaks99.map((p) => [p.x, p.y]));
-check('different seed: different mountain ranges', !samePos, { peaks42: peaks42.length, peaks99: peaks99.length });
-// A flat grassland window draws no peaks at all: the centre
-// is grassland AND no tile in the whole 112-tile window
-// carries mountain signal.
+check('a real mountain crest exists on seed 42', crest42 !== null, { crest42 });
+const crest99 = findCrest(99);
+check('a real mountain crest exists on seed 99', crest99 !== null, { crest99 });
+// Mountain-biome tiles on each seed, compared as sets: the
+// ranges must sit in different places per seed.
+function mountainSet(seed) {
+  const s = new Set();
+  for (let y = -256; y < 256; y += 2) {
+    for (let x = -256; x < 256; x += 2) {
+      if (W.biomeAt(x, y, seed) === 'mountain') s.add(x + ',' + y);
+    }
+  }
+  return s;
+}
+const mSet42 = mountainSet(42);
+const mSet99 = mountainSet(99);
+let mInter = 0;
+for (const k of mSet42) if (mSet99.has(k)) mInter++;
+const mJac = mInter / (mSet42.size + mSet99.size - mInter);
+check('different seeds put the mountain ranges in different places', mSet42.size > 500 && mSet99.size > 100 && mJac < 0.5, { a: mSet42.size, b: mSet99.size, jac: +mJac.toFixed(3) });
+// A flat grassland window carries no mountain signal at all:
+// the centre is grassland AND no tile in the whole 112-tile
+// window carries mountain signal.
 let flatWin = null;
+let flatMaxMs = 1;
 outerFlat: for (let y = -256; y < 256; y += 16) {
   for (let x = -256; x < 256; x += 16) {
     if (W.biomeAt(x, y, 42) !== 'grassland') continue;
@@ -427,25 +436,10 @@ outerFlat: for (let y = -256; y < 256; y += 16) {
         if (ms > maxMs) maxMs = ms;
       }
     }
-    if (maxMs < 0.05) { flatWin = { x, y }; break outerFlat; }
+    if (maxMs < 0.05) { flatWin = { x, y }; flatMaxMs = maxMs; break outerFlat; }
   }
 }
-const flatPeaks = M.peaksForWindow(42, flatWin.x - 56, flatWin.y - 56, 112);
-check('no mountain glyphs on flat lowland', flatPeaks.length === 0, { flat: flatWin });
-// Ground chunk peaks: same data, denser and smaller — take
-// the chunk of the strongest map peak, so the chunk is known
-// to hold real mountain, and every ground peak has a map peak
-// from the same range nearby.
-const gChunk = { cx: Math.floor(peaks42[0].x / 16), cy: Math.floor(peaks42[0].y / 16) };
-const gPeaks = M.groundPeaksForChunk(42, gChunk.cx, gChunk.cy);
-const gPeaks2 = M.groundPeaksForChunk(42, gChunk.cx, gChunk.cy);
-const gBad = gPeaks.filter((p) => W.mountainStrength(p.x, p.y, 42) <= 0.05);
-const gNearMap = gPeaks.filter((gp) => peaks42.some((mp) => Math.hypot(mp.x - gp.x, mp.y - gp.y) <= 10));
-// Radius 10, not 8: in a dense range the map's wider spacing
-// (minSep 5) can thin the nearest map peak to ~8 tiles from a
-// strong ground crest on the same ridge — still the same range.
-check('ground peaks exist on mountain data, same seed identical', gPeaks.length >= 2 && gBad.length === 0 && JSON.stringify(gPeaks) === JSON.stringify(gPeaks2), { chunk: gChunk, ground: gPeaks.length, bad: gBad.length });
-check('map and ground agree: every ground peak has a map peak nearby', gNearMap.length === gPeaks.length, { ground: gPeaks.length, nearMap: gNearMap.length });
+check('flat lowland carries no mountain signal', flatWin !== null && flatMaxMs < 0.05, { flat: flatWin, maxMs: +flatMaxMs.toFixed(4) });
 
 // — 11. Wind: deterministic, with gusts and calm, and per-plant sway. —
 await build({ entryPoints: ['src/wind.ts'], bundle: true, format: 'esm', outfile: '/tmp/lr-wind-test.mjs', logLevel: 'silent' });

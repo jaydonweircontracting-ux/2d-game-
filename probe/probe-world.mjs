@@ -22,17 +22,28 @@ async function tapButton(pg, id) {
   await pg.touchscreen.tap(pt.x, pt.y);
 }
 // Count pixels close to a colour on a canvas (tolerant match).
-async function countPixels(pg, canvasId, target, tol = 28) {
-  return pg.evaluate(([id, tr, tg, tb, t]) => {
+// exclude, if given, is {x, y, r} in canvas pixels — a disc
+// skipped from the count (used to keep the white view-centre
+// marker off the map, whose anti-aliased edge reads as snow).
+async function countPixels(pg, canvasId, target, tol = 28, exclude = null) {
+  return pg.evaluate(([id, tr, tg, tb, t, ex]) => {
     const c = document.getElementById(id);
     const ctx = c.getContext('2d');
     const d = ctx.getImageData(0, 0, c.width, c.height).data;
     let n = 0;
     for (let i = 0; i < d.length; i += 4) {
-      if (Math.abs(d[i] - tr) <= t && Math.abs(d[i + 1] - tg) <= t && Math.abs(d[i + 2] - tb) <= t) n++;
+      if (Math.abs(d[i] - tr) <= t && Math.abs(d[i + 1] - tg) <= t && Math.abs(d[i + 2] - tb) <= t) {
+        if (ex) {
+          const px = (i / 4) % c.width;
+          const py = Math.floor((i / 4) / c.width);
+          const dx = px - ex.x, dy = py - ex.y;
+          if (dx * dx + dy * dy <= ex.r * ex.r) continue;
+        }
+        n++;
+      }
     }
     return n;
-  }, [canvasId, target[0], target[1], target[2], tol]);
+  }, [canvasId, target[0], target[1], target[2], tol, exclude]);
 }
 async function pixelAt(pg, canvasId, x, y) {
   return pg.evaluate(([id, px, py]) => {
@@ -1022,10 +1033,19 @@ const URL = 'http://localhost:8903/';
   const mapGreen2 = await countPixels(page, 'map-canvas', [99, 168, 68]);
   check('globe toggles back to the flat map', flatAgain.globe === false && flatAgain.title === 'WORLD MAP' && mapGreen2 > 500, { flatAgain, mapGreen2 });
 
-  // Map mountains: hand-drawn ridge glyphs where the real
-  // ranges are — lit and shaded faces, clustered along the
-  // ridges, never on flat land, different per seed.
-  await page.evaluate(() => { window.__lr.closeMap(); window.__lr.setSeed(42); window.__lr.setTime(12 * 60); });
+  // Map mountains: the triangle glyphs are GONE. Mountains
+  // render as the terrain itself — flat rock/snow tiles from
+  // the real elevation data, no stamps. The hooks are removed
+  // too: mapPeaks/groundPeaks must not exist on __lr.
+  const hooksGone = await page.evaluate(() => window.__lr.mapPeaks === undefined && window.__lr.groundPeaks === undefined);
+  check('peak-glyph hooks are removed from __lr', hooksGone, {});
+  // Summer palette for the map checks: autumn gold grass
+  // shares the glyphs' brown, so the no-glyph pixel assert
+  // only means something on the summer palette. Elements
+  // overlay OFF too: its deposit dots (drawn at fractional
+  // offsets, so their anti-aliased edges blend into browns
+  // and greys) would contaminate the terrain pixel counts.
+  await page.evaluate(() => { window.__lr.closeMap(); window.__lr.setSeed(42); window.__lr.setTime(12 * 60); window.__lr.setSeason(1); window.__lr.setElementsOverlay(false); });
   await sleep(300);
   const crest42 = await page.evaluate(() => {
     for (let y = -256; y < 256; y += 2) for (let x = -256; x < 256; x += 2)
@@ -1033,32 +1053,27 @@ const URL = 'http://localhost:8903/';
     return null;
   });
   check('a real mountain crest exists to map on seed 42', crest42 !== null, { crest42 });
-  let peaks42 = [];
   if (crest42) {
     await page.evaluate((c) => { window.__lr.panTo(c.x, c.y); window.__lr.openMap(); }, crest42);
     await sleep(500);
-    peaks42 = await page.evaluate(() => window.__lr.mapPeaks());
-    const peakTruth = await page.evaluate((ps) => {
-      // Truth is the mountain signal alone (ms > 0.05), same
-      // rule as the seed test: foothill satellites sit on weak
-      // signal at lower elevation and are legitimate.
-      let bad = 0;
-      for (const p of ps) if (window.__lr.mountainStrength(p.x, p.y) <= 0.05) bad++;
-      return { n: ps.length, bad };
-    }, peaks42);
-    check('map peaks sit on real mountain data (range, not decoration)', peakTruth.n >= 3 && peakTruth.bad === 0, { peakTruth });
-    const mapBrownLit = await countPixels(page, 'map-canvas', [176, 141, 94], 30);
-    const mapBrownShade = await countPixels(page, 'map-canvas', [111, 81, 56], 30);
-    // This crest is cold, so most peaks are snowy (grey-white
-    // faces), not brown — count both palettes.
-    const mapSnowLit = await countPixels(page, 'map-canvas', [221, 227, 232], 25);
-    const mapSnowShade = await countPixels(page, 'map-canvas', [147, 160, 168], 25);
-    check('map peaks draw as lit and shaded faces', mapBrownLit + mapSnowLit > 50 && mapBrownShade + mapSnowShade > 30, { mapBrownLit, mapBrownShade, mapSnowLit, mapSnowShade });
+    // Terrain rock #8d8d94 and snow #eef2f5 from FLAT_COLORS.
+    const mapRock = await countPixels(page, 'map-canvas', [141, 141, 148], 20);
+    const mapSnow = await countPixels(page, 'map-canvas', [238, 242, 245], 15);
+    check('map mountains render as rock/snow terrain, not glyphs', mapRock + mapSnow > 50, { mapRock, mapSnow });
+    // The glyph face colours must be absent from the flat map:
+    // brown lit face [176,141,94] sits 38/35 away from flat
+    // dirt [138,106,68] at tol 30, and the shaded face
+    // [111,81,56] sits 27/25 away at tol 20 — flat dirt
+    // cannot trip either, so zero means zero glyphs.
+    const glyphBrownLit = await countPixels(page, 'map-canvas', [176, 141, 94], 30);
+    const glyphBrownShade = await countPixels(page, 'map-canvas', [111, 81, 56], 20);
+    const seasonNow = await page.evaluate(() => window.__lr.season());
+    check('no triangle-glyph face colours on the map', glyphBrownLit === 0 && glyphBrownShade === 0, { glyphBrownLit, glyphBrownShade, season: seasonNow });
     await page.evaluate(() => window.__lr.closeMap());
   }
-  // Flat lowland shows no peaks: find a centre whose actual
-  // chunk-aligned map window (what mapPeaks() will use) has no
-  // mountain signal at all, then open the map on it.
+  // Flat lowland shows no mountain terrain at all: find a
+  // centre whose chunk-aligned map window has no mountain
+  // signal and no snow/mountain biome, then open the map on it.
   const flatC = await page.evaluate(() => {
     for (let cy = -240; cy <= 240; cy += 16) {
       for (let cx = -240; cx <= 240; cx += 16) {
@@ -1066,9 +1081,13 @@ const URL = 'http://localhost:8903/';
         const ox = (Math.floor(cx / 16) - 3) * 16;
         const oy = (Math.floor(cy / 16) - 3) * 16;
         let ok = true;
-        outer: for (let y = oy; y < oy + 112; y += 2) {
-          for (let x = ox; x < ox + 112; x += 2) {
-            if (window.__lr.mountainStrength(x, y) >= 0.05) { ok = false; break outer; }
+        // Stride 1: a one-tile-wide diagonal ridge slips
+        // through a stride-2 sample, and its rock/snow tiles
+        // then show up on the map.
+        outer: for (let y = oy; y < oy + 112; y++) {
+          for (let x = ox; x < ox + 112; x++) {
+            const b = window.__lr.biome(x, y);
+            if (window.__lr.mountainStrength(x, y) >= 0.05 || b === 'snow' || b === 'mountain') { ok = false; break outer; }
           }
         }
         if (ok) return { x: cx, y: cy };
@@ -1080,11 +1099,22 @@ const URL = 'http://localhost:8903/';
   if (flatC) {
     await page.evaluate((c) => { window.__lr.panTo(c.x, c.y); window.__lr.openMap(); }, flatC);
     await sleep(500);
-    const flatPeaks = await page.evaluate(() => window.__lr.mapPeaks());
-    check('no mountain glyphs on flat lowland', flatPeaks.length === 0, { flatPeaks: flatPeaks.length });
+    // The white view-centre marker sits at the camera position
+    // on the map; exclude its disc, or its anti-aliased edge
+    // reads as a few snow pixels.
+    const marker = await page.evaluate(() => {
+      const g = window.__lr.mapGeom();
+      const cam = window.__lr.camera();
+      return { x: (cam.x - g.ox) * g.scale, y: (cam.y - g.oy) * g.scale, r: 10 };
+    });
+    const flatRock = await countPixels(page, 'map-canvas', [141, 141, 148], 20, marker);
+    const flatSnow = await countPixels(page, 'map-canvas', [238, 242, 245], 15, marker);
+    check('no mountain terrain on flat lowland', flatRock === 0 && flatSnow === 0, { flatRock, flatSnow });
     await page.evaluate(() => window.__lr.closeMap());
   }
-  // Different seeds draw different ranges.
+  // Different seeds still draw different ranges (checked in
+  // full on the terrain data below); here just confirm a crest
+  // exists on seed 99 too, then restore seed 42.
   await page.evaluate(() => window.__lr.setSeed(99));
   await sleep(300);
   const crest99 = await page.evaluate(() => {
@@ -1092,14 +1122,7 @@ const URL = 'http://localhost:8903/';
       if (window.__lr.mountainStrength(x, y) > 0.35) return { x, y };
     return null;
   });
-  let peaks99 = [];
-  if (crest99) {
-    await page.evaluate((c) => { window.__lr.panTo(c.x, c.y); window.__lr.openMap(); }, crest99);
-    await sleep(500);
-    peaks99 = await page.evaluate(() => window.__lr.mapPeaks());
-    await page.evaluate(() => window.__lr.closeMap());
-  }
-  check('map ranges differ across seeds', peaks99.length >= 3 && JSON.stringify(peaks99) !== JSON.stringify(peaks42), { n42: peaks42.length, n99: peaks99.length });
+  check('a real mountain crest exists on seed 99 too', crest99 !== null, { crest99 });
   await page.evaluate(() => { window.__lr.setSeed(42); window.__lr.closeMap(); });
 
   // Mountains: ranges, not noise — they exist on multiple
@@ -1202,10 +1225,9 @@ const URL = 'http://localhost:8903/';
   const bright2 = await countPixels(page, 'game', [150, 155, 160], 35);
   check('a mountain view at zoom 2 shows shaded and lit faces', dark2 > 300 && bright2 > 300, { dark2, bright2 });
 
-  // The reference treatment, on the ground: temperate peaks
-  // draw as brown ridge glyphs with lit and shaded faces, on
-  // top of the hillshade — while the hills themselves keep
-  // their look (grass, no triangles on them).
+  // No glyphs on the ground either: temperate peaks render
+  // as rock strata and hillshade — while the hills themselves
+  // keep their look (grass, no triangles on them).
   const warmPeak = await page.evaluate(() => {
     const c = window.__lr.startCenter();
     for (let r = 0; r <= 400; r += 8) {
@@ -1219,13 +1241,14 @@ const URL = 'http://localhost:8903/';
     }
     return null;
   });
-  check('a temperate (brown, not snowy) peak exists for the glyph check', warmPeak !== null, { warmPeak });
+  check('a temperate mountain peak exists for the terrain check', warmPeak !== null, { warmPeak });
   if (warmPeak) {
     await page.evaluate((p) => { window.__lr.panTo(p.x, p.y); window.__lr.setTime(12 * 60); window.__lr.setZoom(1); }, warmPeak);
     await sleep(500);
-    const brownLit = await countPixels(page, 'game', [176, 141, 94], 35);
-    const brownShade = await countPixels(page, 'game', [111, 81, 56], 30);
-    check('temperate peaks draw brown lit and shaded faces on the ground', brownLit > 100 && brownShade > 50, { brownLit, brownShade });
+    // Strata rock: granite #9a9aa2 and basalt #6b6b74, hillshaded.
+    const granite = await countPixels(page, 'game', [154, 154, 162], 45);
+    const basalt = await countPixels(page, 'game', [107, 107, 116], 40);
+    check('temperate mountains render as strata rock terrain', granite + basalt > 100, { granite, basalt });
   }
   const hill = await page.evaluate(() => {
     const c = window.__lr.startCenter();
@@ -1234,8 +1257,8 @@ const URL = 'http://localhost:8903/';
         for (let x = c.x - r; x <= c.x + r; x += 4) {
           const e = window.__lr.elevation(x, y);
           if (window.__lr.biome(x, y) !== 'grassland' || e <= 0.55 || e >= 0.7 || window.__lr.mountainStrength(x, y) >= 0.02) continue;
-          // No range within 6 tiles either: a foothill hill may
-          // legitimately have a peak glyph nearby.
+          // No range within 6 tiles either, so the hill is a
+          // hill on its own, not a mountain foot.
           let clear = true;
           for (let dy = -6; dy <= 6 && clear; dy++) {
             for (let dx = -6; dx <= 6; dx++) {
@@ -1253,11 +1276,7 @@ const URL = 'http://localhost:8903/';
     await page.evaluate((p) => { window.__lr.panTo(p.x, p.y); window.__lr.setTime(12 * 60); window.__lr.setZoom(1); }, hill);
     await sleep(500);
     const hillGrass = await countPixels(page, 'game', [99, 168, 68], 28);
-    const hillPeaks = await page.evaluate((p) => {
-      const peaks = window.__lr.groundPeaks(Math.floor(p.x / 16), Math.floor(p.y / 16));
-      return peaks.filter((gp) => Math.hypot(gp.x - p.x, gp.y - p.y) <= 6).length;
-    }, hill);
-    check('hills keep their look: grass reads, no peak glyphs on them', hillGrass > 1000 && hillPeaks === 0, { hillGrass, hillPeaks });
+    check('hills keep their look: grass reads', hillGrass > 1000, { hillGrass });
   }
 
   // Restore a calm default view for the checks after this.

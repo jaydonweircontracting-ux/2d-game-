@@ -31,7 +31,6 @@ import {
 import type { Biome, RockLayer } from './world';
 import { GRASS_SHADES, SNOW_SHADES, FLAT_COLORS, type Season } from './sprites';
 import type { SpriteSet } from './sprites';
-import { groundPeaksForChunk, drawPeakGlyph } from './mapMountains';
 
 /** Rock base colours by surface rock layer — strata read as
  * different stone, not one flat grey. */
@@ -539,27 +538,10 @@ export class GroundCache {
       }
     }
 
-    // Drawn ridge peaks, baked into the ground like the
-    // boulders: the same crests the map draws, clustered along
-    // the real ridgelines (same placement data, denser and
-    // smaller here), lit face west / shaded face east, snowy
-    // where cold or very high. The hillshade + strata ground
-    // underneath stays as the rocky slope, so a range reads as
-    // drawn peaks on real terrain instead of a textured blob.
-    // Drawn last so peaks sit on top of boulders, and trees
-    // (drawn live, on top of the ground) still overlap peaks
-    // that stand behind them.
-    for (const p of groundPeaksForChunk(seed, cx, cy)) {
-      drawPeakGlyph(
-        ctx,
-        (p.x - x0) * TILE + TILE / 2,
-        (p.y - y0) * TILE + TILE * 0.95,
-        p.wTiles * TILE,
-        p.hTiles * TILE,
-        p.snowy,
-        p.warm,
-      );
-    }
+    // Mountains render as the terrain itself: hillshade,
+    // strata and slope-gated snow baked above. No drawn peak
+    // glyphs — the triangle stamps read as paper cutouts and
+    // were removed; the terrain is the mountain.
     return canvas;
   }
 

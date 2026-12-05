@@ -67,8 +67,6 @@ import {
 } from './sprites';
 import type { Sprite, SpriteSet } from './sprites';
 import { GroundCache } from './ground';
-import { peaksForWindow, drawMapPeaks, groundPeaksForChunk } from './mapMountains';
-import type { MapPeak } from './mapMountains';
 import { windAt, swayAt } from './wind';
 import type { Wind, SwayKind } from './wind';
 
@@ -763,24 +761,10 @@ function drawMinimap(): void {
 
 // — World map: every chunk generated so far, at a glance. —
 
-/** Map mountain peaks for the current map window, cached by
- * seed + window — the placement scan is only re-run when the
- * window moves (drawMap runs every 30 frames). */
-let mapPeakCache: { key: string; peaks: MapPeak[] } | null = null;
-function mapPeaks(): MapPeak[] {
-  const key = `${world.seed}:${mapGeom.ox}:${mapGeom.oy}:${mapGeom.tiles}`;
-  if (!mapPeakCache || mapPeakCache.key !== key) {
-    mapPeakCache = {
-      key,
-      peaks: peaksForWindow(world.seed, mapGeom.ox, mapGeom.oy, mapGeom.tiles),
-    };
-  }
-  return mapPeakCache.peaks;
-}
-
-/** Paint the world map: terrain, hand-drawn ridge mountains
- * from the real elevation data, and — when the Elements
- * overlay is on — a coloured dot on every deposit tile
+/** Paint the world map: terrain (mountains render as the
+ * elevation terrain itself — rock, snow and hillshade, no
+ * drawn glyphs), and — when the Elements overlay is on — a
+ * coloured dot on every deposit tile
  * (colour = periodic-table category), plus a legend. */
 function drawMap(): void {
   if (showGlobe) {
@@ -796,9 +780,6 @@ function drawMap(): void {
       mapCtx.fillRect(tx * scale, ty * scale, scale, scale);
     }
   }
-  // Ridge-style mountain glyphs on top of the flat terrain,
-  // before the elements dots, the night dim and the marker.
-  drawMapPeaks(mapCtx, world.seed, mapPeaks(), ox, oy, scale);
   if (showElements) {
     const deps = world.depositsIn(ox, oy, ox + tiles - 1, oy + tiles - 1);
     const byCat = new Map<string, number>();
@@ -1126,8 +1107,6 @@ function advanceDays(n: number): void {
   counts: () => world.counts(),
   elevation: (x: number, y: number): number => world.elevation(x, y),
   mountainStrength: (x: number, y: number): number => mountainStrength(x, y, world.seed),
-  mapPeaks: (): MapPeak[] => mapPeaks(),
-  groundPeaks: (cx: number, cy: number) => groundPeaksForChunk(world.seed, cx, cy),
   biome: (x: number, y: number): Biome => biomeAt(x, y, world.seed),
   temperature: (x: number, y: number): number => temperatureAt(x, y, world.seed),
   rainfall: (x: number, y: number): number => rainfallAt(x, y, world.seed),
