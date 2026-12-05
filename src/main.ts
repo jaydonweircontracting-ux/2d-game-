@@ -409,6 +409,9 @@ interface DrawFigure {
   /** Drawn mirrored when true (hut sprite is asymmetric). */
   flip: boolean;
   person: { facingX: number; tunic: string; bob: number } | null;
+  /** A campfire: drawn procedurally (stone ring, logs, a
+   * flickering flame) so it can animate with the clock. */
+  fire: { id: number; lit: boolean; fuel: number } | null;
   shadowRx: number;
 }
 
@@ -436,6 +439,40 @@ function drawPersonFigure(baseX: number, baseY: number, person: { facingX: numbe
   gameCtx.fillRect(hx - 2 * z, baseY - 14 * z, 4 * z, 4 * z);
   gameCtx.fillStyle = '#3a2a18';
   gameCtx.fillRect(hx - 2 * z, baseY - 14 * z, 4 * z, 2 * z);
+}
+
+/** One campfire, drawn procedurally (stone ring, crossed
+ * logs, a flickering flame) with its base at (baseX, baseY).
+ * The flame flickers with the animation clock, so a lit fire
+ * reads as alive; an unlit fire is cold stones and logs. */
+function drawFireFigure(baseX: number, baseY: number, fire: { lit: boolean }, zoom: number): void {
+  const z = zoom;
+  // Stone ring: five grey dots around the fire.
+  gameCtx.fillStyle = '#8a8a8a';
+  for (let i = 0; i < 5; i++) {
+    const a = (i / 5) * Math.PI * 2;
+    gameCtx.fillRect(baseX + Math.cos(a) * 7 * z - z, baseY - 2 * z + Math.sin(a) * 2.5 * z, 2 * z, 2 * z);
+  }
+  // Crossed logs.
+  gameCtx.fillStyle = '#6b4423';
+  gameCtx.fillRect(baseX - 5 * z, baseY - 3 * z, 10 * z, 2 * z);
+  gameCtx.fillRect(baseX - 4 * z, baseY - 4 * z, 8 * z, 2 * z);
+  if (!fire.lit) return;
+  // Flame: three teardrops (outer orange, mid amber, core
+  // yellow), flickering with the animation clock.
+  const fl = 1 + 0.18 * Math.sin(animTime * 7 + baseX * 0.7);
+  const flame = (w: number, h: number, y: number, color: string): void => {
+    gameCtx.fillStyle = color;
+    gameCtx.beginPath();
+    gameCtx.moveTo(baseX, y - h * fl);
+    gameCtx.quadraticCurveTo(baseX + w, y - h * 0.3, baseX + w * 0.5, y);
+    gameCtx.quadraticCurveTo(baseX, y + h * 0.15, baseX - w * 0.5, y);
+    gameCtx.quadraticCurveTo(baseX - w, y - h * 0.3, baseX, y - h * fl);
+    gameCtx.fill();
+  };
+  flame(5 * z, 11 * z, baseY - 3 * z, '#e8480c');
+  flame(3.5 * z, 8 * z, baseY - 3 * z, '#ff8c1a');
+  flame(2 * z, 5 * z, baseY - 3 * z, '#ffd23e');
 }
 
 /** Resolve the sprite for a plant at a tile, given its kind,
@@ -854,6 +891,20 @@ function drawMain(): void {
     gameCtx.fillRect(ox + tr.x * s + s * 0.08, oy + tr.y * s + s * 0.08, s * 0.84, s * 0.84);
   }
 
+  // Bones where people died: three small white marks, flat
+  // on the ground like the trails.
+  if (people.enabled) {
+    for (const b of people.bonesList()) {
+      if (b.x < x0 || b.x > x1 || b.y < y0 || b.y > y1) continue;
+      const bx = ox + (b.x + 0.5) * s;
+      const by = oy + (b.y + 0.7) * s;
+      gameCtx.fillStyle = 'rgba(240, 238, 225, 0.9)';
+      gameCtx.fillRect(bx - 4 * zoom, by - 1 * zoom, 8 * zoom, 1.5 * zoom);
+      gameCtx.fillRect(bx - 2 * zoom, by - 3 * zoom, 1.5 * zoom, 5 * zoom);
+      gameCtx.fillRect(bx + 2 * zoom, by - 2 * zoom, 1.5 * zoom, 4 * zoom);
+    }
+  }
+
   // People and huts in view, for the same depth pass as the
   // plants (collected here so their shadows join the shadow
   // pass below). Paused people (testmode) do not render at
@@ -864,11 +915,15 @@ function drawMain(): void {
   if (people.enabled) {
     for (const h of people.hutsList()) {
       if (h.x < x0 || h.x > x1 || h.y < y0 || h.y > y1) continue;
-      figures.push({ baseX: ox + (h.x + 0.5) * s, baseY: oy + (h.y + 1) * s, hut: true, flip: h.flip, person: null, shadowRx: 14 });
+      figures.push({ baseX: ox + (h.x + 0.5) * s, baseY: oy + (h.y + 1) * s, hut: true, flip: h.flip, person: null, fire: null, shadowRx: 14 });
+    }
+    for (const f of people.firesList()) {
+      if (f.x < x0 || f.x > x1 || f.y < y0 || f.y > y1) continue;
+      figures.push({ baseX: ox + (f.x + 0.5) * s, baseY: oy + (f.y + 1) * s, hut: false, flip: false, person: null, fire: { id: f.id, lit: f.lit, fuel: f.fuel }, shadowRx: 0 });
     }
     for (const r of people.renderList()) {
       if (r.x < x0 - 1 || r.x > x1 + 1 || r.y < y0 - 1 || r.y > y1 + 1) continue;
-      figures.push({ baseX: ox + (r.x + 0.5) * s, baseY: oy + (r.y + 1) * s, hut: false, flip: false, person: { facingX: r.facingX, tunic: r.tunic, bob: r.bob }, shadowRx: 4 });
+      figures.push({ baseX: ox + (r.x + 0.5) * s, baseY: oy + (r.y + 1) * s, hut: false, flip: false, person: { facingX: r.facingX, tunic: r.tunic, bob: r.bob }, fire: null, shadowRx: 4 });
     }
   }
 
@@ -921,6 +976,7 @@ function drawMain(): void {
       return;
     }
     if (f.person) drawPersonFigure(f.baseX, f.baseY, f.person, zoom);
+    if (f.fire) drawFireFigure(f.baseX, f.baseY, f.fire, zoom);
   };
   for (const p of plants) {
     while (fi < figures.length && figures[fi].baseY <= p.baseY) drawFigure(figures[fi++]);
@@ -982,6 +1038,28 @@ function drawMain(): void {
   }
   drawVignette(night);
   if (night > 0.35) drawFireflies(night);
+  // Campfire glow: a warm pool of light around each lit fire
+  // at night, drawn additively over the dim so the fire
+  // lights the ground around it (and the people warming
+  // there). Radius 6 tiles, stronger the darker it is.
+  if (night > 0.05 && people.enabled) {
+    gameCtx.save();
+    gameCtx.globalCompositeOperation = 'lighter';
+    for (const f of people.firesList()) {
+      if (!f.lit) continue;
+      const fx = ox + (f.x + 0.5) * s;
+      const fy = oy + (f.y + 0.5) * s;
+      if (fx < -200 || fx > viewW + 200 || fy < -200 || fy > viewH + 200) continue;
+      const R = 6 * s;
+      const g = gameCtx.createRadialGradient(fx, fy, 0, fx, fy, R);
+      g.addColorStop(0, `rgba(255, 150, 40, ${(0.34 * night).toFixed(3)})`);
+      g.addColorStop(0.5, `rgba(255, 120, 30, ${(0.16 * night).toFixed(3)})`);
+      g.addColorStop(1, 'rgba(255, 110, 20, 0)');
+      gameCtx.fillStyle = g;
+      gameCtx.fillRect(fx - R, fy - R, R * 2, R * 2);
+    }
+    gameCtx.restore();
+  }
   // Place-names on the ground view, zoom-dependent — last,
   // after the night dim, so they stay readable in the dark.
   drawWorldLabels();
@@ -1410,6 +1488,22 @@ function drawMap(): void {
       mapCtx.fillStyle = '#6b4a2b';
       mapCtx.fillRect(hx - 1, hy - 1, scale + 2, scale + 2);
     }
+    // Campfires: orange dots (lit) or dark dots (out, embers).
+    for (const f of people.firesList()) {
+      const fx = (f.x - ox) * scale;
+      const fy = (f.y - oy) * scale;
+      if (fx < 0 || fx >= tiles * scale || fy < 0 || fy >= tiles * scale) continue;
+      mapCtx.fillStyle = f.lit ? '#ff8c1a' : '#5a4632';
+      mapCtx.fillRect(fx - 1, fy - 1, scale + 2, scale + 2);
+    }
+    // Bones: white dots where people died.
+    for (const b of people.bonesList()) {
+      const bx = (b.x - ox) * scale;
+      const by = (b.y - oy) * scale;
+      if (bx < 0 || bx >= tiles * scale || by < 0 || by >= tiles * scale) continue;
+      mapCtx.fillStyle = '#f0eee1';
+      mapCtx.fillRect(bx - 1, by - 1, scale + 2, scale + 2);
+    }
   }
   // Place-names: continents large at their centroid, areas
   // smaller at their region seed. Each sits on a solid
@@ -1780,10 +1874,59 @@ function planetTileAt(sx: number, sy: number): { x: number; y: number } | null {
 /** A tap on the planet pans the camera to that tile — zoom
  * back in and you land where you tapped. */
 function planetTap(sx: number, sy: number): void {
-  if (zoom >= PLANET_ZOOM) return;
+  if (zoom >= PLANET_ZOOM) {
+    groundTap(sx, sy);
+    return;
+  }
   const t = planetTileAt(sx, sy);
   if (!t) return;
   camera = { x: t.x, y: t.y };
+}
+
+// Tap a person on the ground view to see who they are. A tap
+// on empty ground hides the card.
+const personCard = document.getElementById('person-info') as HTMLDivElement;
+const personNameEl = document.getElementById('person-name') as HTMLHeadingElement;
+const personStateEl = document.getElementById('person-state') as HTMLDivElement;
+const personNeedsEl = document.getElementById('person-needs') as HTMLDivElement;
+const personTraitsEl = document.getElementById('person-traits') as HTMLDivElement;
+const personKnowEl = document.getElementById('person-know') as HTMLDivElement;
+document.getElementById('person-close')?.addEventListener('click', () => {
+  personCard.hidden = true;
+});
+
+function showPersonCard(id: number): void {
+  const d = people.personDetail(id);
+  if (!d) {
+    personCard.hidden = true;
+    return;
+  }
+  const toolName = d.tool === 'none' ? 'bare hands' : d.tool === 'stone' ? 'stone flakes' : 'wooden axe';
+  personNameEl.textContent = `${d.name} — ${d.state}`;
+  personStateEl.textContent = `Site ${d.site + 1} · 🪵 ${d.carried} wood · 🍎 ${d.food} food · 🔧 ${toolName}`;
+  const n = d.needs;
+  personNeedsEl.textContent =
+    `🍗 ${Math.round(n.hunger)} · 💧 ${Math.round(n.thirst)} · ⚡ ${Math.round(n.energy)} · 🌡️ ${Math.round(n.warmth)} · ❤️ ${Math.round(n.health)}`;
+  const t = d.traits;
+  personTraitsEl.textContent =
+    `Curious ${t.curiosity} · Smart ${t.intelligence} · Creative ${t.creativity} · Memory ${t.memory} · Strong ${t.strength} · Social ${t.sociability} · Cooperative ${t.cooperation} · Cautious ${t.caution} · Ambitious ${t.ambition}`;
+  const know = d.knowledge.map((k) => `${k.name}: ${k.levelName}`).join(' · ') || 'Knows nothing yet.';
+  const skills = d.skills.map((s) => `${s.id} Lv${s.level}`).join(' · ');
+  personKnowEl.textContent = `${know} — ${skills}`;
+  personCard.hidden = false;
+}
+
+function groundTap(sx: number, sy: number): void {
+  if (!people.enabled) return;
+  const s = TILE * zoom;
+  const tx = Math.floor(camera.x + (sx - viewW / 2) / s);
+  const ty = Math.floor(camera.y + (sy - viewH / 2) / s);
+  const id = people.personAt(tx, ty);
+  if (id === null) {
+    personCard.hidden = true;
+    return;
+  }
+  showPersonCard(id);
 }
 
 function setGlobeMode(on: boolean): void {
@@ -1911,7 +2054,7 @@ function frame(now: number): void {
   sim.sync(day, camera.x, camera.y);
   // People step on game time: the clock speed drives them,
   // and a paused clock pauses them.
-  people.update(dt, TIME_SPEEDS[timeSpeedIdx], day);
+  people.update(dt, TIME_SPEEDS[timeSpeedIdx], day, minutesOfDay);
   stepKeys(dt);
   // Planet inertia: after a flick the globe keeps spinning
   // and eases to a stop. Frame-rate independent (exponential
@@ -2174,6 +2317,19 @@ function advanceDays(n: number): void {
   people: () => people.peopleList(),
   huts: () => people.hutsList(),
   peopleSites: () => people.siteList(),
+  // Needs, knowledge, tools and fire (Milestones 2–4).
+  personDetail: (id: number) => people.personDetail(id),
+  personAt: (tx: number, ty: number): number | null => people.personAt(tx, ty),
+  fires: () => people.firesList(),
+  bones: () => people.bonesList(),
+  findFoodNear: (x: number, y: number, r: number) => people.findFoodNear(x, y, r),
+  setPersonNeeds: (id: number, patch: Partial<{ hunger: number; thirst: number; energy: number; warmth: number; health: number }>): boolean => people.setPersonNeeds(id, patch),
+  setPersonKnowledge: (id: number, disc: string, level: number): boolean => people.setPersonKnowledge(id, disc, level),
+  setPersonTraits: (id: number, patch: Partial<{ curiosity: number; intelligence: number; creativity: number; memory: number; strength: number; sociability: number; cooperation: number; caution: number; ambition: number }>): boolean => people.setPersonTraits(id, patch),
+  setPersonCarried: (id: number, wood: number, food: number): boolean => people.setPersonCarried(id, wood, food),
+  experimentPerson: (id: number, disc: string) => people.experimentPerson(id, disc),
+  teachPerson: (teacherId: number, learnerId: number, disc: string) => people.teachPerson(teacherId, learnerId, disc),
+  showPersonCard: (id: number): void => showPersonCard(id),
   /** Gliding render positions (probe only). */
   peopleRender: () => people.peopleRender(),
   /** Send a person wandering now (probe only). */

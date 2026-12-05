@@ -2050,6 +2050,437 @@ const URL = 'http://localhost:8903/';
   // Back to rest for the final error check.
   await page.evaluate(() => { window.__lr.setPeopleSpeed(1); window.__lr.setTimeScale(1); });
 
+  // — Milestones 2–4: needs, knowledge, tools, fire. —
+  // People run on game time; the helpers below drive it.
+  const personById = async (id) => page.evaluate((i) => window.__lr.personDetail(i), id);
+  const waitForPerson = async (id, pred, timeoutMs = 20000, stepMs = 200) => {
+    const t0 = Date.now();
+    let last = null;
+    while (Date.now() - t0 < timeoutMs) {
+      last = await personById(id);
+      if (!last) return { found: false, last };
+      if (pred(last)) return { found: true, last, ms: Date.now() - t0 };
+      await sleep(stepMs);
+    }
+    return { found: false, last, ms: Date.now() - t0 };
+  };
+  // Hunger falls over game time (no eating in the window:
+  // the person starts fed enough not to seek food).
+  await page.evaluate(() => { window.__lr.setTimeScale(24); window.__lr.setPeopleSpeed(20); });
+  const hungerProbe = await page.evaluate(() => {
+    const list = window.__lr.people();
+    // Fed enough not to seek food in the window, and carrying
+    // no food — otherwise they eat and hunger rises.
+    return list.find((p) => p.needs.hunger > 40 && p.needs.hunger < 70 && p.food === 0) ?? list[0];
+  });
+  const hunger0 = (await personById(hungerProbe.id)).needs.hunger;
+  await sleep(5000);
+  const hunger1 = (await personById(hungerProbe.id)).needs.hunger;
+  check('a person hunger falls over game time', hunger1 < hunger0, { hunger0: +hunger0.toFixed(1), hunger1: +hunger1.toFixed(1) });
+  // A thirsty person goes to water and drinks.
+  const thirsty = await page.evaluate(() => {
+    const list = window.__lr.people();
+    const p = list[0];
+    window.__lr.setPersonNeeds(p.id, { hunger: 80, thirst: 15, energy: 80, warmth: 80, health: 100 });
+    return p.id;
+  });
+  const drank = await waitForPerson(thirsty, (d) => ['toWater', 'drink'].includes(d.state) || d.needs.thirst > 40, 20000);
+  check('a thirsty person goes to water and drinks', drank.found, { drank });
+  // A hungry person goes to gather food (near food first).
+  const hungryId = await page.evaluate(() => {
+    const sites = window.__lr.peopleSites();
+    for (const s of sites) {
+      const food = window.__lr.findFoodNear(s.x, s.y, 20);
+      if (!food) continue;
+      const p = window.__lr.people().find((q) => q.site === sites.indexOf(s));
+      if (!p) continue;
+      // Stand BESIDE the food, not on it — the gather search
+      // starts at ring 1 around home.
+      window.__lr.directPerson(p.id, food.x + 1, food.y);
+      window.__lr.setPersonNeeds(p.id, { hunger: 15, thirst: 80, energy: 80, warmth: 80, health: 100 });
+      window.__lr.setPersonCarried(p.id, 0, 0);
+      return p.id;
+    }
+    return -1;
+  });
+  let gathered = { found: false };
+  if (hungryId >= 0) {
+    gathered = await waitForPerson(hungryId, (d) => ['toFood', 'gather', 'eat'].includes(d.state) || d.needs.hunger > 40, 25000);
+  }
+  check('a hungry person goes to gather food', hungryId >= 0 && gathered.found, { hungryId, gathered });
+  // A tired person goes home to rest.
+  const tiredId = await page.evaluate(() => {
+    const p = window.__lr.people()[1];
+    window.__lr.setPersonNeeds(p.id, { hunger: 80, thirst: 80, energy: 10, warmth: 80, health: 100 });
+    return p.id;
+  });
+  const rested = await waitForPerson(tiredId, (d) => ['toRest', 'rest'].includes(d.state) || d.needs.energy > 40, 25000);
+  check('a tired person goes home to rest', rested.found, { rested });
+  // Health drops when starved — on an isolated person with
+  // no food or water in reach, so they cannot eat or drink
+  // their way out of it during the window. Speed 1 here: at
+  // speed 20 a person walks ~1200 tiles in 5 seconds and
+  // finds food anywhere.
+  await page.evaluate(() => window.__lr.setPeopleSpeed(1));
+  const isolated = await page.evaluate(() => {
+    const list = window.__lr.people();
+    // Scan for a barren spot: no food within 20, no water
+    // within 24 (stride 4).
+    for (let gy = -120; gy <= 120; gy += 8) {
+      for (let gx = -120; gx <= 120; gx += 8) {
+        if (window.__lr.findFoodNear(gx, gy, 20)) continue;
+        let water = false;
+        for (let y = gy - 24; y <= gy + 24 && !water; y += 4) {
+          for (let x = gx - 24; x <= gx + 24 && !water; x += 4) {
+            const t = window.__lr.tileAt(x, y);
+            if (t === 'water' || t === 'shallow') water = true;
+          }
+        }
+        if (water) continue;
+        const p = list[2];
+        window.__lr.directPerson(p.id, gx, gy);
+        window.__lr.setPersonNeeds(p.id, { hunger: 0, thirst: 0, energy: 80, warmth: 80, health: 80 });
+        return { id: p.id, x: gx, y: gy };
+      }
+    }
+    return null;
+  });
+  let healthDrop = { before: null, after: null };
+  if (isolated) {
+    healthDrop.before = (await personById(isolated.id))?.needs.health;
+    await sleep(5000);
+    healthDrop.after = (await personById(isolated.id))?.needs.health;
+  }
+  check('health drops when a person is starved', isolated !== null && healthDrop.after !== null && healthDrop.after < healthDrop.before, { isolated, healthDrop });
+  // Starvation kills, and leaves bones.
+  let death = { bones: null };
+  if (isolated) {
+    await page.evaluate((id) => window.__lr.setPersonNeeds(id, { hunger: 0, thirst: 0, health: 1 }), isolated.id);
+    const t0 = Date.now();
+    while (Date.now() - t0 < 90000) {
+      death.bones = await page.evaluate(() => window.__lr.bones());
+      if (death.bones.length > 0) break;
+      await sleep(2000);
+    }
+  }
+  check('a starved person dies and leaves bones', isolated !== null && death.bones !== null && death.bones.length >= 1, { death });
+  await page.evaluate(() => window.__lr.setPeopleSpeed(20));
+  // Stone tools, discovered the natural way: a curious
+  // person beside rock observes, experiments, and knaps
+  // flakes — no setup beyond curiosity and a rock.
+  await page.evaluate(() => { window.__lr.setTimeScale(6); window.__lr.setPeopleSpeed(20); });
+  const rockProbe = await page.evaluate(() => {
+    // Find a rock tile anywhere (stride 2), then stand on a
+    // walkable tile beside it — sites are not guaranteed to
+    // sit near mountains.
+    for (let gy = -160; gy <= 160; gy += 2) {
+      for (let gx = -160; gx <= 160; gx += 2) {
+        if (window.__lr.tileAt(gx, gy) !== 'rock') continue;
+        for (const d of [{ x: 1, y: 0 }, { x: -1, y: 0 }, { x: 0, y: 1 }, { x: 0, y: -1 }]) {
+          const ax = gx + d.x;
+          const ay = gy + d.y;
+          const t = window.__lr.tileAt(ax, ay);
+          if (t === 'water' || t === 'shallow') continue;
+          const p = window.__lr.people()[3];
+          window.__lr.directPerson(p.id, ax, ay);
+          window.__lr.setPersonNeeds(p.id, { hunger: 90, thirst: 90, energy: 90, warmth: 80, health: 100 });
+          window.__lr.setPersonTraits(p.id, { curiosity: 95, ambition: 60, caution: 10 });
+          return { id: p.id, rock: { x: gx, y: gy }, at: { x: ax, y: ay } };
+        }
+      }
+    }
+    return null;
+  });
+  let stoneTool = { found: false, last: null };
+  if (rockProbe) {
+    stoneTool = await waitForPerson(rockProbe.id, (d) => d.knowledge.some((k) => k.id === 'stone-cutting' && k.level >= 3) && d.tool === 'stone', 40000, 500);
+  }
+  check('a curious person by rock discovers stone cutting and gets a stone tool', rockProbe !== null && stoneTool.found, { rockProbe, stoneTool: stoneTool.last });
+  // Chopping is faster with a tool: the chops to fell a
+  // tree are 3 bare-handed, 2 with stone flakes, 1 with a
+  // wooden axe. Slow clock so the first chop count is
+  // readable before it ticks down.
+  await page.evaluate(() => { window.__lr.setTimeScale(1); window.__lr.setPeopleSpeed(1); });
+  const chopFor = async (setup) => {
+    const id = await page.evaluate((s) => {
+      const p = window.__lr.people().find((q) => q.id === s.id);
+      window.__lr.setPersonNeeds(p.id, { hunger: 90, thirst: 90, energy: 90, warmth: 80, health: 100 });
+      if (s.tool === 'stone') {
+        window.__lr.setPersonKnowledge(p.id, 'stone-cutting', 1);
+        for (let i = 0; i < 10; i++) {
+          const r = window.__lr.experimentPerson(p.id, 'stone-cutting');
+          if (r && r.success) break;
+        }
+      } else if (s.tool === 'wood') {
+        window.__lr.setPersonKnowledge(p.id, 'stone-cutting', 3);
+        window.__lr.setPersonKnowledge(p.id, 'wooden-tools', 1);
+        window.__lr.setPersonCarried(p.id, 5, 0);
+        for (let i = 0; i < 10; i++) {
+          const r = window.__lr.experimentPerson(p.id, 'wooden-tools');
+          if (r && r.success) break;
+        }
+      }
+      // A reason to chop: fire to learn, with wood in hand.
+      window.__lr.setPersonKnowledge(p.id, 'fire', 1);
+      window.__lr.directPerson(p.id, s.x, s.y);
+      return p.id;
+    }, setup);
+    const seen = await waitForPerson(id, (d) => d.state === 'chop', 15000, 150);
+    return { id, chopLeft: seen.last?.chopLeft, tool: seen.last?.tool, state: seen.last?.state };
+  };
+  const chopSpots = await page.evaluate(() => {
+    // Three people, three trees near their homes — with a
+    // walkable tile beside each tree to stand on.
+    const out = [];
+    for (const p of window.__lr.people().slice(4, 7)) {
+      for (let r = 1; r <= 12; r++) {
+        let done = false;
+        for (let dy = -r; dy <= r && !done; dy++) {
+          for (let dx = -r; dx <= r && !done; dx++) {
+            if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
+            const tx = p.homeX + dx;
+            const ty = p.homeY + dy;
+            if (!window.__lr.treeSpecies(tx, ty)) continue;
+            for (const d of [{ x: 1, y: 0 }, { x: -1, y: 0 }, { x: 0, y: 1 }, { x: 0, y: -1 }]) {
+              const ax = tx + d.x;
+              const ay = ty + d.y;
+              const t = window.__lr.tileAt(ax, ay);
+              if (t === 'water' || t === 'shallow') continue;
+              if (window.__lr.treeSpecies(ax, ay)) continue;
+              out.push({ id: p.id, x: ax, y: ay, tree: { x: tx, y: ty } });
+              done = true;
+              break;
+            }
+          }
+        }
+        if (done) break;
+      }
+    }
+    return out;
+  });
+  let chopNone = null, chopStone = null, chopWood = null;
+  if (chopSpots.length >= 3) {
+    chopNone = await chopFor({ ...chopSpots[0], tool: 'none' });
+    chopStone = await chopFor({ ...chopSpots[1], tool: 'stone' });
+    chopWood = await chopFor({ ...chopSpots[2], tool: 'wood' });
+  }
+  check('chopping is faster with a tool: 3 chops bare-handed, 2 with stone, 1 with a wooden axe',
+    chopNone?.chopLeft === 3 && chopStone?.chopLeft === 2 && chopWood?.chopLeft === 1,
+    { chopNone, chopStone, chopWood });
+  // Fire: built by experiment, glowing at night, and people
+  // gather by it when cold. The glow is measured on the same
+  // ground at night before and after the fire is built.
+  await page.evaluate(() => { window.__lr.setTimeScale(24); window.__lr.setPeopleSpeed(20); });
+  const fireSite = await page.evaluate(() => {
+    const sites = window.__lr.peopleSites();
+    return sites[0];
+  });
+  const warmCount = async () => page.evaluate(() => {
+    const c = document.getElementById('game');
+    const ctx = c.getContext('2d');
+    const d = ctx.getImageData(0, 0, c.width, c.height).data;
+    let warm = 0;
+    for (let i = 0; i < d.length; i += 4) {
+      const r = d[i], g = d[i + 1], b = d[i + 2];
+      if (r > 150 && g > 80 && g < 210 && b < 120) warm++;
+    }
+    return warm;
+  });
+  await page.evaluate((s) => { window.__lr.panTo(s.x, s.y); window.__lr.setZoom(2); window.__lr.setTime(0); window.__lr.pause(); }, fireSite);
+  await sleep(500);
+  const warmBefore = await warmCount();
+  const fireBuilt = await page.evaluate(() => {
+    const p = window.__lr.people().find((q) => q.site === 0);
+    window.__lr.setPersonKnowledge(p.id, 'stone-cutting', 4);
+    window.__lr.setPersonKnowledge(p.id, 'fire', 1);
+    window.__lr.setPersonCarried(p.id, 5, 0);
+    window.__lr.setPersonNeeds(p.id, { hunger: 90, thirst: 90, energy: 90, warmth: 80, health: 100 });
+    let res = null;
+    for (let i = 0; i < 10; i++) {
+      res = window.__lr.experimentPerson(p.id, 'fire');
+      if (res && res.success) break;
+    }
+    return { id: p.id, res, fires: window.__lr.fires() };
+  });
+  await sleep(500);
+  const warmAfter = await warmCount();
+  check('a fire is built at a site by experiment and glows at night',
+    fireBuilt.res?.success === true && fireBuilt.fires.length >= 1 && fireBuilt.fires[0].lit === true && warmAfter > warmBefore + 50,
+    { fireBuilt, warmBefore, warmAfter });
+  // Cold people gather by the lit fire at night.
+  const fireGather = await page.evaluate(() => {
+    const fire = window.__lr.fires()[0];
+    const mates = window.__lr.people().filter((q) => q.site === fire.site).slice(0, 2);
+    for (const m of mates) {
+      window.__lr.directPerson(m.id, fire.x + 2, fire.y);
+      window.__lr.setPersonNeeds(m.id, { hunger: 80, thirst: 80, energy: 80, warmth: 5, health: 100 });
+    }
+    window.__lr.setTime(0);
+    window.__lr.setTimeScale(24);
+    window.__lr.setPeopleSpeed(20);
+    return { fire, mates: mates.map((m) => m.id) };
+  });
+  let gathered2 = { found: false, last: null };
+  for (let i = 0; i < 30; i++) {
+    await sleep(500);
+    gathered2.last = await page.evaluate((f) => {
+      const fire = window.__lr.fires()[0];
+      return window.__lr.people()
+        .filter((q) => q.site === f.site)
+        .map((q) => ({ id: q.id, state: q.state, d: Math.max(Math.abs(q.x - fire.x), Math.abs(q.y - fire.y)) }));
+    }, fireGather);
+    if (gathered2.last.some((q) => (q.state === 'warm' || q.state === 'toFire') && q.d <= 4)) {
+      gathered2.found = true;
+      break;
+    }
+  }
+  check('cold people gather by the lit fire at night', gathered2.found, { fireGather, gathered2: gathered2.last });
+  // Teaching: a Mastered teacher shares stone cutting with a
+  // nearby learner — and nobody across the map learns it.
+  await page.evaluate(() => { window.__lr.setTimeScale(6); window.__lr.setPeopleSpeed(20); });
+  const teachSetup = await page.evaluate(() => {
+    const list = window.__lr.people();
+    const teacher = list.find((q) => q.site === 0);
+    const learner = list.find((q) => q.site === 0 && q.id !== teacher.id);
+    const far = list.find((q) => q.site !== 0);
+    window.__lr.setPersonKnowledge(teacher.id, 'stone-cutting', 5);
+    window.__lr.setPersonTraits(teacher.id, { sociability: 95 });
+    window.__lr.setPersonKnowledge(learner.id, 'stone-cutting', 0);
+    window.__lr.setPersonTraits(learner.id, { memory: 90 });
+    for (const p of [teacher, learner]) {
+      window.__lr.setPersonNeeds(p.id, { hunger: 90, thirst: 90, energy: 90, warmth: 80, health: 100 });
+    }
+    const spot = window.__lr.peopleSites()[0];
+    window.__lr.directPerson(teacher.id, spot.x, spot.y);
+    window.__lr.directPerson(learner.id, spot.x + 1, spot.y);
+    return { teacher: teacher.id, learner: learner.id, far: far.id };
+  });
+  let taught = { found: false, learnerLevel: 0, teacherLevel: 0, farLevel: 0 };
+  for (let i = 0; i < 8; i++) {
+    await sleep(3000);
+    const lv = await page.evaluate((t) => ({
+      learner: window.__lr.personDetail(t.learner)?.knowledge.find((k) => k.id === 'stone-cutting')?.level ?? 0,
+      teacher: window.__lr.personDetail(t.teacher)?.knowledge.find((k) => k.id === 'stone-cutting')?.level ?? 0,
+      far: window.__lr.personDetail(t.far)?.knowledge.find((k) => k.id === 'stone-cutting')?.level ?? 0,
+    }), teachSetup);
+    taught = { found: lv.learner >= 3, learnerLevel: lv.learner, teacherLevel: lv.teacher, farLevel: lv.far };
+    if (taught.found) break;
+    // Keep teacher and learner together while they talk.
+    await page.evaluate((t) => {
+      const spot = window.__lr.peopleSites()[0];
+      window.__lr.directPerson(t.teacher, spot.x, spot.y);
+      window.__lr.directPerson(t.learner, spot.x + 1, spot.y);
+    }, teachSetup);
+  }
+  check('a discovery taught by one NPC appears in a nearby NPC — and not in a far one',
+    taught.found && taught.farLevel === 0, { teachSetup, taught });
+  // Traits differ between people, and affect behaviour: a
+  // high-curiosity person tries experiments sooner than a
+  // low-curiosity one (same rock, same low success chance).
+  const traitSpread = await page.evaluate(() => {
+    const cs = window.__lr.people().map((p) => window.__lr.personDetail(p.id).traits.curiosity);
+    return { distinct: new Set(cs).size, values: cs };
+  });
+  check('traits differ between people', traitSpread.distinct >= 3, { traitSpread });
+  await page.evaluate(() => { window.__lr.setTimeScale(1); window.__lr.setPeopleSpeed(1); });
+  const traitTest = await page.evaluate(() => {
+    const list = window.__lr.people().slice(0, 8);
+    // One rock tile anywhere (stride 4); everyone stands
+    // beside it, close enough to watch it.
+    let rock = null;
+    for (let gy = -160; gy <= 160 && !rock; gy += 4) {
+      for (let gx = -160; gx <= 160 && !rock; gx += 4) {
+        if (window.__lr.tileAt(gx, gy) === 'rock') rock = { x: gx, y: gy };
+      }
+    }
+    if (!rock) return null;
+    const out = { high: [], low: [] };
+    // Eight tiles around the rock — everyone is adjacent to
+    // it, so everyone can watch it.
+    const spots = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, -1], [1, -1], [-1, 1]];
+    list.forEach((p, i) => {
+      const curious = i % 2 === 0;
+      window.__lr.directPerson(p.id, rock.x + spots[i][0], rock.y + spots[i][1]);
+      window.__lr.setPersonNeeds(p.id, { hunger: 90, thirst: 90, energy: 90, warmth: 80, health: 100 });
+      window.__lr.setPersonTraits(p.id, {
+        curiosity: curious ? 95 : 10,
+        intelligence: 10, creativity: 10, ambition: 50, caution: 50,
+      });
+      window.__lr.setPersonKnowledge(p.id, 'stone-cutting', 1);
+      (curious ? out.high : out.low).push(p.id);
+    });
+    return out;
+  });
+  let traitResult = { high: [], low: [] };
+  if (traitTest) {
+    const firstAt = new Map();
+    const t0 = Date.now();
+    while (Date.now() - t0 < 40000) {
+      const counts = await page.evaluate((t) => [...t.high, ...t.low].map((id) => ({ id, n: window.__lr.personDetail(id)?.experimentsAttempted ?? 0 })), traitTest);
+      for (const c of counts) {
+        if (c.n > 0 && !firstAt.has(c.id)) firstAt.set(c.id, Date.now() - t0);
+      }
+      if (firstAt.size >= traitTest.high.length + traitTest.low.length) break;
+      await sleep(500);
+    }
+    const med = (xs) => {
+      const s = [...xs].sort((a, b) => a - b);
+      return s.length ? s[Math.floor(s.length / 2)] : 999999;
+    };
+    traitResult = {
+      high: traitTest.high.map((id) => firstAt.get(id) ?? 999999),
+      low: traitTest.low.map((id) => firstAt.get(id) ?? 999999),
+    };
+    traitResult.highMed = med(traitResult.high);
+    traitResult.lowMed = med(traitResult.low);
+  }
+  check('a high-curiosity person experiments sooner than a low-curiosity one',
+    traitTest !== null && traitResult.highMed < traitResult.lowMed, { traitTest, traitResult });
+  // Tap-to-inspect a person: their name, needs and traits.
+  await page.evaluate(() => { window.__lr.setTimeScale(0); window.__lr.setPeopleSpeed(1); });
+  const inspectPerson = await page.evaluate(() => {
+    const p = window.__lr.people()[0];
+    const r = window.__lr.peopleRender().find((q) => q.id === p.id);
+    const cam = window.__lr.camera();
+    const z = window.__lr.zoom();
+    window.__lr.panTo(r.x, r.y);
+    window.__lr.setZoom(2);
+    return { id: p.id, name: p.name, rx: r.x, ry: r.y };
+  });
+  const cardBefore = await page.evaluate(() => document.getElementById('person-info').hidden);
+  const tapPt = await page.evaluate(() => {
+    const cam = window.__lr.camera();
+    const z = window.__lr.zoom();
+    const vw = 390, vh = 844;
+    return { x: vw / 2, y: vh / 2 };
+  });
+  await page.touchscreen.tap(tapPt.x, tapPt.y);
+  await sleep(400);
+  const card = await page.evaluate(() => ({
+    hidden: document.getElementById('person-info').hidden,
+    name: document.getElementById('person-name').textContent,
+    traits: document.getElementById('person-traits').textContent,
+    needs: document.getElementById('person-needs').textContent,
+  }));
+  check('tapping a person shows their name, needs and traits', !card.hidden && card.name.includes(inspectPerson.name) && card.traits.includes('Curious') && card.needs.includes('🍗'), { inspectPerson, cardBefore, card });
+  // Tapping empty ground hides the card — pick a corner with
+  // no person within 2 tiles of it.
+  const emptyPt = await page.evaluate(() => {
+    const cam = window.__lr.camera();
+    const z = window.__lr.zoom();
+    const vw = 390, vh = 844;
+    for (const [sx, sy] of [[30, 120], [360, 120], [30, 700], [360, 700]]) {
+      const tx = Math.floor(cam.x + (sx - vw / 2) / (32 * z));
+      const ty = Math.floor(cam.y + (sy - vh / 2) / (32 * z));
+      if (window.__lr.personAt(tx, ty) === null) return { x: sx, y: sy };
+    }
+    return { x: 30, y: 120 };
+  });
+  await page.touchscreen.tap(emptyPt.x, emptyPt.y);
+  await sleep(300);
+  const cardHidden = await page.evaluate(() => document.getElementById('person-info').hidden);
+  check('tapping empty ground hides the person card', cardHidden === true, { cardHidden, emptyPt });
+
   check('no page errors', errors.length === 0, { errors });
   const fails = results.filter((r) => !r.ok).length;
   console.log(`\n${results.length - fails}/${results.length} checks passed`);

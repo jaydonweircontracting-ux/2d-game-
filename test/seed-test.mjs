@@ -509,6 +509,135 @@ check('continents and areas exist with non-empty names', conts42.length >= 1 && 
 const chunkNeArea = namePts.every(([x, y]) => names42a.chunkNameAt(x, y) !== names42a.areaNameAt(x, y));
 check('a chunk never shares its area name', chunkNeArea, {});
 
+// — 12. Knowledge: levels, experimentation, teaching, practice. —
+//
+// Same rng sequence = same experiment outcomes; teaching
+// copies knowledge person to person and never goes global;
+// practice climbs Discovered -> Practiced -> Mastered.
+const { build: buildKnow } = require('esbuild');
+await buildKnow({ entryPoints: ['src/knowledge.ts'], bundle: true, format: 'esm', outfile: '/tmp/lr-know-test.mjs', logLevel: 'silent' });
+const K = await import('/tmp/lr-know-test.mjs');
+const rngA = W.mulberry32(7);
+const rngB = W.mulberry32(7);
+const traitsMid = { curiosity: 50, intelligence: 50, creativity: 50, memory: 50, strength: 50, sociability: 50, cooperation: 50, caution: 50, ambition: 50 };
+const kA = new K.Knowledge();
+const kB = new K.Knowledge();
+kA.observe('stone-cutting');
+kB.observe('stone-cutting');
+const attA = kA.attempt('stone-cutting', traitsMid, 0, rngA);
+const attB = kB.attempt('stone-cutting', traitsMid, 0, rngB);
+check('same rng sequence = same experiment outcome', attA.success === attB.success && attA.level === attB.level, { attA, attB });
+const kObs = new K.Knowledge();
+check('observation moves Unknown -> Observed', kObs.observe('stone-cutting') && kObs.levelOf('stone-cutting') === 1, {});
+const kPre = new K.Knowledge();
+kPre.observe('fire');
+const attPre = kPre.attempt('fire', traitsMid, 0, W.mulberry32(1));
+check('an experiment without its prerequisite cannot succeed', attPre.success === false && kPre.levelOf('fire') === 1, { attPre });
+const teacher = new K.Knowledge();
+const learner = new K.Knowledge();
+const bystander = new K.Knowledge();
+teacher.setLevel('stone-cutting', 5);
+const taught = learner.teachFrom(teacher, 'stone-cutting', 90, W.mulberry32(3));
+check('teaching copies a discovery to the learner, not to everyone', taught.taught && learner.levelOf('stone-cutting') === 3 && bystander.levelOf('stone-cutting') === 0, { taught });
+check('a Mastered teacher who teaches becomes Taught', teacher.levelOf('stone-cutting') === 7, { level: teacher.levelOf('stone-cutting') });
+const kPrac = new K.Knowledge();
+kPrac.setLevel('stone-cutting', 3);
+const l4 = kPrac.practice('stone-cutting', 50);
+const l5 = kPrac.practice('stone-cutting', 150);
+check('practice climbs Discovered -> Practiced -> Mastered', l4 === 4 && l5 === 5, { l4, l5 });
+check('skill levels rise 100xp at a time, capped at 5', K.skillLevel(0) === 0 && K.skillLevel(99) === 0 && K.skillLevel(100) === 1 && K.skillLevel(500) === 5 && K.skillLevel(999) === 5, {});
+const tA = K.makeTraits(W.mulberry32(42));
+const tB = K.makeTraits(W.mulberry32(42));
+const tC = K.makeTraits(W.mulberry32(99));
+check('traits are deterministic per seed and differ across seeds', JSON.stringify(tA) === JSON.stringify(tB) && JSON.stringify(tA) !== JSON.stringify(tC), { tA, tC });
+
+// — 13. People: needs, brain and fire, deterministic on fixed dt. —
+//
+// Two People instances on identical stub worlds, driven with
+// the same fixed frame dt, must reach the same state —
+// needs, tools, knowledge, fires, bones. (Real play is
+// dt-driven and varies with frame rate; the sim digest still
+// never touches this module.)
+const { build: buildPeople } = require('esbuild');
+await buildPeople({ entryPoints: ['src/people.ts'], bundle: true, format: 'esm', outfile: '/tmp/lr-people-test.mjs', logLevel: 'silent' });
+const P = await import('/tmp/lr-people-test.mjs');
+function stubWorld(seed) {
+  const removed = new Set();
+  const h = (x, y) => {
+    let v = (Math.imul(x, 374761393) ^ Math.imul(y, 668265263) ^ seed) | 0;
+    v = Math.imul(v ^ (v >>> 13), 1274126177);
+    return (((v ^ (v >>> 16)) >>> 0) % 1000) / 1000;
+  };
+  return {
+    terrainAt(x, y) {
+      if ((x + y) % 37 === 0) return 'water';
+      if (h(x, y) < 0.05) return 'rock';
+      if (h(x, y) < 0.08) return 'snow';
+      return 'grass';
+    },
+    plantAt(x, y) {
+      if (removed.has(`${x},${y}`)) return null;
+      const v = h(x + 500, y + 500);
+      if (v < 0.35) return { kind: 'tree', stage: 'mature', species: 'oak', growth: 1, age: 10, dryDays: 0, deadDays: 0, lifespan: 100 };
+      if (v < 0.45) return { kind: 'bush', stage: 'mature', species: null, growth: 1, age: 10, dryDays: 0, deadDays: 0, lifespan: 100 };
+      if (v < 0.55) return { kind: 'crop', stage: 'mature', species: null, growth: 1, age: 10, dryDays: 0, deadDays: 0, lifespan: 100 };
+      return null;
+    },
+    harvestAt(x, y) {
+      const pl = (() => {
+        if (removed.has(`${x},${y}`)) return null;
+        const v = h(x + 500, y + 500);
+        if (v < 0.35) return { kind: 'tree' };
+        if (v < 0.45) return { kind: 'bush' };
+        if (v < 0.55) return { kind: 'crop' };
+        return null;
+      })();
+      if (!pl) return null;
+      removed.add(`${x},${y}`);
+      if (pl.kind === 'tree') return { wood: 8, food: 0, fibre: 0 };
+      if (pl.kind === 'bush') return { wood: 0, food: 6, fibre: 2 };
+      return { wood: 0, food: 2, fibre: 3 };
+    },
+  };
+}
+function peopleDigest(people) {
+  return JSON.stringify({
+    list: people.peopleList(),
+    fires: people.firesList(),
+    bones: people.bonesList(),
+    details: people.people.map((p) => people.personDetail(p.id)),
+  });
+}
+const ppA = new P.People(42, stubWorld(42), 0, 0, true);
+const ppB = new P.People(42, stubWorld(42), 0, 0, true);
+// 600 frames at 6 game-min/s = 60 game-minutes. A full day
+// (3600 frames at 24 game-min/s) is far too slow as a routine
+// gate: the stub world lets a site fill every ~20 frames, and
+// each site-full spawns a person and walks the tribe 30-80
+// tiles on long BFS paths — measured 63M terrainAt calls by
+// frame 420. Sixty game-minutes still exercises chop, build,
+// gather, learn and a migration or two, deterministically.
+for (let f = 0; f < 600; f++) {
+  ppA.update(1 / 60, 6, 1, 12 * 60);
+  ppB.update(1 / 60, 6, 1, 12 * 60);
+}
+check('same seed + same fixed dt = same people state', peopleDigest(ppA) === peopleDigest(ppB), {
+  people: ppA.people.length,
+  huts: ppA.huts.length,
+  fires: ppA.fires.length,
+});
+const ppC = new P.People(99, stubWorld(99), 0, 0, true);
+const traits42 = ppA.personDetail(0)?.traits;
+const traits99 = ppC.personDetail(0)?.traits;
+check('different seeds = different people traits', JSON.stringify(traits42) !== JSON.stringify(traits99), { traits42, traits99 });
+// Needs fall, health holds while fed: a day of game time at
+// noon leaves hunger/thirst lower and nobody dead.
+const ppD = new P.People(42, stubWorld(42), 0, 0, true);
+const before = ppD.personDetail(0)?.needs;
+for (let f = 0; f < 600; f++) ppD.update(1 / 60, 6, 1, 12 * 60);
+const after = ppD.personDetail(0)?.needs;
+check('needs fall over game time and nobody starves in an hour', after && before && after.hunger < before.hunger && after.thirst < before.thirst && after.health > 90 && ppD.bones.length === 0, { before, after, bones: ppD.bones.length });
+
 const simFails = results.filter((r) => !r.ok).length;
 console.log(`\n${results.length - simFails}/${results.length} seed checks passed (incl. sim)`);
 process.exit(simFails ? 1 : 0);

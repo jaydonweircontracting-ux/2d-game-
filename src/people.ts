@@ -24,13 +24,26 @@
 //   * Huts persist for the session and render on the terrain,
 //     the map and the minimap.
 //
+// Milestones 2–4 (2026-12-05): the people are no longer a
+// fixed chop-and-build loop. One general brain drives them
+// from NEEDS (hunger, thirst, energy, warmth, health), and
+// they learn through the knowledge system (src/knowledge.ts):
+// observation, experimentation, practice, teaching. Chopping
+// wood is now something they do when they need wood — for
+// huts, for tools, for fire — not a permanent assigned job.
+// A person who starves dies and leaves bones.
+//
 // People are NOT in the sim digest: their movement is
 // real-time/dt-based and non-deterministic. The seed test
-// never touches this module.
+// never touches this module. (Drive People with fixed dt
+// inputs and the seeded rng makes a run reproducible — the
+// seed test does exactly that for the needs/knowledge paths.)
 
 import { mulberry32 } from './world';
 import type { Terrain } from './world';
 import type { PlantState } from './sim';
+import { Knowledge, makeTraits, skillLevel, DISCOVERIES } from './knowledge';
+import type { SkillId, Traits } from './knowledge';
 
 /** What people.ts needs from the world — a narrow interface
  * so the module never imports main.ts (which would be a
@@ -41,7 +54,40 @@ export interface PeopleWorld {
   harvestAt(x: number, y: number): { wood: number; food: number; fibre: number } | null;
 }
 
-export type PersonState = 'toTree' | 'chop' | 'toHome' | 'build' | 'idle' | 'walk';
+export type PersonState =
+  | 'toTree'
+  | 'chop'
+  | 'toHome'
+  | 'build'
+  | 'idle'
+  | 'walk'
+  | 'toFood'
+  | 'gather'
+  | 'toWater'
+  | 'drink'
+  | 'eat'
+  | 'toRest'
+  | 'rest'
+  | 'toFire'
+  | 'warm';
+
+/** A person's needs, 0–100. Hunger and thirst fall over
+ * game time; energy falls while active and restores while
+ * resting; warmth falls at night and rises by a fire or in a
+ * hut; health falls when any need is at zero and recovers
+ * when fed, watered and warm. */
+export interface Needs {
+  hunger: number;
+  thirst: number;
+  energy: number;
+  warmth: number;
+  health: number;
+}
+
+/** A tool a person carries: 'stone' is knapped flakes,
+ * 'wood' is a wooden axe (shaped wood + a stone edge). Both
+ * make chopping faster; the axe also cuts plants faster. */
+export type Tool = 'none' | 'stone' | 'wood';
 
 export interface Person {
   id: number;
@@ -80,13 +126,53 @@ export interface Person {
   /** Tree tile being chopped, or the walk destination. */
   target: { x: number; y: number } | null;
   chopLeft: number;
+  gatherLeft: number;
   buildLeft: number;
   carried: number;
+  /** Carried food units (bush berries, wild grain) — eaten,
+   * shared, or cooked by a fire. Separate from wood. */
+  food: number;
   wait: number;
   tunic: string;
   /** Game-minutes until this person's next step (staggered
    * per person, so they do not all move in lockstep). */
   timer: number;
+  /** Needs, traits, skills and knowledge (Milestones 2–3). */
+  needs: Needs;
+  traits: Traits;
+  skills: Record<SkillId, number>;
+  knowledge: Knowledge;
+  tool: Tool;
+  /** Observation progress toward the discovery this person
+   * is currently watching (rock, wood in hand, ...). */
+  observeProg: number;
+  /** Cooked meals eaten (cooking is learned by doing). */
+  cookedMeals: number;
+  /** Natural experiment attempts (probe: traits affect this). */
+  experimentsAttempted: number;
+  /** Successful lessons taught to others. */
+  teaches: number;
+}
+
+/** A campfire at a site: built from 5 wood by someone who
+ * knows fire, it burns fuel (1 per game-hour while lit),
+ * gives light at night, warms people near it, and cooks
+ * food eaten beside it. */
+export interface Fire {
+  id: number;
+  x: number;
+  y: number;
+  site: number;
+  fuel: number;
+  lit: boolean;
+}
+
+/** Bones left where a person died of hunger, thirst or cold. */
+export interface Bones {
+  x: number;
+  y: number;
+  name: string;
+  day: number;
 }
 
 export interface Hut {
@@ -121,11 +207,48 @@ export const HOME_RADIUS = 12;
 export const MAX_CARRY = 20;
 /** Game-minutes per step (one tile) at speed 1. */
 export const STEP_MINUTES = 2;
-const CHOPS_PER_TREE = 3;
 const BUILD_STEPS = 3;
 const TRAIL_GAIN = 0.05;
 const TRAIL_SHOW = 0.3;
 const TRAIL_DECAY = 0.95;
+
+// — Needs: rates per game-hour. Hunger empties in ~33h, thirst
+// in ~25h, energy in ~33h of activity; a night chills an
+// unprotected person most of the way to freezing. —
+const HUNGER_PER_HOUR = 3;
+const THIRST_PER_HOUR = 4;
+const ENERGY_PER_HOUR = 3;
+const REST_ENERGY_PER_HOUR = 15;
+const WARMTH_NIGHT_PER_HOUR = 8;
+const WARMTH_SNOW_NIGHT_PER_HOUR = 14;
+const WARMTH_DAY_PER_HOUR = 4;
+const FIRE_WARM_PER_HOUR = 45;
+const HUT_WARM_PER_HOUR = 20;
+const OPEN_REST_WARM_PER_HOUR = 5;
+const HEALTH_STARVE_PER_HOUR = 3;
+const HEALTH_FREEZE_PER_HOUR = 2;
+const HEALTH_HEAL_PER_HOUR = 2;
+// A meal restores this much hunger raw; cooked (by a fire)
+// restores twice as much, plus a cooking-skill bonus.
+const MEAL_HUNGER = 30;
+const DRINK_THIRST = 70;
+// How far a hungry person walks for food, and a thirsty one
+// for water.
+const FOOD_RADIUS = 20;
+const WATER_RADIUS = 24;
+// A campfire costs this much wood, starts with this much
+// fuel, burns 1/hour, and holds at most this much.
+const FIRE_WOOD = 5;
+const FIRE_FUEL_START = 20;
+const FIRE_FUEL_MAX = 30;
+const FIRE_REFUEL_WOOD = 2;
+const FIRE_REFUEL_FUEL = 10;
+const FIRE_RELIGHT_WOOD = 2;
+// Chops to fell a tree by tool: bare hands 3, stone flakes 2,
+// wooden axe 1. This is the measurable benefit of a tool.
+const CHOPS_BY_TOOL: Record<Tool, number> = { none: 3, stone: 2, wood: 1 };
+// Steps to gather a bush/crop by tool (the axe cuts faster).
+const GATHER_STEPS_BY_TOOL: Record<Tool, number> = { none: 2, stone: 2, wood: 1 };
 
 const key = (x: number, y: number): string => `${x},${y}`;
 
@@ -142,13 +265,20 @@ export class People {
   version = 0;
   people: Person[] = [];
   huts: Hut[] = [];
+  fires: Fire[] = [];
+  bones: Bones[] = [];
   /** Tile key -> wear 0..1. */
   private trails = new Map<string, number>();
   private claimed = new Map<string, number>();
   private sites: Array<{ x: number; y: number }> = [];
   private nextPerson = 0;
   private nextHut = 0;
+  private nextFire = 0;
   private lastDay = 1;
+  /** Game-minutes accumulated toward the next fire-fuel burn. */
+  private fireClock = 0;
+  /** Minutes of day the last update saw (for night chill). */
+  private minutesOfDay = 12 * 60;
 
   constructor(seed: number, world: PeopleWorld, startX: number, startY: number, enabled: boolean) {
     this.seed = seed;
@@ -205,11 +335,24 @@ export class People {
       pathI: 0,
       target: null,
       chopLeft: 0,
+      gatherLeft: 0,
       buildLeft: 0,
       carried: 0,
+      food: 0,
       wait: 0,
       tunic: TUNICS[id % TUNICS.length],
       timer: (id % 5) * (STEP_MINUTES / 5),
+      // Needs start fed, watered, rested and warm — people
+      // arrive as settlers, not as the starving.
+      needs: { hunger: 70, thirst: 70, energy: 90, warmth: 80, health: 100 },
+      traits: makeTraits(mulberry32(this.seed ^ (id * 40503 + 7))),
+      skills: { gathering: 0, woodworking: 0, toolmaking: 0, cooking: 0 },
+      knowledge: new Knowledge(),
+      tool: 'none',
+      observeProg: 0,
+      cookedMeals: 0,
+      experimentsAttempted: 0,
+      teaches: 0,
     };
     this.people.push(p);
     return p;
@@ -230,8 +373,11 @@ export class People {
 
   /** A camp site: walkable ground, trees within 6 tiles and
    * water within 12 — people settle where they can chop and
-   * drink. Deterministic from the seed. */
+   * drink. Food (bushes, wild grain) within 12 is preferred
+   * but not required: a site without it still settles, and
+   * the hungry walk farther. Deterministic from the seed. */
   private findSite(cx: number, cy: number, minR: number, maxR: number): { x: number; y: number } | null {
+    let fallback: { x: number; y: number } | null = null;
     for (let tries = 0; tries < 24; tries++) {
       const angle = this.rng() * Math.PI * 2;
       const dist = minR + this.rng() * (maxR - minR);
@@ -258,7 +404,27 @@ export class People {
         }
       }
       if (!water) continue;
-      return { x, y };
+      if (!fallback) fallback = { x, y };
+      // Food within 12 (stride 2): berries or wild grain.
+      if (this.findFoodNear(x, y, 12)) return { x, y };
+    }
+    return fallback;
+  }
+
+  /** Nearest edible plant (berry bush or wild-grain crop,
+   * growing or mature) within r tiles of (x, y), or null.
+   * Ring scan, nearest first. */
+  findFoodNear(x: number, y: number, r: number): { x: number; y: number } | null {
+    for (let rad = 1; rad <= r; rad++) {
+      for (let dy = -rad; dy <= rad; dy++) {
+        for (let dx = -rad; dx <= rad; dx++) {
+          if (Math.max(Math.abs(dx), Math.abs(dy)) !== rad) continue;
+          const pl = this.w.plantAt(x + dx, y + dy);
+          if (!pl || (pl.kind !== 'bush' && pl.kind !== 'crop')) continue;
+          if (pl.stage === 'seed' || pl.stage === 'dead') continue;
+          return { x: x + dx, y: y + dy };
+        }
+      }
     }
     return null;
   }
@@ -281,6 +447,7 @@ export class People {
     const t = this.w.terrainAt(x, y);
     if (t === 'water' || t === 'shallow' || t === 'tree') return false;
     if (this.huts.some((h) => h.x === x && h.y === y)) return false;
+    if (this.fires.some((f) => f.x === x && f.y === y)) return false;
     return true;
   }
 
@@ -332,11 +499,21 @@ export class People {
   /** Advance the people by real dt at the current clock speed
    * (game-minutes per real second). A paused clock pauses the
    * people. Called once per frame from main.ts. */
-  update(dt: number, gameMinutesPerSecond: number, day: number): void {
+  update(dt: number, gameMinutesPerSecond: number, day: number, minutesOfDay: number): void {
     if (!this.enabled) return;
+    this.minutesOfDay = minutesOfDay;
     if (day !== this.lastDay) {
       this.lastDay = day;
       this.decayTrails();
+    }
+    // Campfires burn on game time: 1 fuel per game-hour while
+    // lit, even if nobody is standing by them.
+    if (gameMinutesPerSecond > 0) {
+      this.fireClock += dt * gameMinutesPerSecond;
+      while (this.fireClock >= 60) {
+        this.fireClock -= 60;
+        this.burnFires();
+      }
     }
     // The render glide runs on REAL time, before the paused
     // check below: when the clock pauses mid-step, figures
@@ -372,6 +549,28 @@ export class People {
   }
 
   private step(p: Person): void {
+    // Needs tick first: every step is STEP_MINUTES of game
+    // time (divided by the probe speed multiplier), so decay
+    // is per game-minute and independent of step rate.
+    const mins = STEP_MINUTES / (this.speedMul * p.speed);
+    this.decayNeeds(p, mins);
+    if (p.needs.health <= 0) {
+      this.die(p);
+      return;
+    }
+    // A critical need interrupts whatever the person is
+    // doing — a starving woodcutter drops the axe and goes
+    // to eat. (The check skips states that already serve
+    // the need, so a person walking to water is not
+    // interrupted for thirst.)
+    if (this.criticalNeed(p) && !this.addressing(p)) {
+      if (p.target) this.claimed.delete(key(p.target.x, p.target.y));
+      p.target = null;
+      p.path = [];
+      p.pathI = 0;
+      this.decide(p);
+      return;
+    }
     // Following a path: one tile per step.
     if (p.pathI < p.path.length) {
       const next = p.path[p.pathI++];
@@ -406,16 +605,69 @@ export class People {
         if (p.buildLeft <= 0) this.finishBuild(p);
         break;
       }
+      case 'toFood': {
+        this.pickFood(p);
+        break;
+      }
+      case 'gather': {
+        p.gatherLeft--;
+        if (p.gatherLeft <= 0) this.finishGather(p);
+        break;
+      }
+      case 'toWater': {
+        if (!this.pickWater(p)) {
+          p.state = 'idle';
+          p.wait = 8;
+        }
+        break;
+      }
+      case 'drink': {
+        p.needs.thirst = Math.min(100, p.needs.thirst + DRINK_THIRST);
+        this.decide(p);
+        break;
+      }
+      case 'eat': {
+        this.eatMeal(p);
+        this.decide(p);
+        break;
+      }
+      case 'toRest': {
+        // Already at the doorstep (no path to follow).
+        p.state = 'rest';
+        break;
+      }
+      case 'rest': {
+        if (p.needs.energy >= 95) {
+          this.decide(p);
+        } else if (this.rng() < 0.1) {
+          // Asleep, mostly: look around now and then.
+          p.facingX = this.rng() < 0.5 ? 1 : -1;
+        }
+        break;
+      }
+      case 'toFire': {
+        // Already at the fire (no path to follow).
+        this.arriveFire(p);
+        break;
+      }
+      case 'warm': {
+        // Refuel a low fire while warming, if carrying wood.
+        const fire = this.fireAt(p.x, p.y, 3);
+        if (fire && fire.lit && fire.fuel < 15 && p.carried >= FIRE_REFUEL_WOOD) {
+          p.carried -= FIRE_REFUEL_WOOD;
+          fire.fuel = Math.min(FIRE_FUEL_MAX, fire.fuel + FIRE_REFUEL_FUEL);
+        }
+        if (p.needs.warmth >= 80) this.decide(p);
+        break;
+      }
       case 'idle': {
         if (p.wait > 0) {
           p.wait--;
           // Standing around: look around now and then, like
           // a person watching the site, not a statue.
           if (this.rng() < 0.3) p.facingX = this.rng() < 0.5 ? 1 : -1;
-        } else if (this.rng() < 0.45) {
-          this.wander(p);
         } else {
-          p.state = 'toTree';
+          this.decide(p);
         }
         break;
       }
@@ -427,16 +679,516 @@ export class People {
     }
   }
 
+  // — Needs (Milestone 2) —
+
+  private clampNeed(v: number): number {
+    return Math.max(0, Math.min(100, v));
+  }
+
+  private isNight(): boolean {
+    return this.minutesOfDay < 6 * 60 || this.minutesOfDay >= 18 * 60;
+  }
+
+  /** Tick the needs by `mins` game-minutes. */
+  private decayNeeds(p: Person, mins: number): void {
+    const h = mins / 60;
+    const n = p.needs;
+    n.hunger = this.clampNeed(n.hunger - HUNGER_PER_HOUR * h);
+    n.thirst = this.clampNeed(n.thirst - THIRST_PER_HOUR * h);
+    if (p.state === 'rest') n.energy = this.clampNeed(n.energy + REST_ENERGY_PER_HOUR * h);
+    else n.energy = this.clampNeed(n.energy - ENERGY_PER_HOUR * h);
+    let warmRate: number;
+    if (p.state === 'warm') {
+      // Warmth comes from a LIT fire beside you — sitting by
+      // cold stones does almost nothing.
+      const f = this.fireAt(p.x, p.y, 2);
+      warmRate = f && f.lit ? FIRE_WARM_PER_HOUR : 2;
+    } else if (p.state === 'rest') warmRate = this.sheltered(p) ? HUT_WARM_PER_HOUR : OPEN_REST_WARM_PER_HOUR;
+    else if (this.isNight()) warmRate = -(this.w.terrainAt(p.x, p.y) === 'snow' ? WARMTH_SNOW_NIGHT_PER_HOUR : WARMTH_NIGHT_PER_HOUR);
+    else warmRate = WARMTH_DAY_PER_HOUR;
+    n.warmth = this.clampNeed(n.warmth + warmRate * h);
+    let healthRate = 0;
+    if (n.hunger <= 0) healthRate -= HEALTH_STARVE_PER_HOUR;
+    if (n.thirst <= 0) healthRate -= HEALTH_STARVE_PER_HOUR;
+    if (n.warmth <= 0) healthRate -= HEALTH_FREEZE_PER_HOUR;
+    if (healthRate === 0 && n.hunger > 50 && n.thirst > 50 && n.warmth > 30) {
+      healthRate = HEALTH_HEAL_PER_HOUR;
+    }
+    n.health = this.clampNeed(n.health + healthRate * h);
+  }
+
+  /** A hut within 2 tiles: sheltered rest, warmer than the open. */
+  private sheltered(p: Person): boolean {
+    return this.huts.some((ht) => Math.max(Math.abs(ht.x - p.x), Math.abs(ht.y - p.y)) <= 2);
+  }
+
+  /** The most urgent unmet need, or null. Thirst first —
+   * dehydration kills fastest — then hunger, warmth, energy. */
+  private criticalNeed(p: Person): 'thirst' | 'hunger' | 'warmth' | 'energy' | null {
+    if (p.needs.thirst < 10) return 'thirst';
+    if (p.needs.hunger < 10) return 'hunger';
+    if (p.needs.warmth < 10) return 'warmth';
+    if (p.needs.energy < 5) return 'energy';
+    return null;
+  }
+
+  /** Is the person's current state already serving the
+   * critical need? A person walking to water is not
+   * interrupted for thirst. */
+  private addressing(p: Person): boolean {
+    const need = this.criticalNeed(p);
+    if (!need) return true;
+    if (need === 'thirst') return p.state === 'toWater' || p.state === 'drink';
+    if (need === 'hunger') return p.state === 'toFood' || p.state === 'gather' || p.state === 'eat';
+    if (need === 'warmth') return p.state === 'toFire' || p.state === 'warm' || p.state === 'toRest' || p.state === 'rest';
+    return p.state === 'toRest' || p.state === 'rest';
+  }
+
+  /** Starved, dehydrated or frozen: the person dies where
+   * they stand and leaves bones. Their wood and food go
+   * with them — there is no ground-pile system yet. */
+  private die(p: Person): void {
+    if (p.target) this.claimed.delete(key(p.target.x, p.target.y));
+    this.bones.push({ x: p.x, y: p.y, name: p.name, day: this.lastDay });
+    this.people = this.people.filter((q) => q !== p);
+    this.version++;
+  }
+
+  // — The brain: one general decision engine (Milestone 2) —
+
+  /** Pick what to do next, by urgency: eat what you carry,
+   * drink, eat, warm up, rest, keep the fire fed, work for
+   * wood, learn, live. */
+  private decide(p: Person): void {
+    // Social first: teaching and sharing happen when people
+    // are together — before anyone wanders off to work.
+    if (this.social(p)) return;
+    // Eat what you carry before walking anywhere.
+    if (p.food > 0 && p.needs.hunger < 70) {
+      p.state = 'eat';
+      return;
+    }
+    if (p.needs.thirst < 25) {
+      if (this.goDrink(p)) return;
+    }
+    if (p.needs.hunger < 30) {
+      if (this.goGather(p)) return;
+    }
+    if (p.needs.warmth < 25) {
+      if (this.goFire(p)) return;
+      this.goRest(p);
+      return;
+    }
+    if (p.needs.energy < 25) {
+      this.goRest(p);
+      return;
+    }
+    // Keep the fire fed if I carry wood.
+    const fire = this.fireAtSite(p.site);
+    if (fire && fire.lit && fire.fuel < 12 && p.carried >= FIRE_REFUEL_WOOD) {
+      if (this.goFire(p)) return;
+    }
+    // Work: wood is needed for huts, for experiments, and
+    // to feed the fire — chop when any of those is open.
+    if (this.hutsAt(p.site) < HUTS_PER_SITE || this.needsWood(p) || (fire && fire.lit && fire.fuel < 12)) {
+      this.pickTree(p);
+      return;
+    }
+    // Learn: observe or experiment while idle.
+    if (this.tryLearn(p)) return;
+    // Live: drift off, or stand and watch the site.
+    if (this.rng() < 0.45) {
+      if (!this.wander(p)) {
+        p.state = 'idle';
+        p.wait = 4;
+      }
+    } else {
+      p.state = 'idle';
+      p.wait = 4;
+    }
+  }
+
+  /** Does this person need wood for a pending experiment?
+   * Fire takes 5 wood to try, wooden tools 2 — and the
+   * observation that starts either one needs the wood in
+   * hand first. */
+  private needsWood(p: Person): boolean {
+    const sc = p.knowledge.levelOf('stone-cutting');
+    const wt = p.knowledge.levelOf('wooden-tools');
+    const fr = p.knowledge.levelOf('fire');
+    if (fr >= 1 && fr <= 2 && p.carried < FIRE_WOOD) return true;
+    if (wt >= 1 && wt <= 2 && p.carried < 2) return true;
+    if (sc >= 4 && fr === 0 && p.carried < FIRE_WOOD) return true;
+    if (sc >= 3 && wt === 0 && p.carried < 2) return true;
+    return false;
+  }
+
+  /** Teaching and sharing with a neighbour within 3 tiles.
+   * Returns true if the person stays put for it. */
+  private social(p: Person): boolean {
+    const nb = this.people.find(
+      (q) => q !== p && Math.max(Math.abs(q.x - p.x), Math.abs(q.y - p.y)) <= 3,
+    );
+    if (!nb) return false;
+    // Share food with a hungry neighbour (cooperation).
+    if (p.food >= 2 && nb.needs.hunger < 20 && p.traits.cooperation >= 40 && this.rng() < p.traits.cooperation / 200) {
+      p.food -= 1;
+      nb.food += 1;
+      p.state = 'idle';
+      p.wait = 2;
+      return true;
+    }
+    // Teach something I know well (sociability). Only one
+    // lesson per decision — teaching takes a moment.
+    if (this.rng() < (p.traits.sociability / 100) * 0.5) {
+      for (const def of DISCOVERIES) {
+        const mine = p.knowledge.levelOf(def.id);
+        if (mine < def.teachMin) continue;
+        if (nb.knowledge.levelOf(def.id) >= Math.min(def.teachGives, mine - 1)) continue;
+        const res = nb.knowledge.teachFrom(p.knowledge, def.id, nb.traits.memory, this.rng);
+        if (res.taught) {
+          p.teaches++;
+          p.state = 'idle';
+          p.wait = 2;
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /** Walk to water and drink. Finds the nearest water tile
+   * within WATER_RADIUS of home and an approach tile beside
+   * it. Returns false if there is no water in reach. */
+  private goDrink(p: Person): boolean {
+    for (let r = 1; r <= WATER_RADIUS; r++) {
+      for (let dy = -r; dy <= r; dy++) {
+        for (let dx = -r; dx <= r; dx++) {
+          if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
+          const wx = p.homeX + dx;
+          const wy = p.homeY + dy;
+          const t = this.w.terrainAt(wx, wy);
+          if (t !== 'water' && t !== 'shallow') continue;
+          // An approach tile beside the water.
+          const dirs = [{ x: 1, y: 0 }, { x: -1, y: 0 }, { x: 0, y: 1 }, { x: 0, y: -1 }];
+          for (const d of dirs) {
+            const ax = wx + d.x;
+            const ay = wy + d.y;
+            if (!this.walkable(ax, ay)) continue;
+            const path = this.findPath({ x: p.x, y: p.y }, { x: ax, y: ay });
+            if (!path) continue;
+            p.target = { x: ax, y: ay };
+            p.path = path;
+            p.pathI = 0;
+            p.state = 'toWater';
+            if (path.length === 0) p.state = 'drink';
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  }
+
+  /** Walk to the nearest edible plant and gather it. */
+  private goGather(p: Person): boolean {
+    const found = this.findFoodNear(p.homeX, p.homeY, FOOD_RADIUS);
+    if (!found) return false;
+    const dirs = [{ x: 1, y: 0 }, { x: -1, y: 0 }, { x: 0, y: 1 }, { x: 0, y: -1 }];
+    for (let i = dirs.length - 1; i > 0; i--) {
+      const j = Math.floor(this.rng() * (i + 1));
+      [dirs[i], dirs[j]] = [dirs[j], dirs[i]];
+    }
+    for (const d of dirs) {
+      const ax = found.x + d.x;
+      const ay = found.y + d.y;
+      if (!this.walkable(ax, ay)) continue;
+      const path = this.findPath({ x: p.x, y: p.y }, { x: ax, y: ay });
+      if (!path) continue;
+      p.target = { x: found.x, y: found.y };
+      p.path = path;
+      p.pathI = 0;
+      p.state = 'toFood';
+      if (path.length === 0) {
+        p.state = 'gather';
+        p.gatherLeft = GATHER_STEPS_BY_TOOL[p.tool];
+      }
+      return true;
+    }
+    return false;
+  }
+
+  /** Walk home to the doorstep and rest. */
+  private goRest(p: Person): void {
+    const path = this.findPath({ x: p.x, y: p.y }, { x: p.doorX, y: p.doorY });
+    p.target = { x: p.doorX, y: p.doorY };
+    p.path = path ?? [];
+    p.pathI = 0;
+    p.state = 'toRest';
+    if (p.path.length === 0) p.state = 'rest';
+  }
+
+  /** Walk to the site's fire and warm up (or relight it, or
+   * feed it). Returns false if there is no fire at the site,
+   * or if it is out and this person cannot relight it. */
+  private goFire(p: Person): boolean {
+    const fire = this.fireAtSite(p.site);
+    if (!fire) return false;
+    if (!fire.lit && !(p.knowledge.levelOf('fire') >= 3 && p.carried >= FIRE_RELIGHT_WOOD)) return false;
+    const dirs = [{ x: 1, y: 0 }, { x: -1, y: 0 }, { x: 0, y: 1 }, { x: 0, y: -1 }];
+    for (let i = dirs.length - 1; i > 0; i--) {
+      const j = Math.floor(this.rng() * (i + 1));
+      [dirs[i], dirs[j]] = [dirs[j], dirs[i]];
+    }
+    for (const d of dirs) {
+      const ax = fire.x + d.x;
+      const ay = fire.y + d.y;
+      if (!this.walkable(ax, ay)) continue;
+      const path = this.findPath({ x: p.x, y: p.y }, { x: ax, y: ay });
+      if (!path) continue;
+      p.target = { x: ax, y: ay };
+      p.path = path;
+      p.pathI = 0;
+      p.state = 'toFire';
+      if (path.length === 0) this.arriveFire(p);
+      return true;
+    }
+    return false;
+  }
+
+  /** Arrived at the fire: relight it if it went out and I
+   * know fire and carry wood, then warm up beside it. */
+  private arriveFire(p: Person): void {
+    const fire = this.fireAt(p.x, p.y, 2);
+    if (fire && !fire.lit && p.knowledge.levelOf('fire') >= 3 && p.carried >= FIRE_RELIGHT_WOOD) {
+      p.carried -= FIRE_RELIGHT_WOOD;
+      fire.lit = true;
+      fire.fuel = 10;
+      this.version++;
+    }
+    p.state = 'warm';
+  }
+
+  /** A lit fire within r tiles of (x, y), or null. */
+  private fireAt(x: number, y: number, r: number): Fire | null {
+    for (const f of this.fires) {
+      if (Math.max(Math.abs(f.x - x), Math.abs(f.y - y)) <= r) return f;
+    }
+    return null;
+  }
+
+  private fireAtSite(site: number): Fire | null {
+    return this.fires.find((f) => f.site === site) ?? null;
+  }
+
+  /** Eat one carried food unit. Beside a lit fire the meal
+   * is cooked: twice the hunger, and cooking is learned by
+   * doing (3 cooked meals to discover it, then practice). */
+  private eatMeal(p: Person): void {
+    if (p.food <= 0) return;
+    p.food -= 1;
+    const nearFire = this.fireAt(p.x, p.y, 1);
+    const cooked = !!nearFire && nearFire.lit;
+    if (cooked) {
+      const mult = 2 + skillLevel(p.skills.cooking) * 0.1;
+      p.needs.hunger = this.clampNeed(p.needs.hunger + MEAL_HUNGER * mult);
+      p.cookedMeals++;
+      p.skills.cooking += 5;
+      if (p.knowledge.levelOf('cooking') === 0) p.knowledge.observe('cooking');
+      else if (p.cookedMeals >= 3 && p.knowledge.levelOf('cooking') < 3) p.knowledge.setLevel('cooking', 3);
+      else p.knowledge.practice('cooking', 5);
+    } else {
+      p.needs.hunger = this.clampNeed(p.needs.hunger + MEAL_HUNGER);
+    }
+  }
+
+  // — Learning: observation and experimentation (Milestone 3) —
+
+  /** How often this person tries an experiment, per
+   * decision: curious, ambitious people try; cautious people
+   * hold back. */
+  private experimentRate(p: Person): number {
+    return Math.max(
+      0.05,
+      ((p.traits.curiosity + p.traits.ambition) / 200) * (1 - p.traits.caution / 200),
+    );
+  }
+
+  /** Is any tile adjacent to the person this terrain? */
+  private adjacentTerrain(p: Person, t: Terrain): boolean {
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        if (dx === 0 && dy === 0) continue;
+        if (this.w.terrainAt(p.x + dx, p.y + dy) === t) return true;
+      }
+    }
+    return false;
+  }
+
+  /** Chops to fell a tree with this person's tool. */
+  private chopsFor(p: Person): number {
+    return CHOPS_BY_TOOL[p.tool];
+  }
+
+  /** Wood this person can carry (strength helps). */
+  private carryCap(p: Person): number {
+    return MAX_CARRY + Math.floor(p.traits.strength / 25);
+  }
+
+  /** Observe or experiment while idle. Returns true if the
+   * person stays put learning — they linger at the rock, or
+   * with wood in hand, trying things, instead of walking
+   * off to chop. */
+  private tryLearn(p: Person): boolean {
+    const sc = p.knowledge.levelOf('stone-cutting');
+    const nearRock = this.adjacentTerrain(p, 'rock');
+    // Stone cutting: notice sharp stones, then knap them.
+    if (nearRock && sc === 0) {
+      p.observeProg++;
+      if (p.observeProg >= this.observeThreshold(p)) {
+        p.knowledge.observe('stone-cutting');
+        p.observeProg = 0;
+      }
+      p.state = 'idle';
+      p.wait = 1;
+      return true;
+    }
+    if (nearRock && (sc === 1 || sc === 2)) {
+      if (this.rng() < this.experimentRate(p)) this.runExperiment(p, 'stone-cutting');
+      p.state = 'idle';
+      p.wait = 1;
+      return true;
+    }
+    // Wooden tools: carrying wood, knowing stone-cutting.
+    const wt = p.knowledge.levelOf('wooden-tools');
+    if (p.carried >= 2 && sc >= 3 && wt === 0) {
+      p.observeProg++;
+      if (p.observeProg >= this.observeThreshold(p)) {
+        p.knowledge.observe('wooden-tools');
+        p.observeProg = 0;
+      }
+      p.state = 'idle';
+      p.wait = 1;
+      return true;
+    }
+    if (p.carried >= 2 && wt >= 1 && wt <= 2) {
+      if (this.rng() < this.experimentRate(p)) this.runExperiment(p, 'wooden-tools');
+      p.state = 'idle';
+      p.wait = 1;
+      return true;
+    }
+    // Fire: carrying wood, stone-cutting practiced.
+    const fr = p.knowledge.levelOf('fire');
+    if (p.carried >= FIRE_WOOD && sc >= 4 && fr === 0) {
+      p.observeProg++;
+      if (p.observeProg >= this.observeThreshold(p)) {
+        p.knowledge.observe('fire');
+        p.observeProg = 0;
+      }
+      p.state = 'idle';
+      p.wait = 1;
+      return true;
+    }
+    if (p.carried >= FIRE_WOOD && fr >= 1 && fr <= 2) {
+      if (this.rng() < this.experimentRate(p)) this.runExperiment(p, 'fire');
+      p.state = 'idle';
+      p.wait = 1;
+      return true;
+    }
+    return false;
+  }
+
+  /** Steps of watching before an observation lands: curious
+   * people notice faster (3 steps) than incurious ones (9). */
+  private observeThreshold(p: Person): number {
+    return Math.max(3, 10 - Math.floor(p.traits.curiosity / 15));
+  }
+
+  /** One real experiment attempt. Success grants the thing:
+   * stone flakes (tool), a wooden axe (tool, costs 2 wood),
+   * or a campfire at the site (costs 5 wood). Failure still
+   * teaches toolmaking a little. */
+  private runExperiment(p: Person, disc: string): { success: boolean; level: number } {
+    const res = p.knowledge.attempt(disc, p.traits, skillLevel(p.skills.toolmaking), this.rng);
+    p.experimentsAttempted++;
+    p.skills.toolmaking += 5;
+    if (!res.success) return res;
+    if (disc === 'stone-cutting') {
+      p.tool = 'stone';
+      p.knowledge.practice('stone-cutting', 10);
+    } else if (disc === 'wooden-tools') {
+      p.tool = 'wood';
+      p.carried = Math.max(0, p.carried - 2);
+      p.skills.toolmaking += 10;
+      p.knowledge.practice('wooden-tools', 10);
+    } else if (disc === 'fire') {
+      this.buildFire(p);
+      p.knowledge.practice('fire', 10);
+    }
+    return res;
+  }
+
+  /** Build a campfire near the site centre (5 wood). */
+  private buildFire(p: Person): void {
+    if (p.carried < FIRE_WOOD) return;
+    for (let r = 1; r <= 3; r++) {
+      for (let dy = -r; dy <= r; dy++) {
+        for (let dx = -r; dx <= r; dx++) {
+          if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
+          const x = p.homeX + dx;
+          const y = p.homeY + dy;
+          if (!this.walkable(x, y)) continue;
+          p.carried -= FIRE_WOOD;
+          this.fires.push({ id: this.nextFire++, x, y, site: p.site, fuel: FIRE_FUEL_START, lit: true });
+          this.version++;
+          return;
+        }
+      }
+    }
+  }
+
+  /** Campfires burn 1 fuel per game-hour while lit; at 0
+   * the fire goes out (embers — someone who knows fire can
+   * relight it with wood). */
+  private burnFires(): void {
+    for (const f of this.fires) {
+      if (!f.lit) continue;
+      f.fuel -= 1;
+      if (f.fuel <= 0) {
+        f.fuel = 0;
+        f.lit = false;
+        this.version++;
+      }
+    }
+  }
+
   private arrive(p: Person): void {
     switch (p.state) {
       case 'toTree': {
         // Beside the tree: start chopping.
         p.state = 'chop';
-        p.chopLeft = CHOPS_PER_TREE;
+        p.chopLeft = this.chopsFor(p);
         break;
       }
       case 'toHome': {
         this.arriveHome(p);
+        break;
+      }
+      case 'toFood': {
+        p.state = 'gather';
+        p.gatherLeft = GATHER_STEPS_BY_TOOL[p.tool];
+        break;
+      }
+      case 'toWater': {
+        p.state = 'drink';
+        break;
+      }
+      case 'toRest': {
+        p.state = 'rest';
+        break;
+      }
+      case 'toFire': {
+        this.arriveFire(p);
         break;
       }
       case 'walk': {
@@ -475,16 +1227,15 @@ export class People {
     if (p.carried >= HUT_WOOD && this.hutsAt(p.site) < HUTS_PER_SITE) {
       p.state = 'build';
       p.buildLeft = BUILD_STEPS;
-    } else if (p.carried >= MAX_CARRY) {
+    } else if (p.carried >= this.carryCap(p)) {
       // Hands full and nowhere to build: rest at home until
       // the site grows (or a new site opens).
       p.state = 'idle';
       p.wait = 10;
-    } else if (this.rng() < 0.35 && this.wander(p)) {
-      // Back home with nothing urgent: drift off and live a
-      // little before the next tree.
     } else {
-      p.state = 'toTree';
+      // Back home: decide what the person needs next — the
+      // brain runs here, not a fixed return to the trees.
+      this.decide(p);
     }
   }
 
@@ -539,7 +1290,7 @@ export class People {
         p.state = 'toTree';
         if (path.length === 0) {
           p.state = 'chop';
-          p.chopLeft = CHOPS_PER_TREE;
+          p.chopLeft = this.chopsFor(p);
         }
         return;
       }
@@ -565,7 +1316,14 @@ export class People {
     if (p.target) {
       this.claimed.delete(key(p.target.x, p.target.y));
       const yld = this.w.harvestAt(p.target.x, p.target.y);
-      if (yld) p.carried = Math.min(MAX_CARRY, p.carried + yld.wood);
+      if (yld) {
+        // A skilled woodworker wastes less wood, and a
+        // strong swing splits the trunk cleanly (+1).
+        const bonus = skillLevel(p.skills.woodworking) + (p.traits.strength >= 70 ? 1 : 0);
+        p.carried = Math.min(this.carryCap(p), p.carried + yld.wood + bonus);
+        p.skills.woodworking += 10;
+        p.knowledge.practice('wooden-tools', 5);
+      }
       p.target = null;
     }
     p.state = p.carried >= HUT_WOOD ? 'toHome' : 'toTree';
@@ -580,7 +1338,65 @@ export class People {
     }
   }
 
+  /** Pick an edible plant within FOOD_RADIUS of home and walk
+   * to a tile beside it to gather. Returns false if nothing
+   * edible is in reach. */
+  private pickFood(p: Person): boolean {
+    const found = this.findFoodNear(p.homeX, p.homeY, FOOD_RADIUS);
+    if (!found) {
+      p.state = 'idle';
+      p.wait = 8;
+      return false;
+    }
+    const dirs = [{ x: 1, y: 0 }, { x: -1, y: 0 }, { x: 0, y: 1 }, { x: 0, y: -1 }];
+    for (let i = dirs.length - 1; i > 0; i--) {
+      const j = Math.floor(this.rng() * (i + 1));
+      [dirs[i], dirs[j]] = [dirs[j], dirs[i]];
+    }
+    for (const d of dirs) {
+      const ax = found.x + d.x;
+      const ay = found.y + d.y;
+      if (!this.walkable(ax, ay)) continue;
+      const path = this.findPath({ x: p.x, y: p.y }, { x: ax, y: ay });
+      if (!path) continue;
+      p.target = { x: found.x, y: found.y };
+      p.path = path;
+      p.pathI = 0;
+      p.state = 'toFood';
+      if (path.length === 0) {
+        p.state = 'gather';
+        p.gatherLeft = GATHER_STEPS_BY_TOOL[p.tool];
+      }
+      return true;
+    }
+    p.state = 'idle';
+    p.wait = 8;
+    return false;
+  }
+
+  /** Pick water within WATER_RADIUS of home and walk to a
+   * tile beside it to drink. Returns false if there is no
+   * water in reach. */
+  private pickWater(p: Person): boolean {
+    return this.goDrink(p);
+  }
+
+  private finishGather(p: Person): void {
+    if (p.target) {
+      const yld = this.w.harvestAt(p.target.x, p.target.y);
+      if (yld) {
+        // A skilled gatherer finds more food on the plant.
+        p.food += yld.food + skillLevel(p.skills.gathering);
+        p.skills.gathering += 10;
+      }
+      p.target = null;
+    }
+    // Fed enough to carry on, or still hungry: decide.
+    this.decide(p);
+  }
+
   private finishBuild(p: Person): void {
+    let filled = false;
     const spot = this.findHutSpot(p.homeX, p.homeY, p.site);
     if (spot) {
       // A town clears the ground it builds on: a bush or
@@ -590,14 +1406,18 @@ export class People {
       this.huts.push({ id: this.nextHut++, x: spot.x, y: spot.y, site: p.site, flip: spot.flip });
       this.version++;
       p.carried = Math.max(0, p.carried - HUT_WOOD);
-      if (this.hutsAt(p.site) >= HUTS_PER_SITE) this.siteFull(p.site);
+      // A full site moves the tribe on (siteFull walks them
+      // to the new site) — do not decide over that move.
+      filled = this.hutsAt(p.site) >= HUTS_PER_SITE;
+      if (filled) this.siteFull(p.site);
     } else {
       // Nowhere to build after all — keep the wood, try later.
       p.state = 'idle';
       p.wait = 10;
       return;
     }
-    p.state = 'toTree';
+    // Hut built: decide what the person needs next.
+    if (!filled) this.decide(p);
   }
 
   /** A free spot for a hut near a site centre. The old ring
@@ -797,7 +1617,7 @@ export class People {
     return this.wander(p);
   }
 
-  peopleList(): Array<{ id: number; name: string; x: number; y: number; state: PersonState; carried: number; homeX: number; homeY: number; site: number }> {
+  peopleList(): Array<{ id: number; name: string; x: number; y: number; state: PersonState; carried: number; homeX: number; homeY: number; site: number; food: number; tool: Tool; needs: Needs }> {
     return this.people.map((p) => ({
       id: p.id,
       name: p.name,
@@ -808,6 +1628,9 @@ export class People {
       homeX: p.homeX,
       homeY: p.homeY,
       site: p.site,
+      food: p.food,
+      tool: p.tool,
+      needs: { ...p.needs },
     }));
   }
 
@@ -817,5 +1640,135 @@ export class People {
 
   siteList(): Array<{ x: number; y: number }> {
     return this.sites.map((s) => ({ ...s }));
+  }
+
+  firesList(): Fire[] {
+    return this.fires.map((f) => ({ ...f }));
+  }
+
+  bonesList(): Bones[] {
+    return this.bones.map((b) => ({ ...b }));
+  }
+
+  /** Full detail for one person — tap-to-inspect and tests. */
+  personDetail(id: number): {
+    id: number;
+    name: string;
+    x: number;
+    y: number;
+    state: PersonState;
+    site: number;
+    homeX: number;
+    homeY: number;
+    carried: number;
+    food: number;
+    tool: Tool;
+    needs: Needs;
+    traits: Traits;
+    skills: Array<{ id: SkillId; xp: number; level: number }>;
+    knowledge: Array<{ id: string; name: string; level: number; levelName: string }>;
+    chopLeft: number;
+    gatherLeft: number;
+    experimentsAttempted: number;
+    teaches: number;
+    cookedMeals: number;
+  } | null {
+    const p = this.people.find((q) => q.id === id);
+    if (!p) return null;
+    return {
+      id: p.id,
+      name: p.name,
+      x: p.x,
+      y: p.y,
+      state: p.state,
+      site: p.site,
+      homeX: p.homeX,
+      homeY: p.homeY,
+      carried: p.carried,
+      food: p.food,
+      tool: p.tool,
+      needs: { ...p.needs },
+      traits: { ...p.traits },
+      skills: (Object.keys(p.skills) as SkillId[]).map((sid) => ({ id: sid, xp: p.skills[sid], level: skillLevel(p.skills[sid]) })),
+      knowledge: p.knowledge.summary(),
+      chopLeft: p.chopLeft,
+      gatherLeft: p.gatherLeft,
+      experimentsAttempted: p.experimentsAttempted,
+      teaches: p.teaches,
+      cookedMeals: p.cookedMeals,
+    };
+  }
+
+  /** The person standing on (or beside) a tile, or null —
+   * tap-to-inspect uses this. */
+  personAt(tx: number, ty: number): number | null {
+    let best: Person | null = null;
+    let bestD = 1.6;
+    for (const p of this.people) {
+      const d = Math.hypot(p.x - tx, p.y - ty);
+      if (d < bestD) {
+        bestD = d;
+        best = p;
+      }
+    }
+    return best ? best.id : null;
+  }
+
+  // — Probe-only setters and forced actions (the sim never
+  // calls these; they set up a state and let the real
+  // systems run from there). —
+
+  setPersonNeeds(id: number, patch: Partial<Needs>): boolean {
+    const p = this.people.find((q) => q.id === id);
+    if (!p) return false;
+    Object.assign(p.needs, patch);
+    for (const k of Object.keys(p.needs) as Array<keyof Needs>) {
+      p.needs[k] = Math.max(0, Math.min(100, p.needs[k]));
+    }
+    return true;
+  }
+
+  setPersonKnowledge(id: number, disc: string, level: number): boolean {
+    const p = this.people.find((q) => q.id === id);
+    if (!p) return false;
+    p.knowledge.setLevel(disc, level);
+    return true;
+  }
+
+  setPersonTraits(id: number, patch: Partial<Traits>): boolean {
+    const p = this.people.find((q) => q.id === id);
+    if (!p) return false;
+    Object.assign(p.traits, patch);
+    return true;
+  }
+
+  setPersonCarried(id: number, wood: number, food: number): boolean {
+    const p = this.people.find((q) => q.id === id);
+    if (!p) return false;
+    p.carried = Math.max(0, wood);
+    p.food = Math.max(0, food);
+    return true;
+  }
+
+  /** One real experiment attempt for a person (probe only):
+   * the same attempt() the brain runs, with the same success
+   * chance and the same effects. */
+  experimentPerson(id: number, disc: string): { success: boolean; level: number; tool: Tool } | null {
+    const p = this.people.find((q) => q.id === id);
+    if (!p) return null;
+    const res = this.runExperiment(p, disc);
+    return { success: res.success, level: res.level, tool: p.tool };
+  }
+
+  /** One real teaching attempt between two people (probe
+   * only): the same teachFrom the brain runs when neighbours
+   * meet. */
+  teachPerson(teacherId: number, learnerId: number, disc: string): { taught: boolean; level: number } | null {
+    const t = this.people.find((q) => q.id === teacherId);
+    const l = this.people.find((q) => q.id === learnerId);
+    if (!t || !l) return null;
+    const res = l.knowledge.teachFrom(t.knowledge, disc, l.traits.memory, this.rng);
+    if (res.taught) t.teaches++;
+    return res;
   }
 }

@@ -109,6 +109,26 @@
       #elements-btn:active, #globe-btn:active { background: rgba(255, 255, 255, 0.35); }
       #map-legend { margin: 0; color: rgba(255, 255, 255, 0.75); font-size: 12px; text-align: center; line-height: 1.6; max-width: 92vw; }
       #map-info { margin: 0; color: #fff; font-size: 13px; text-align: center; min-height: 18px; }
+      /* Tap a person on the ground view to see who they are:
+         needs, traits, knowledge, tools, skills. A parchment
+         card, like the map labels — readable over the world. */
+      #person-info {
+        position: fixed; top: max(56px, calc(env(safe-area-inset-top) + 48px)); left: 10px; right: 10px;
+        max-width: 380px; margin: 0 auto; z-index: 15;
+        background: #f7ead0; color: #1e293b; border: 2px solid #1e40af;
+        border-radius: 10px; padding: 10px 12px; font-size: 13px; line-height: 1.5;
+        box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
+      }
+      #person-info[hidden] { display: none; }
+      #person-info h3 { margin: 0 0 4px 0; font-size: 15px; color: #1e40af; }
+      #person-info .needs { font-size: 12px; }
+      #person-info .traits { font-size: 12px; color: #475569; }
+      #person-info .know { font-size: 12px; }
+      #person-close {
+        position: absolute; top: 6px; right: 8px; padding: 2px 8px;
+        font-size: 14px; font-weight: 700; color: #1e40af;
+        background: transparent; border: none; cursor: pointer;
+      }
     </style>
   </head>
   <body>
@@ -122,6 +142,14 @@
     <button id="zoom-in" aria-label="Zoom in">＋</button>
     <button id="zoom-out" aria-label="Zoom out">−</button>
     <div id="seed-label"></div>
+    <div id="person-info" hidden>
+      <button id="person-close" aria-label="Close">✕</button>
+      <h3 id="person-name"></h3>
+      <div id="person-state"></div>
+      <div id="person-needs" class="needs"></div>
+      <div id="person-traits" class="traits"></div>
+      <div id="person-know" class="know"></div>
+    </div>
     <div id="map-panel" hidden>
       <h2 id="map-title">WORLD MAP</h2>
       <canvas id="map-canvas"></canvas>
