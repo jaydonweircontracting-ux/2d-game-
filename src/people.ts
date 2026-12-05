@@ -49,14 +49,30 @@ export interface Person {
   /** Tile the person is standing on (integer). */
   x: number;
   y: number;
-  /** Tile they stepped from — the render position glides
-   * prev -> tile over the step interval. */
+  /** Tile they stepped from — kept for the step timer, but
+   * the render position is rx/ry below (it glides). */
   prevX: number;
   prevY: number;
+  /** Render position in tiles (float): glides toward the
+   * logical tile at ~3 tiles/s of real time, so figures
+   * move continuously instead of popping tile to tile. */
+  rx: number;
+  ry: number;
+  /** Accumulated render distance, in tiles: drives the
+   * continuous leg swing (one full swing per tile walked). */
+  bob: number;
+  /** Per-person step-speed multiplier (0.8–1.25): people
+   * walk at visibly different paces instead of lockstep. */
+  speed: number;
   facingX: number;
   facingY: number;
   homeX: number;
   homeY: number;
+  /** This person's own doorstep: a random walkable tile
+   * within 2 of home, so they do not all walk home to the
+   * exact same centre tile and bunch into one cluster. */
+  doorX: number;
+  doorY: number;
   site: number;
   state: PersonState;
   path: Array<{ x: number; y: number }>;
@@ -78,6 +94,10 @@ export interface Hut {
   x: number;
   y: number;
   site: number;
+  /** Drawn mirrored when true: the hut sprite is
+   * asymmetric (chimney right, lit window left), so a flip
+   * visibly varies the hut's orientation. */
+  flip: boolean;
 }
 
 /** Short first names, picked by hash — the video's people are
@@ -161,6 +181,7 @@ export class People {
     // Stand on a walkable tile near the site centre.
     const spot = this.nearWalkable(site.x, site.y, 3) ?? { x: site.x, y: site.y };
     const id = this.nextPerson++;
+    const door = this.doorstepFor(site.x, site.y);
     const p: Person = {
       id,
       name: FIRST_NAMES[Math.floor(mulberry32(this.seed ^ (id * 2654435761))() * FIRST_NAMES.length) % FIRST_NAMES.length],
@@ -168,10 +189,16 @@ export class People {
       y: spot.y,
       prevX: spot.x,
       prevY: spot.y,
+      rx: spot.x,
+      ry: spot.y,
+      bob: this.rng() * 2,
+      speed: 0.8 + this.rng() * 0.45,
       facingX: 1,
       facingY: 0,
       homeX: site.x,
       homeY: site.y,
+      doorX: door.x,
+      doorY: door.y,
       site: siteIdx,
       state: 'toTree',
       path: [],
@@ -186,6 +213,19 @@ export class People {
     };
     this.people.push(p);
     return p;
+  }
+
+  /** A person's own doorstep: a random walkable tile within
+   * 2 of home, re-rolled whenever home moves. */
+  private doorstepFor(hx: number, hy: number): { x: number; y: number } {
+    const cands: Array<{ x: number; y: number }> = [];
+    for (let dy = -2; dy <= 2; dy++) {
+      for (let dx = -2; dx <= 2; dx++) {
+        if (this.walkable(hx + dx, hy + dy)) cands.push({ x: hx + dx, y: hy + dy });
+      }
+    }
+    if (cands.length === 0) return { x: hx, y: hy };
+    return cands[Math.floor(this.rng() * cands.length)];
   }
 
   /** A camp site: walkable ground, trees within 6 tiles and
@@ -245,6 +285,15 @@ export class People {
   }
 
   private findPath(from: { x: number; y: number }, to: { x: number; y: number }, maxNodes = 20000): Array<{ x: number; y: number }> | null {
+    // The neighbour order is shuffled per path: a fixed
+    // order made every person take the identical route and
+    // walk in a line. (BFS still finds a shortest path —
+    // only which shortest path varies.)
+    const shuffledDirs = [{ x: 1, y: 0 }, { x: -1, y: 0 }, { x: 0, y: 1 }, { x: 0, y: -1 }];
+    for (let i = shuffledDirs.length - 1; i > 0; i--) {
+      const j = Math.floor(this.rng() * (i + 1));
+      [shuffledDirs[i], shuffledDirs[j]] = [shuffledDirs[j], shuffledDirs[i]];
+    }
     const prev = new Map<string, { x: number; y: number }>();
     const seen = new Set<string>([key(from.x, from.y)]);
     const queue: Array<{ x: number; y: number }> = [{ ...from }];
@@ -261,7 +310,7 @@ export class People {
         path.reverse();
         return path;
       }
-      for (const d of [{ x: 1, y: 0 }, { x: -1, y: 0 }, { x: 0, y: 1 }, { x: 0, y: -1 }]) {
+      for (const d of shuffledDirs) {
         const nx = cur.x + d.x;
         const ny = cur.y + d.y;
         const k = key(nx, ny);
@@ -289,10 +338,24 @@ export class People {
       this.lastDay = day;
       this.decayTrails();
     }
+    // The render glide runs on REAL time, before the paused
+    // check below: when the clock pauses mid-step, figures
+    // settle onto their tiles instead of freezing mid-glide.
+    // Max 3 tiles/s, so a step (one tile) settles in ~0.33s
+    // and the figure never lags its logical tile by more
+    // than a step.
+    const glide = 3 * dt;
+    for (const p of this.people) {
+      const ox = p.rx;
+      const oy = p.ry;
+      p.rx += Math.max(-glide, Math.min(glide, p.x - p.rx));
+      p.ry += Math.max(-glide, Math.min(glide, p.y - p.ry));
+      p.bob += Math.hypot(p.rx - ox, p.ry - oy);
+    }
     if (gameMinutesPerSecond <= 0) return;
-    const interval = STEP_MINUTES / this.speedMul;
     for (const p of this.people) {
       p.timer += dt * gameMinutesPerSecond;
+      const interval = STEP_MINUTES / (this.speedMul * p.speed);
       if (p.timer >= interval) {
         p.timer -= interval;
         this.step(p);
@@ -300,10 +363,11 @@ export class People {
     }
   }
 
-  /** Fraction of the current step interval elapsed — the
-   * render position glides prev -> tile over it. */
+  /** Fraction of the current step interval elapsed — kept
+   * for the step timer; the render position no longer uses
+   * it (rx/ry glide instead). */
   stepFrac(p: Person): number {
-    const interval = STEP_MINUTES / this.speedMul;
+    const interval = STEP_MINUTES / (this.speedMul * p.speed);
     return Math.max(0, Math.min(1, p.timer / interval));
   }
 
@@ -345,6 +409,11 @@ export class People {
       case 'idle': {
         if (p.wait > 0) {
           p.wait--;
+          // Standing around: look around now and then, like
+          // a person watching the site, not a statue.
+          if (this.rng() < 0.3) p.facingX = this.rng() < 0.5 ? 1 : -1;
+        } else if (this.rng() < 0.45) {
+          this.wander(p);
         } else {
           p.state = 'toTree';
         }
@@ -352,7 +421,7 @@ export class People {
       }
       case 'walk': {
         p.state = 'idle';
-        p.wait = 2;
+        if (p.wait <= 0) p.wait = 2;
         break;
       }
     }
@@ -372,12 +441,34 @@ export class People {
       }
       case 'walk': {
         p.state = 'idle';
-        p.wait = 2;
+        if (p.wait <= 0) p.wait = 2;
         break;
       }
       default:
         break;
     }
+  }
+
+  /** Wander: pick a random walkable spot near home, walk
+   * there, and stand around for a while. This is what makes
+   * the site look lived-in between jobs — people drift to
+   * different spots at different times instead of marching
+   * straight from tree to hut and back. */
+  private wander(p: Person): boolean {
+    const spot = this.nearWalkable(
+      p.homeX + Math.floor(this.rng() * 17) - 8,
+      p.homeY + Math.floor(this.rng() * 17) - 8,
+      4,
+    );
+    if (!spot) return false;
+    const path = this.findPath({ x: p.x, y: p.y }, spot);
+    if (!path || path.length === 0) return false;
+    p.path = path;
+    p.pathI = 0;
+    p.state = 'walk';
+    p.target = { x: spot.x, y: spot.y };
+    p.wait = 4 + Math.floor(this.rng() * 7);
+    return true;
   }
 
   private arriveHome(p: Person): void {
@@ -389,15 +480,22 @@ export class People {
       // the site grows (or a new site opens).
       p.state = 'idle';
       p.wait = 10;
+    } else if (this.rng() < 0.35 && this.wander(p)) {
+      // Back home with nothing urgent: drift off and live a
+      // little before the next tree.
     } else {
       p.state = 'toTree';
     }
   }
 
-  /** Pick the nearest unclaimed tree within HOME_RADIUS of
-   * home, walk to a tile beside it, and chop. */
+  /** Pick an unclaimed tree within HOME_RADIUS of home,
+   * walk to a tile beside it, and chop. Several people
+   * working at once must not all take the same tree and
+   * the same path: the pick is random among the ~6 nearest
+   * unclaimed trees, and the approach tile is shuffled. */
   private pickTree(p: Person): void {
-    for (let r = 1; r <= HOME_RADIUS; r++) {
+    const cands: Array<{ x: number; y: number }> = [];
+    for (let r = 1; r <= HOME_RADIUS && cands.length < 6; r++) {
       for (let dy = -r; dy <= r; dy++) {
         for (let dx = -r; dx <= r; dx++) {
           if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
@@ -406,25 +504,44 @@ export class People {
           const pl = this.w.plantAt(tx, ty);
           if (!pl || pl.kind !== 'tree' || pl.stage === 'seed' || pl.stage === 'dead') continue;
           if (this.claimed.has(key(tx, ty))) continue;
-          // A walkable tile beside the tree to chop from.
-          for (const d of [{ x: 1, y: 0 }, { x: -1, y: 0 }, { x: 0, y: 1 }, { x: 0, y: -1 }]) {
-            const ax = tx + d.x;
-            const ay = ty + d.y;
-            if (!this.walkable(ax, ay)) continue;
-            const path = this.findPath({ x: p.x, y: p.y }, { x: ax, y: ay });
-            if (!path) continue;
-            this.claimed.set(key(tx, ty), p.id);
-            p.target = { x: tx, y: ty };
-            p.path = path;
-            p.pathI = 0;
-            p.state = 'toTree';
-            if (path.length === 0) {
-              p.state = 'chop';
-              p.chopLeft = CHOPS_PER_TREE;
-            }
-            return;
-          }
+          cands.push({ x: tx, y: ty });
         }
+      }
+    }
+    // Random among the nearest few, not the single nearest —
+    // that is what sent everyone to the same tree in a line.
+    // (Candidates arrive in ring order, nearest first, so
+    // trimming to 8 keeps the walks short.)
+    const near = cands.slice(0, 8);
+    for (let i = near.length - 1; i > 0; i--) {
+      const j = Math.floor(this.rng() * (i + 1));
+      [near[i], near[j]] = [near[j], near[i]];
+    }
+    for (const { x: tx, y: ty } of near) {
+      // A walkable tile beside the tree to chop from, in a
+      // shuffled order so two people at one tree approach
+      // from different sides.
+      const dirs = [{ x: 1, y: 0 }, { x: -1, y: 0 }, { x: 0, y: 1 }, { x: 0, y: -1 }];
+      for (let i = dirs.length - 1; i > 0; i--) {
+        const j = Math.floor(this.rng() * (i + 1));
+        [dirs[i], dirs[j]] = [dirs[j], dirs[i]];
+      }
+      for (const d of dirs) {
+        const ax = tx + d.x;
+        const ay = ty + d.y;
+        if (!this.walkable(ax, ay)) continue;
+        const path = this.findPath({ x: p.x, y: p.y }, { x: ax, y: ay });
+        if (!path) continue;
+        this.claimed.set(key(tx, ty), p.id);
+        p.target = { x: tx, y: ty };
+        p.path = path;
+        p.pathI = 0;
+        p.state = 'toTree';
+        if (path.length === 0) {
+          p.state = 'chop';
+          p.chopLeft = CHOPS_PER_TREE;
+        }
+        return;
       }
     }
     // No tree in reach — the patch is worked out (it regrows
@@ -453,7 +570,10 @@ export class People {
     }
     p.state = p.carried >= HUT_WOOD ? 'toHome' : 'toTree';
     if (p.state === 'toHome') {
-      const path = this.findPath({ x: p.x, y: p.y }, { x: p.homeX, y: p.homeY });
+      // Walk home to this person's own doorstep, not the
+      // site centre — that is what bunched everyone onto
+      // one tile.
+      const path = this.findPath({ x: p.x, y: p.y }, { x: p.doorX, y: p.doorY });
       p.path = path ?? [];
       p.pathI = 0;
       if (p.path.length === 0) this.arriveHome(p);
@@ -461,13 +581,13 @@ export class People {
   }
 
   private finishBuild(p: Person): void {
-    const spot = this.findHutSpot(p.homeX, p.homeY);
+    const spot = this.findHutSpot(p.homeX, p.homeY, p.site);
     if (spot) {
       // A town clears the ground it builds on: a bush or
       // flower under the hut is harvested away.
       const pl = this.w.plantAt(spot.x, spot.y);
       if (pl && pl.kind !== 'tree') this.w.harvestAt(spot.x, spot.y);
-      this.huts.push({ id: this.nextHut++, x: spot.x, y: spot.y, site: p.site });
+      this.huts.push({ id: this.nextHut++, x: spot.x, y: spot.y, site: p.site, flip: spot.flip });
       this.version++;
       p.carried = Math.max(0, p.carried - HUT_WOOD);
       if (this.hutsAt(p.site) >= HUTS_PER_SITE) this.siteFull(p.site);
@@ -480,10 +600,16 @@ export class People {
     p.state = 'toTree';
   }
 
-  /** A free spot for a hut near a site centre (the ring
-   * search from Hollowvale's findBuildingSpot). */
-  private findHutSpot(hx: number, hy: number): { x: number; y: number } | null {
-    for (let r = 2; r <= HOME_RADIUS; r++) {
+  /** A free spot for a hut near a site centre. The old ring
+   * scan returned the first spot in fixed dx/dy order, so
+   * every hut landed at the same relative offsets — perfect
+   * rows. Now: gather the candidates in radius 2..9, score
+   * them for clustering near this site's existing huts (a
+   * village grows around its first huts, with irregular
+   * gaps), and pick randomly among the best — never a grid. */
+  private findHutSpot(hx: number, hy: number, site: number): { x: number; y: number; flip: boolean } | null {
+    const cands: Array<{ x: number; y: number; score: number }> = [];
+    for (let r = 2; r <= 9; r++) {
       for (let dy = -r; dy <= r; dy++) {
         for (let dx = -r; dx <= r; dx++) {
           if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
@@ -493,11 +619,24 @@ export class People {
           const pl = this.w.plantAt(x, y);
           if (pl && pl.kind === 'tree') continue;
           if (this.huts.some((h) => Math.max(Math.abs(h.x - x), Math.abs(h.y - y)) <= 1)) continue;
-          return { x, y };
+          // Cluster near an existing hut of this site (within
+          // 4 tiles), but not at a fixed distance from it —
+          // the jitter below is what breaks the rows.
+          let near = 0;
+          for (const h of this.huts) {
+            if (h.site !== site) continue;
+            const d = Math.max(Math.abs(h.x - x), Math.abs(h.y - y));
+            if (d <= 4) near = Math.max(near, 5 - d);
+          }
+          cands.push({ x, y, score: near * 2 - r * 0.15 + this.rng() * 1.6 });
         }
       }
     }
-    return null;
+    if (cands.length === 0) return null;
+    cands.sort((a, b) => b.score - a.score);
+    const top = cands.slice(0, Math.min(6, cands.length));
+    const pick = top[Math.floor(this.rng() * top.length)];
+    return { x: pick.x, y: pick.y, flip: this.rng() < 0.5 };
   }
 
   private hutsAt(site: number): number {
@@ -527,6 +666,9 @@ export class People {
       p.site = newIdx;
       p.homeX = next.x;
       p.homeY = next.y;
+      const door = this.doorstepFor(next.x, next.y);
+      p.doorX = door.x;
+      p.doorY = door.y;
       p.state = 'toHome';
       const path = this.findPath({ x: p.x, y: p.y }, { x: next.x, y: next.y });
       p.path = path ?? [];
@@ -590,8 +732,13 @@ export class People {
     p.y = y;
     p.prevX = x;
     p.prevY = y;
+    p.rx = x;
+    p.ry = y;
     p.homeX = x;
     p.homeY = y;
+    const door = this.doorstepFor(x, y);
+    p.doorX = door.x;
+    p.doorY = door.y;
     p.state = 'idle';
     p.wait = 0;
     p.timer = 0;
@@ -614,23 +761,40 @@ export class People {
     return true;
   }
 
-  /** Render list: interpolated tile positions for the live
-   * pass, y-sorted by the caller like the plants. */
-  renderList(): Array<{ x: number; y: number; facingX: number; tunic: string; name: string; state: PersonState; frac: number }> {
-    const out: Array<{ x: number; y: number; facingX: number; tunic: string; name: string; state: PersonState; frac: number }> = [];
+  /** Render list: the gliding render positions (rx/ry) for
+   * the live pass, y-sorted by the caller like the plants.
+   * bob drives the continuous leg swing. */
+  renderList(): Array<{ x: number; y: number; facingX: number; tunic: string; name: string; state: PersonState; bob: number }> {
+    const out: Array<{ x: number; y: number; facingX: number; tunic: string; name: string; state: PersonState; bob: number }> = [];
     for (const p of this.people) {
-      const f = this.stepFrac(p);
       out.push({
-        x: p.prevX + (p.x - p.prevX) * f,
-        y: p.prevY + (p.y - p.prevY) * f,
+        x: p.rx,
+        y: p.ry,
         facingX: p.facingX,
         tunic: p.tunic,
         name: p.name,
         state: p.state,
-        frac: f,
+        bob: p.bob,
       });
     }
     return out;
+  }
+
+  /** Render positions (probe only): the gliding rx/ry the
+   * figures actually draw at, for the smoothness checks. */
+  peopleRender(): Array<{ id: number; rx: number; ry: number; x: number; y: number; state: PersonState }> {
+    return this.people.map((p) => ({ id: p.id, rx: p.rx, ry: p.ry, x: p.x, y: p.y, state: p.state }));
+  }
+
+  /** Send a person wandering now (probe only). */
+  wanderPerson(id: number): boolean {
+    const p = this.people.find((q) => q.id === id);
+    if (!p) return false;
+    if (p.target) this.claimed.delete(key(p.target.x, p.target.y));
+    p.target = null;
+    p.path = [];
+    p.pathI = 0;
+    return this.wander(p);
   }
 
   peopleList(): Array<{ id: number; name: string; x: number; y: number; state: PersonState; carried: number; homeX: number; homeY: number; site: number }> {

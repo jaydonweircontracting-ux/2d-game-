@@ -405,19 +405,24 @@ interface DrawFigure {
   baseX: number;
   baseY: number;
   hut: boolean;
-  person: { facingX: number; tunic: string; frac: number } | null;
+  /** Drawn mirrored when true (hut sprite is asymmetric). */
+  flip: boolean;
+  person: { facingX: number; tunic: string; bob: number } | null;
   shadowRx: number;
 }
 
 /** One person, drawn as a ~10px blocky figure (single-colour
  * tunic, like the video's people), feet at (baseX, baseY). */
-function drawPersonFigure(baseX: number, baseY: number, person: { facingX: number; tunic: string; frac: number }, zoom: number): void {
+function drawPersonFigure(baseX: number, baseY: number, person: { facingX: number; tunic: string; bob: number }, zoom: number): void {
   const z = zoom;
-  // Legs: two dark rects, alternating forward with the step.
-  const step = person.frac < 0.5 ? 1 : -1;
+  // Legs: two dark rects, swinging continuously with the
+  // distance walked (one full swing per tile) — no discrete
+  // flip, so the walk reads as a walk, not a flash.
+  const swing = Math.sin(person.bob * Math.PI);
+  const step = swing * 1.5 * z;
   gameCtx.fillStyle = '#3a2a18';
-  gameCtx.fillRect(baseX - 3 * z + step * z, baseY - 4 * z, 2 * z, 4 * z);
-  gameCtx.fillRect(baseX + z - step * z, baseY - 4 * z, 2 * z, 4 * z);
+  gameCtx.fillRect(baseX - 3 * z + step, baseY - 4 * z, 2 * z, 4 * z);
+  gameCtx.fillRect(baseX + z - step, baseY - 4 * z, 2 * z, 4 * z);
   // Tunic: one flat colour. Arms at the sides, same colour.
   gameCtx.fillStyle = person.tunic;
   gameCtx.fillRect(baseX - 3 * z, baseY - 10 * z, 6 * z, 6 * z);
@@ -856,11 +861,11 @@ function drawMain(): void {
   if (people.enabled) {
     for (const h of people.hutsList()) {
       if (h.x < x0 || h.x > x1 || h.y < y0 || h.y > y1) continue;
-      figures.push({ baseX: ox + (h.x + 0.5) * s, baseY: oy + (h.y + 1) * s, hut: true, person: null, shadowRx: 14 });
+      figures.push({ baseX: ox + (h.x + 0.5) * s, baseY: oy + (h.y + 1) * s, hut: true, flip: h.flip, person: null, shadowRx: 14 });
     }
     for (const r of people.renderList()) {
       if (r.x < x0 - 1 || r.x > x1 + 1 || r.y < y0 - 1 || r.y > y1 + 1) continue;
-      figures.push({ baseX: ox + (r.x + 0.5) * s, baseY: oy + (r.y + 1) * s, hut: false, person: { facingX: r.facingX, tunic: r.tunic, frac: r.frac }, shadowRx: 4 });
+      figures.push({ baseX: ox + (r.x + 0.5) * s, baseY: oy + (r.y + 1) * s, hut: false, flip: false, person: { facingX: r.facingX, tunic: r.tunic, bob: r.bob }, shadowRx: 4 });
     }
   }
 
@@ -898,7 +903,18 @@ function drawMain(): void {
   const drawFigure = (f: DrawFigure): void => {
     if (f.hut) {
       const sp = sprites.hut;
-      gameCtx.drawImage(sp.c, f.baseX - sp.ax * zoom, f.baseY - sp.ay * zoom, sp.w * zoom, sp.h * zoom);
+      if (f.flip) {
+        // Mirror around the hut's centre: the chimney and
+        // lit window swap sides, so flipped huts read as
+        // different huts, not clones.
+        gameCtx.save();
+        gameCtx.translate(2 * f.baseX, 0);
+        gameCtx.scale(-1, 1);
+        gameCtx.drawImage(sp.c, f.baseX - sp.ax * zoom, f.baseY - sp.ay * zoom, sp.w * zoom, sp.h * zoom);
+        gameCtx.restore();
+      } else {
+        gameCtx.drawImage(sp.c, f.baseX - sp.ax * zoom, f.baseY - sp.ay * zoom, sp.w * zoom, sp.h * zoom);
+      }
       return;
     }
     if (f.person) drawPersonFigure(f.baseX, f.baseY, f.person, zoom);
@@ -1979,6 +1995,10 @@ function advanceDays(n: number): void {
   people: () => people.peopleList(),
   huts: () => people.hutsList(),
   peopleSites: () => people.siteList(),
+  /** Gliding render positions (probe only). */
+  peopleRender: () => people.peopleRender(),
+  /** Send a person wandering now (probe only). */
+  wanderPerson: (id: number): boolean => people.wanderPerson(id),
   trailWearAt: (x: number, y: number): number => people.trailWearAt(x, y),
   trailsIn: (x0: number, y0: number, x1: number, y1: number) => people.trailsIn(x0, y0, x1, y1),
   directPerson: (id: number, x: number, y: number): boolean => people.directPerson(id, x, y),

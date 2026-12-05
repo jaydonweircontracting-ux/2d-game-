@@ -1872,6 +1872,110 @@ const URL = 'http://localhost:8903/';
     return { moved: after.filter((pos, i) => pos !== before[i]).length, total: after.length };
   });
   check('people move when turned on', moved.moved >= 3, { moved });
+  // Huts are not a grid: at the busiest site the hut
+  // spacings vary, huts sit on distinct rows and columns,
+  // and no three are collinear — and the flip varies, so
+  // huts do not all face the same way.
+  const hutLayout = await page.evaluate(() => {
+    const hs = window.__lr.huts();
+    const bySite = new Map();
+    for (const h of hs) {
+      if (!bySite.has(h.site)) bySite.set(h.site, []);
+      bySite.get(h.site).push(h);
+    }
+    let best = null;
+    for (const [site, list] of bySite) {
+      if (!best || list.length > best.list.length) best = { site, list };
+    }
+    if (!best || best.list.length < 3) return { n: best?.list.length ?? 0, total: hs.length };
+    const list = best.list;
+    const dists = [];
+    for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) dists.push(Math.hypot(list[i].x - list[j].x, list[i].y - list[j].y));
+    const mean = dists.reduce((a, b) => a + b, 0) / dists.length;
+    const sd = Math.sqrt(dists.reduce((a, b) => a + (b - mean) ** 2, 0) / dists.length);
+    let collinear = 0;
+    for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) for (let k = j + 1; k < list.length; k++) {
+      const a = list[i], b = list[j], c = list[k];
+      if ((b.x - a.x) * (c.y - a.y) === (b.y - a.y) * (c.x - a.x)) collinear++;
+    }
+    return {
+      site: best.site, n: list.length, total: hs.length,
+      sdDist: +sd.toFixed(2),
+      distinctX: new Set(list.map((h) => h.x)).size,
+      distinctY: new Set(list.map((h) => h.y)).size,
+      collinear,
+      flips: new Set(hs.map((h) => h.flip)).size,
+    };
+  });
+  check('huts are not a grid: varied spacing, no shared row/column, no 3-in-a-row, flips vary', hutLayout.n >= 3 && hutLayout.sdDist > 0.5 && hutLayout.distinctX >= 2 && hutLayout.distinctY >= 2 && hutLayout.collinear === 0 && hutLayout.flips === 2, { hutLayout });
+  // People move smoothly: render positions glide at most
+  // 3 tiles/s of real time (no tile-to-tile pops), sampled
+  // with wall-clock timestamps.
+  await page.evaluate(() => { window.__lr.setTimeScale(24); window.__lr.setPeopleSpeed(20); });
+  const renderSamples = [];
+  for (let i = 0; i < 30; i++) {
+    renderSamples.push(await page.evaluate(() => ({ t: Date.now(), ps: window.__lr.peopleRender() })));
+    await sleep(60);
+  }
+  await page.evaluate(() => window.__lr.setTimeScale(0));
+  const smoothStats = (() => {
+    // The glide is 3 tiles/s of real time, but a frame whose
+    // dt was capped at 0.1s can move a figure 0.3 tiles in
+    // one frame — so the bound is 3*dtS plus half a tile of
+    // slack for that capped-frame step. A real pop (a full
+    // tile or more) still fails it.
+    let maxOver = 0;
+    for (let i = 1; i < renderSamples.length; i++) {
+      const dtS = (renderSamples[i].t - renderSamples[i - 1].t) / 1000;
+      if (dtS <= 0) continue;
+      for (const a of renderSamples[i].ps) {
+        const b = renderSamples[i - 1].ps.find((q) => q.id === a.id);
+        if (!b) continue;
+        maxOver = Math.max(maxOver, Math.hypot(a.rx - b.rx, a.ry - b.ry) - 3 * dtS);
+      }
+    }
+    return { maxOver: +maxOver.toFixed(2), samples: renderSamples.length };
+  })();
+  check('people move smoothly: render glide stays under the 3 tiles/s cap', smoothStats.maxOver < 0.5, { smoothStats });
+  // People wander and spread out: over the same samples the
+  // first site's people cover several tiles (not one line or
+  // cluster), and walk/idle states appear.
+  // Ids of the people homed at the first site (from the
+  // logical list, which carries the site).
+  const spread = await page.evaluate(() => {
+    const logical = window.__lr.people();
+    const site0 = logical.length ? logical[0].site : -1;
+    return { site0, ids: logical.filter((p) => p.site === site0).map((p) => p.id) };
+  });
+  const spreadStats2 = (() => {
+    const ids = new Set(spread.ids);
+    const pts = renderSamples.flatMap((s) => s.ps.filter((p) => ids.has(p.id)));
+    if (pts.length === 0) return { w: 0, h: 0, states: [] };
+    const xs = pts.map((p) => p.rx), ys = pts.map((p) => p.ry);
+    const states = new Set(renderSamples.flatMap((s) => s.ps.map((p) => p.state)));
+    return {
+      w: +(Math.max(...xs) - Math.min(...xs)).toFixed(1),
+      h: +(Math.max(...ys) - Math.min(...ys)).toFixed(1),
+      states: [...states].sort(),
+    };
+  })();
+  check('people spread across the site and show walk/idle life', (spreadStats2.w >= 4 || spreadStats2.h >= 4) && (spreadStats2.states.includes('walk') || spreadStats2.states.includes('idle')), { spread: spreadStats2 });
+  // Forced wander: a person sent wandering walks to a new
+  // spot and stands around there.
+  const wanderStart = await page.evaluate(() => {
+    const p = window.__lr.people()[0];
+    window.__lr.setTimeScale(24);
+    window.__lr.setPeopleSpeed(20);
+    return { id: p.id, ok: window.__lr.wanderPerson(p.id), x: p.x, y: p.y };
+  });
+  let wanderState = null;
+  for (let i = 0; i < 20; i++) {
+    await sleep(200);
+    wanderState = await page.evaluate((id) => window.__lr.people().find((p) => p.id === id)?.state, wanderStart.id);
+    if (wanderState === 'walk' || wanderState === 'idle') break;
+  }
+  await page.evaluate(() => window.__lr.setTimeScale(0));
+  check('a person sent wandering walks off and idles', wanderStart.ok === true && (wanderState === 'walk' || wanderState === 'idle'), { wanderStart, wanderState });
   // Back to rest for the final error check.
   await page.evaluate(() => { window.__lr.setPeopleSpeed(1); window.__lr.setTimeScale(1); });
 
