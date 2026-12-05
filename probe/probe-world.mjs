@@ -2498,31 +2498,34 @@ const URL = 'http://localhost:8903/';
     });
     return out;
   });
+  // Count attempts over 30s, not time-to-first: the first
+  // attempt is a geometric with ~4s-quantised rolls, and
+  // its median ties or flips on one unlucky roll even at
+  // n=8. Counts aggregate ~7 rolls per person, so the
+  // group means separate reliably (high ≈ 4, low ≈ 2).
+  // Stone cutting is reset to 1 every 2s so a success does
+  // not close the observation window — the roll rate being
+  // measured is the game's, the reset only keeps it open.
   let traitResult = { high: [], low: [] };
   if (traitTest) {
-    const firstAt = new Map();
     const t0 = Date.now();
-    while (Date.now() - t0 < 40000) {
-      const counts = await page.evaluate((t) => [...t.high, ...t.low].map((id) => ({ id, n: window.__lr.personDetail(id)?.experimentsAttempted ?? 0 })), traitTest);
-      for (const c of counts) {
-        if (c.n > (traitTest.base[c.id] ?? 0) && !firstAt.has(c.id)) firstAt.set(c.id, Date.now() - t0);
-      }
-      if (firstAt.size >= traitTest.high.length + traitTest.low.length) break;
-      await sleep(500);
+    while (Date.now() - t0 < 30000) {
+      await page.evaluate((t) => {
+        for (const id of [...t.high, ...t.low]) window.__lr.setPersonKnowledge(id, 'stone-cutting', 1);
+      }, traitTest);
+      await sleep(2000);
     }
-    const med = (xs) => {
-      const s = [...xs].sort((a, b) => a - b);
-      return s.length ? s[Math.floor(s.length / 2)] : 999999;
-    };
+    const counts = await page.evaluate((t) => [...t.high, ...t.low].map((id) => ({ id, n: (window.__lr.personDetail(id)?.experimentsAttempted ?? 0) - (t.base[id] ?? 0) })), traitTest);
+    const mean = (xs) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0);
     traitResult = {
-      high: traitTest.high.map((id) => firstAt.get(id) ?? 999999),
-      low: traitTest.low.map((id) => firstAt.get(id) ?? 999999),
+      high: traitTest.high.map((id) => counts.find((c) => c.id === id)?.n ?? 0),
+      low: traitTest.low.map((id) => counts.find((c) => c.id === id)?.n ?? 0),
     };
-    traitResult.highMed = med(traitResult.high);
-    traitResult.lowMed = med(traitResult.low);
+    traitResult.highMean = +mean(traitResult.high).toFixed(2);
+    traitResult.lowMean = +mean(traitResult.low).toFixed(2);
   }
   check('a high-curiosity person experiments sooner than a low-curiosity one',
-    traitTest !== null && traitResult.highMed < traitResult.lowMed, { traitTest, traitResult });
+    traitTest !== null && traitResult.highMean > traitResult.lowMean + 0.5, { traitTest, traitResult });
   // Tap-to-inspect a person: their name, needs and traits.
   await page.evaluate(() => { window.__lr.setTimeScale(0); window.__lr.setPeopleSpeed(1); });
   const inspectPerson = await page.evaluate(() => {
