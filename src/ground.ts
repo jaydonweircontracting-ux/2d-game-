@@ -316,107 +316,112 @@ export class GroundCache {
           b *= elevShade * shade;
           detail = 5;
         } else {
-          // Water: depth tints it darker the deeper it is.
-          const base = cls === 'water' ? FLAT_COLORS.water : FLAT_COLORS.shallow;
-          [r, g, b] = hexRgb(base);
-          const depthF = cls === 'water' ? 0.82 + Math.min(0.18, (SEA_LEVEL - e) * 1.2) : 1;
-          r *= depthF;
-          g *= depthF;
-          b *= depthF;
+          // Water: a smooth depth ramp, not a class step. Depth
+          // d is how far below sea level the sub-cell sits; the
+          // colour blends shallow turquoise -> deep teal over
+          // the first 0.08 of depth, then darkens gently into
+          // the deep ocean. The old tint was
+          // 0.82 + min(0.18, d*1.2), which got LIGHTER as it
+          // got deeper past the boundary — so a dark ring sat
+          // at the depth contour and the lake centre read as a
+          // hard-edged dark blob. This ramp is monotonic, and
+          // because elevation is bilinear the gradient is
+          // smooth across tiles: no rings, no blocks.
+          const d = SEA_LEVEL - e;
+          const t = clamp01((d - 0.02) / 0.08);
+          const [sr, sg, sb] = hexRgb(FLAT_COLORS.shallow);
+          const [dr, dg, db] = hexRgb(FLAT_COLORS.water);
+          const dark = 1 - 0.2 * clamp01((d - 0.12) / 0.18);
+          r = (sr + (dr - sr) * t) * dark;
+          g = (sg + (dg - sg) * t) * dark;
+          b = (sb + (db - sb) * t) * dark;
           detail = 4;
         }
         const rr = Math.min(255, Math.round(r));
         const gg = Math.min(255, Math.round(g));
         const bb = Math.min(255, Math.round(b));
 
-        // — Write the 8x8 block, with a fine dither and detail. —
-        // The dither comes from a per-pixel hash, never from a
-        // linear (x*a + y*b) pattern — that reads as diagonal
-        // striping on the ground at zoom 2.
+        // — Write the 8x8 block. The tonal dither is ONE value
+        // per 8x8 sub-cell, not per pixel: per-pixel dither
+        // flips read as coloured confetti at zoom 5 (the grass
+        // looked like TV static). Detail dots are 2x2 clusters
+        // at block-aligned origins, so a flower reads as a
+        // pixel-art dot instead of a single noisy pixel. —
         const px0 = sx * SUB_PX;
         const py0 = sy * SUB_PX;
+        // Per-sub-cell tone: a few dark patches, a few light
+        // ones, the rest the base colour — mottled patches at
+        // 8px granularity, not per-pixel noise.
+        const hf = hash2(sx, sy, seed ^ 0xde71);
+        let f = 1;
+        if (hf < 0.05) f = 0.78;
+        else if (hf < 0.09) f = 0.88;
+        else if (hf > 0.96) f = 1.15;
+        else if (hf > 0.92) f = 1.08;
+        // Snow and water dither gently: full-contrast speckle
+        // on near-white reads as TV static at zoom 2, and on
+        // flat water the 8px tone patches read as a quilt.
+        if (detail === 3 || detail === 4) f = 1 + (f - 1) * 0.35;
         for (let py = 0; py < SUB_PX; py++) {
           for (let px = 0; px < SUB_PX; px++) {
             const i = ((py0 + py) * CHUNK_PX + px0 + px) * 4;
-            const h = hash2(px0 + px, py0 + py, seed ^ 0xde71);
-            let f = 1;
-            if (h < 0.1) f = 0.88;
-            else if (h > 0.92) f = 1.1;
-            // Snow dithers gently: full-contrast speckle on
-            // near-white reads as TV static at zoom 2.
-            if (detail === 3) {
-              if (f < 1) f = 0.95;
-              else if (f > 1) f = 1.04;
-            }
-            let cr = rr * f;
-            let cg = gg * f;
-            let cb = bb * f;
-            // Detail pixels, placed by cheap per-pixel hashes.
-            if (detail === 1) {
-              // Grass blades: darker or lighter strokes; plus
-              // fallen leaves, tiny wildflowers and small stones
-              // scattered through the grass — the ground reads
-              // as a living floor, not a flat fill.
-              if (h < 0.05) {
-                cr *= 0.72;
-                cg *= 0.72;
-                cb *= 0.72;
-              } else if (h > 0.96) {
-                cr *= 1.18;
-                cg *= 1.18;
-                cb *= 1.18;
-              } else if (h >= 0.10 && h < 0.115) {
-                // Fallen leaf: warm tan dot.
-                cr = 178; cg = 144; cb = 78;
-              } else if (h >= 0.115 && h < 0.125) {
-                // Wildflower: tiny blue or white dot.
-                if (hash2(px0 + px + 7, py0 + py, seed ^ 0xde72) < 0.5) { cr = 122; cg = 152; cb = 232; }
-                else { cr = 240; cg = 240; cb = 235; }
-              } else if (h >= 0.125 && h < 0.135) {
-                // Small stone: grey dot.
-                cr = 140; cg = 140; cb = 145;
-              }
-            } else if (detail === 2) {
+            let f2 = f;
+            if (detail === 2 && (py0 + py) % 6 === 0) {
               // Sand ripples: faint horizontal bands.
-              if ((py0 + py) % 6 === 0 && h < 0.6) {
-                cr *= 1.07;
-                cg *= 1.07;
-                cb *= 1.07;
+              const h = hash2(px0 + px, py0 + py, seed ^ 0xde71);
+              if (h < 0.6) f2 = f * 1.07;
+            }
+            data[i] = Math.min(255, rr * f2);
+            data[i + 1] = Math.min(255, gg * f2);
+            data[i + 2] = Math.min(255, bb * f2);
+            data[i + 3] = 255;
+          }
+        }
+        // Detail clusters: one 2x2 dot per qualifying origin
+        // (origins are 1 in 4 pixels, so the thresholds are a
+        // quarter of the old per-pixel ones — same ground
+        // coverage, four times the dot size).
+        const paint2 = (ox: number, oy: number, cr: number, cg: number, cb: number): void => {
+          for (let dy = 0; dy < 2; dy++) {
+            for (let dx = 0; dx < 2; dx++) {
+              const i = ((py0 + oy + dy) * CHUNK_PX + px0 + ox + dx) * 4;
+              data[i] = cr;
+              data[i + 1] = cg;
+              data[i + 2] = cb;
+              data[i + 3] = 255;
+            }
+          }
+        };
+        for (let oy = 0; oy < SUB_PX; oy += 2) {
+          for (let ox = 0; ox < SUB_PX; ox += 2) {
+            const h = hash2(px0 + ox, py0 + oy, seed ^ 0xde71);
+            if (detail === 1) {
+              // Grass blades are the per-sub-cell tone now;
+              // the dots are fallen leaves, wildflowers and
+              // small stones scattered through the grass.
+              if (h >= 0.1 && h < 0.104) {
+                paint2(ox, oy, 178, 144, 78); // fallen leaf
+              } else if (h >= 0.115 && h < 0.118) {
+                // Wildflower: tiny blue or white dot.
+                if (hash2(px0 + ox + 7, py0 + oy, seed ^ 0xde72) < 0.5) paint2(ox, oy, 122, 152, 232);
+                else paint2(ox, oy, 240, 240, 235);
+              } else if (h >= 0.125 && h < 0.128) {
+                paint2(ox, oy, 140, 140, 145); // small stone
               }
             } else if (detail === 3) {
-              // Snow flecks: rare, pale, close to snow white —
-              // the old bright blue dots read as TV static.
-              if (h < 0.03) {
-                cr = 214;
-                cg = 224;
-                cb = 234;
-              }
+              // Snow flecks: rare, pale, close to snow white.
+              if (h < 0.0075) paint2(ox, oy, 214, 224, 234);
             } else if (detail === 4) {
-              // Water sparkle: bright white shimmer.
-              if (h < 0.015) {
-                cr = 235;
-                cg = 245;
-                cb = 250;
-              }
+              // No baked water sparkle: the live drifting
+              // glints carry the shimmer, and static white
+              // dots on the water read as noise.
             } else if (detail === 5) {
               // Wetland water flecks, teal now.
-              if (h < 0.08) {
-                cr = 62;
-                cg = 148;
-                cb = 140;
-              }
+              if (h < 0.02) paint2(ox, oy, 62, 148, 140);
             } else if (detail === 6) {
               // Stones on dirt/rock: small grey dots.
-              if (h < 0.05) {
-                cr = 141;
-                cg = 141;
-                cb = 148;
-              }
+              if (h < 0.0125) paint2(ox, oy, 141, 141, 148);
             }
-            data[i] = Math.min(255, cr);
-            data[i + 1] = Math.min(255, cg);
-            data[i + 2] = Math.min(255, cb);
-            data[i + 3] = 255;
           }
         }
       }

@@ -523,20 +523,30 @@ function drawMain(): void {
     gameCtx.fillRect(0, 0, viewW, viewH);
   }
   if (warm > 0.35) {
+    // Orange rims on the sun-facing canopy edge: a soft
+    // additive gradient glow hugging the canopy's sun side,
+    // not a thin stroke — the old 2px line floated on the
+    // canopy face and read as yellow rain/scratches.
     const sun = sunPosition(minutesOfDay);
     const side = sun.x > 0.5 ? 1 : -1; // morning sun east, evening west
-    gameCtx.strokeStyle = `rgba(255, 170, 80, ${(warm * 0.55).toFixed(3)})`;
-    gameCtx.lineWidth = Math.max(1.5, 2 * zoom);
-    gameCtx.lineCap = 'round';
+    gameCtx.save();
+    gameCtx.globalCompositeOperation = 'lighter';
     for (const p of plants) {
       if (p.kind !== 'tree') continue;
       const w = p.sprite.w * p.scale * zoom;
       const h = p.sprite.h * p.scale * zoom;
+      const cxp = p.baseX + side * w * 0.28;
+      const cyp = p.baseY - h * 0.62;
+      const rr = w * 0.42;
+      const g = gameCtx.createRadialGradient(cxp, cyp, 0, cxp, cyp, rr);
+      g.addColorStop(0, `rgba(255, 190, 110, ${(warm * 0.3).toFixed(3)})`);
+      g.addColorStop(1, 'rgba(255, 190, 110, 0)');
+      gameCtx.fillStyle = g;
       gameCtx.beginPath();
-      gameCtx.moveTo(p.baseX + side * w * 0.26, p.baseY - h * 0.78);
-      gameCtx.lineTo(p.baseX + side * w * 0.3, p.baseY - h * 0.42);
-      gameCtx.stroke();
+      gameCtx.arc(cxp, cyp, rr, 0, Math.PI * 2);
+      gameCtx.fill();
     }
+    gameCtx.restore();
   }
   if (warm > 0.3) drawBeams(warm);
   // Night water glints: pale dashes on the water, drawn over
@@ -650,6 +660,13 @@ function skyFxNow(): { beams: number; fireflies: number; vignette: number; warm:
 const MINI_R = 64; // minimap pixels == tiles sampled around the centre
 
 function hexToRgb(hex: string): [number, number, number] {
+  // flatColor's water is a blended rgb() string, everything
+  // else a #hex — accept both, or the globe's ocean parses
+  // to NaN and renders black.
+  if (hex.startsWith('rgb(')) {
+    const parts = hex.slice(4, -1).split(',').map((s) => parseInt(s.trim(), 10));
+    return [parts[0], parts[1], parts[2]];
+  }
   return [parseInt(hex.slice(1, 3), 16), parseInt(hex.slice(3, 5), 16), parseInt(hex.slice(5, 7), 16)];
 }
 
@@ -661,6 +678,23 @@ function flatColor(t: Terrain, x: number, y: number): string {
   if (t === 'tree') {
     const sp = treeSpeciesAt(x, y, world.seed);
     return sp ? CANOPY[sp][season] : FLAT_COLORS.tree;
+  }
+  if (t === 'water' || t === 'shallow') {
+    // Water depth as a smooth ramp, same rule as the ground
+    // renderer: shallow turquoise at the shore blending to
+    // deep teal, darkening gently offshore. The old flat
+    // colours stepped hard at the class boundary, so lakes
+    // on the map and minimap showed the same dark blobs as
+    // the ground view.
+    const d = SEA_LEVEL - elevationAt(x, y, world.seed);
+    const tt = Math.max(0, Math.min(1, (d - 0.02) / 0.08));
+    const [sr, sg, sb] = hexToRgb(FLAT_COLORS.shallow);
+    const [dr, dg, db] = hexToRgb(FLAT_COLORS.water);
+    const dark = 1 - 0.2 * Math.max(0, Math.min(1, (d - 0.12) / 0.18));
+    const r = Math.round((sr + (dr - sr) * tt) * dark);
+    const g = Math.round((sg + (dg - sg) * tt) * dark);
+    const b = Math.round((sb + (db - sb) * tt) * dark);
+    return `rgb(${r},${g},${b})`;
   }
   return FLAT_COLORS[t];
 }

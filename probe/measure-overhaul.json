@@ -1,0 +1,33 @@
+{
+  "water": {
+    "maxJump": 19,
+    "waterN": 266,
+    "edge": 121.2416666666667,
+    "centre": 103.08333333333343
+  },
+  "canopy": {
+    "runs": 12,
+    "canopyPx": 390
+  },
+  "willowSpot": {
+    "x": 65,
+    "y": 98
+  },
+  "willow": {
+    "oldStrandPx": 0
+  },
+  "rimNoon": {
+    "n": 222229,
+    "meanR": 75.1955370361204,
+    "warmFrac": 0.005881320619721099
+  },
+  "rimDusk": {
+    "n": 161851,
+    "meanR": 99.27896645680286,
+    "warmFrac": 0.01929552489635529
+  },
+  "dither": {
+    "total": 400,
+    "isolated": 0
+  }
+}

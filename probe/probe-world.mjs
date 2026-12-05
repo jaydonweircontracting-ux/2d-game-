@@ -1309,6 +1309,168 @@ const URL = 'http://localhost:8903/';
   // Restore a calm default view for the checks after this.
   await page.evaluate(() => { window.__lr.setZoom(1); window.__lr.setTime(12 * 60); window.__lr.pause(); });
 
+  // — Graphical overhaul: the four weakest areas from the
+  // audit. Each check is a before/after pixel behaviour —
+  // the old rendering fails it, the new one passes it. —
+  // (1) Water depth is a smooth ramp, not a hard step: no
+  // big colour jump along a transect across the pond, and
+  // the centre reads darker than the shore.
+  await page.evaluate(() => { window.__lr.setZoom(1); window.__lr.setTime(12 * 60); window.__lr.panTo(-16, 72); window.__lr.resume(); });
+  await sleep(600);
+  const waterRamp = await page.evaluate(() => {
+    const c = document.getElementById('game');
+    const ctx = c.getContext('2d');
+    const d = ctx.getImageData(0, 0, c.width, c.height).data;
+    const W = c.width, H = c.height;
+    const y = Math.floor(H * 0.5);
+    const isWater = (i) => d[i + 2] > d[i] + 20 && d[i + 1] > 100;
+    let maxJump = 0, first = -1, last = -1;
+    for (let x = 0; x < W - 1; x++) {
+      const i = (y * W + x) * 4;
+      if (!isWater(i)) continue;
+      if (first < 0) first = x;
+      last = x;
+      const j = (y * W + x + 1) * 4;
+      if (isWater(j)) {
+        const jump = Math.max(Math.abs(d[i] - d[j]), Math.abs(d[i + 1] - d[j + 1]), Math.abs(d[i + 2] - d[j + 2]));
+        if (jump > maxJump) maxJump = jump;
+      }
+    }
+    const span = Math.max(1, last - first);
+    let edgeB = 0, edgeN = 0, centreB = 0, centreN = 0;
+    for (let x = first; x <= last; x++) {
+      const i = (y * W + x) * 4;
+      if (!isWater(i)) continue;
+      const bright = (d[i] + d[i + 1] + d[i + 2]) / 3;
+      const frac = (x - first) / span;
+      if (frac < 0.15 || frac > 0.85) { edgeB += bright; edgeN++; }
+      else if (frac > 0.4 && frac < 0.6) { centreB += bright; centreN++; }
+    }
+    return { maxJump, edge: edgeN ? edgeB / edgeN : 0, centre: centreN ? centreB / centreN : 0 };
+  });
+  check('water depth is a smooth ramp: no hard colour step across the pond, centre darker than shore', waterRamp.maxJump < 30 && waterRamp.centre < waterRamp.edge - 10, { waterRamp });
+
+  // (2) Round canopies have internal foliage detail: a
+  // scanline through a big canopy at zoom 5 crosses many
+  // colour lobes, not three flat halves.
+  const canopyForest = await page.evaluate(() => {
+    const c = window.__lr.camera();
+    for (let r = 0; r <= 200; r += 8) {
+      for (let y = c.y - r; y <= c.y + r; y += 2) {
+        for (let x = c.x - r; x <= c.x + r; x += 2) {
+          if (window.__lr.terrainAt(x, y) === 'tree') return { x, y };
+        }
+      }
+    }
+    return null;
+  });
+  if (canopyForest) {
+    await page.evaluate((f) => { window.__lr.setZoom(5); window.__lr.setTime(12 * 60); window.__lr.panTo(f.x, f.y); }, canopyForest);
+    await sleep(600);
+    const canopyRuns = await page.evaluate(() => {
+      const c = document.getElementById('game');
+      const ctx = c.getContext('2d');
+      const d = ctx.getImageData(0, 0, c.width, c.height).data;
+      const W = c.width, H = c.height;
+      const isCanopy = (i) => d[i] < 130 && d[i + 1] > 60 && d[i + 1] < 200 && d[i + 2] < 110;
+      let bestRuns = 0, bestN = 0;
+      for (let y = Math.floor(H * 0.2); y < Math.floor(H * 0.8); y += 8) {
+        let runs = 0, n = 0, prev = null;
+        for (let x = 0; x < W; x++) {
+          const i = (y * W + x) * 4;
+          if (!isCanopy(i)) { prev = null; continue; }
+          n++;
+          const key = [d[i] >> 3, d[i + 1] >> 3, d[i + 2] >> 3].join(',');
+          if (key !== prev) { runs++; prev = key; }
+        }
+        if (n > bestN) { bestN = n; bestRuns = runs; }
+      }
+      return { runs: bestRuns, canopyPx: bestN };
+    });
+    check('round canopies have internal foliage detail: many colour lobes on one scanline at zoom 5', canopyRuns.runs >= 6 && canopyRuns.canopyPx > 100, { canopyRuns });
+  } else {
+    check('round canopies have internal foliage detail: many colour lobes on one scanline at zoom 5', false, { canopyForest });
+  }
+
+  // (3) Willow strands are dark and short now: zero pixels
+  // of the old light-yellow strand colour on a willow.
+  const willowSpot = await page.evaluate(() => {
+    for (let y = 40; y < 130; y++) {
+      for (let x = -60; x < 80; x++) {
+        if (window.__lr.treeSpecies(x, y) === 'willow') return { x, y };
+      }
+    }
+    return null;
+  });
+  if (willowSpot) {
+    await page.evaluate((w) => { window.__lr.setZoom(2); window.__lr.setTime(12 * 60); window.__lr.panTo(w.x, w.y); }, willowSpot);
+    await sleep(600);
+    const willowPx = await page.evaluate(() => {
+      const c = document.getElementById('game');
+      const ctx = c.getContext('2d');
+      const d = ctx.getImageData(0, 0, c.width, c.height).data;
+      let old = 0;
+      for (let i = 0; i < d.length; i += 4) {
+        if (Math.abs(d[i] - 164) <= 10 && Math.abs(d[i + 1] - 195) <= 10 && Math.abs(d[i + 2] - 87) <= 10) old++;
+      }
+      return { oldStrandPx: old };
+    });
+    check('willow strands no longer read as yellow lines: zero old-strand-colour pixels', willowPx.oldStrandPx < 5, { willowPx });
+  } else {
+    check('willow strands no longer read as yellow lines: zero old-strand-colour pixels', false, { willowSpot });
+  }
+
+  // (4) Golden-hour rims are a soft glow, not a scratch:
+  // at dusk the canopy pixels are measurably warmer than
+  // the same forest at noon.
+  const rimWarmth = async (mins) => {
+    await page.evaluate((m) => { window.__lr.setZoom(1); window.__lr.setTime(m); window.__lr.panTo(44, 108); }, mins);
+    await sleep(600);
+    return page.evaluate(() => {
+      const c = document.getElementById('game');
+      const ctx = c.getContext('2d');
+      const d = ctx.getImageData(0, 0, c.width, c.height).data;
+      let warm = 0, n = 0, rSum = 0;
+      for (let i = 0; i < d.length; i += 4) {
+        const r = d[i], g = d[i + 1], b = d[i + 2];
+        if (r < 130 && g > 60 && g < 200 && b < 110) {
+          n++; rSum += r;
+          if (r > g) warm++;
+        }
+      }
+      return { n, meanR: n ? rSum / n : 0, warmFrac: n ? warm / n : 0 };
+    });
+  };
+  const rimNoon = await rimWarmth(12 * 60);
+  const rimDusk = await rimWarmth(17 * 60);
+  check('golden-hour rims glow softly: canopies warmer at dusk than at noon', rimDusk.meanR > rimNoon.meanR + 10 && rimDusk.warmFrac > rimNoon.warmFrac * 2, { rimNoon, rimDusk });
+
+  // (5) Grass dither is clumped, not confetti: blue flower
+  // dots come in 2x2 clusters, so none is isolated.
+  await page.evaluate(() => { window.__lr.setZoom(5); window.__lr.setTime(12 * 60); window.__lr.panTo(0, 76); });
+  await sleep(600);
+  const dither = await page.evaluate(() => {
+    const c = document.getElementById('game');
+    const ctx = c.getContext('2d');
+    const d = ctx.getImageData(0, 0, c.width, c.height).data;
+    const W = c.width, H = c.height;
+    const isBlue = (x, y) => {
+      if (x < 0 || y < 0 || x >= W || y >= H) return false;
+      const i = (y * W + x) * 4;
+      return Math.abs(d[i] - 122) <= 12 && Math.abs(d[i + 1] - 152) <= 12 && Math.abs(d[i + 2] - 232) <= 12;
+    };
+    let total = 0, isolated = 0;
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        if (!isBlue(x, y)) continue;
+        total++;
+        if (!isBlue(x + 1, y) && !isBlue(x - 1, y) && !isBlue(x, y + 1) && !isBlue(x, y - 1)) isolated++;
+      }
+    }
+    return { total, isolated };
+  });
+  check('grass detail is clumped: flower dots are 2x2 clusters, none isolated', dither.total > 50 && dither.isolated === 0, { dither });
+
   check('no page errors', errors.length === 0, { errors });
   const fails = results.filter((r) => !r.ok).length;
   console.log(`\n${results.length - fails}/${results.length} checks passed`);

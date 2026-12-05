@@ -172,18 +172,43 @@ function roundTree(
   line(ctx, cx, cy + 4, cx + 6, cy - 2, shade(trunkColor, 0.7));
   const dark = shade(canopy, 0.78);
   const light = shade(canopy, 1.22);
-  // Outline blobs, then the fill, then the highlight.
-  blob(ctx, cx - 4, cy + 2, r - 2, dark);
-  blob(ctx, cx + 4, cy + 2, r - 2, dark);
-  blob(ctx, cx, cy - 3, r - 2, dark);
+  const mid = shade(canopy, 0.92);
+  // Multi-lobe canopy: overlapping blobs of different sizes
+  // at seeded offsets — the canopy reads as clustered
+  // foliage with a scalloped edge and a dark rim, not one
+  // flat circle split into a light half and a dark half
+  // (at zoom 2–5 that read as a lollipop, and at 5x as a
+  // giant flat green blob with no interior at all).
+  const lobes: Array<[number, number, number]> = [
+    [0, -3, r - 2],
+    [-5, 1, r - 3],
+    [5, 1, r - 3],
+    [-3, 4, r - 4],
+    [3, 4, r - 4],
+    [0, 1, r - 1],
+  ];
+  for (const [dx, dy, rr] of lobes) blob(ctx, cx + dx, cy + dy, Math.max(3, rr), dark);
   blob(ctx, cx, cy + 1, r - 1, canopy);
-  blob(ctx, cx - 5, cy - 3, Math.max(3, r - 6), light);
-  blob(ctx, cx + 2, cy - 5, Math.max(2, r - 7), light);
+  blob(ctx, cx - 3, cy + 2, Math.max(3, r - 4), mid);
+  blob(ctx, cx + 3, cy - 1, Math.max(3, r - 5), mid);
+  // Shadow clusters low-right, highlight clusters top-left —
+  // the light follows the lobes, not a diagonal half-split.
+  blob(ctx, cx + 5, cy + 4, 3, dark);
+  blob(ctx, cx + 2, cy + 5, 2, dark);
+  blob(ctx, cx - 5, cy - 4, 4, light);
+  blob(ctx, cx + 1, cy - 6, 3, light);
+  blob(ctx, cx - 2, cy - 2, 2, light);
   if (wide) {
-    // Willow: hanging strands below the canopy.
-    for (let i = -3; i <= 3; i++) {
-      const len = 4 + Math.floor(rng() * 4);
-      px(ctx, cx + i * 4, cy + 6, 1, len, shade(canopy, 1.12));
+    // Willow: short dark hanging strands at the canopy's
+    // lower edge. The old 1px light-yellow strands read as
+    // scratches on the canopy — dark, short, with a 1px jog.
+    const strandCol = shade(canopy, 0.82);
+    for (let i = -2; i <= 2; i++) {
+      const len = 3 + Math.floor(rng() * 2);
+      const sx0 = cx + i * 5;
+      const sy0 = cy + 7;
+      px(ctx, sx0, sy0, 1, len, strandCol);
+      px(ctx, sx0 + (i % 2 === 0 ? 1 : -1), sy0 + len, 1, 1, strandCol);
     }
   }
   if (season === 3) {
