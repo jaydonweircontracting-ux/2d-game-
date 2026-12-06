@@ -243,7 +243,7 @@ export class Wildlife {
     if (a.alive && a.energy < 20) a.state = 'rest';
 
     // Mate only when a healthy adult female has a nearby adult male.
-    if (a.alive && a.sex === 'female' && a.age >= info.maturity && a.mateCooldown === 0 && a.health > 65 && a.hunger < 48 && this.random(a.id, day, 33) < 0.025 && live.length < 480) {
+    if (a.alive && a.sex === 'female' && a.age >= info.maturity && a.mateCooldown === 0 && a.health > 65 && a.hunger < 48 && this.random(a.id, day, 33) < 0.025 && this.animals.size < 600) {
       const mate = live.find(o => o.alive && o.species === a.species && o.sex === 'male' && o.age >= info.maturity && o.mateCooldown === 0 && Math.hypot(o.x-a.x,o.y-a.y) <= 4);
       if (mate) {
         const child = this.create(a.species, a.x + (r < 0.5 ? 1 : -1), a.y + (r < 0.5 ? -1 : 1), 0);
