@@ -3552,6 +3552,7 @@ function frameBody(now: number): void {
       return { id:p.id,name:p.name,site:p.site,x:p.x,y:p.y,ageDays:p.ageDays,sex:p.sex,motherId:p.motherId,fatherId:p.fatherId,
         state:p.state,needs:p.needs,traits:{ambition:traits.ambition,cooperation:traits.cooperation,sociability:traits.sociability,intelligence:traits.intelligence,memory:traits.memory},
         knowledge:(detail?.knowledge??[]).map(k=>({id:k.id,level:k.level})),tool:detail?.tool,
+        weapon:detail?.weapon,armor:detail?.armor,
         skills:(detail?.skills??[]).map(s=>({id:s.id,level:s.level})) };
     });
     const societySites = people.siteList().map((site, index) => ({
@@ -3564,10 +3565,20 @@ function frameBody(now: number): void {
       const societyChild: SocietyCitizen = { id:child.id,name:child.name,site:child.site,x:child.x,y:child.y,ageDays:child.ageDays,sex:child.sex,
         motherId:child.motherId,fatherId:child.fatherId,state:child.state,needs:child.needs,
         traits:{ambition:child.traits.ambition,cooperation:child.traits.cooperation,sociability:child.traits.sociability,intelligence:child.traits.intelligence,memory:child.traits.memory},
-        knowledge:child.knowledge.summary().map(k=>({id:k.id,level:k.level})),tool:child.tool };
+        knowledge:child.knowledge.summary().map(k=>({id:k.id,level:k.level})),tool:child.tool,weapon:child.weapon,armor:child.armor,
+        skills:(Object.keys(child.skills) as Array<keyof typeof child.skills>).map(id=>({id,level:Math.floor(child.skills[id]/100)})) };
       societyCitizens.push(societyChild);
       return societyChild;
+    },(id,damage) => {
+      const citizen=people.peopleList().find(p=>p.id===id);
+      if(!citizen)return null;
+      const health=Math.max(0,citizen.needs.health-damage);
+      people.setPersonNeeds(id,{health});
+      return health<=0?'fallen':'wounded';
     });
+    // Equip only actual levy members, consuming carried materials or
+    // ingots from their settlement's metal store; no gear is spawned.
+    for(const kingdom of society.snapshot().kingdoms)for(const id of kingdom.levyIds)people.armCitizen(id);
     const newSocietyEvents = society.snapshot().events.slice(previousSocietyEventCount);
     for (const event of newSocietyEvents) {
       const historyKind = event.kind === 'birth' ? 'population' : event.kind === 'death' ? 'crisis' : event.kind === 'kingdom' ? 'milestone' : 'settlement';
