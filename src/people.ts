@@ -3677,6 +3677,36 @@ export class People {
     return true;
   }
 
+  /** Study a topic preserved in a written book. The reader must
+   * live at the book's settlement and satisfy the discovery's
+   * prerequisite; reading advances the same Knowledge engine
+   * used by observation, experimentation and practice. */
+  studyFromBook(id:number,discoveryId:string,bookSite:number):
+    {status:'observed'|'experimented'|'discovered'|'practiced'|'mastered'|'blocked'|'already-known'|'busy';level:number}|null {
+    const p=this.people.find(q=>q.id===id);
+    const def=DISCOVERIES.find(d=>d.id===discoveryId);
+    if(!p||!def)return null;
+    const level=p.knowledge.levelOf(discoveryId);
+    if(p.site!==bookSite)return {status:'blocked',level};
+    if(!['idle','rest','guard'].includes(p.state))return {status:'busy',level};
+    if(def.prereq&&p.knowledge.levelOf(def.prereq.id)<def.prereq.level)return {status:'blocked',level};
+    if(level===0){
+      p.knowledge.observe(discoveryId);this.version++;
+      return {status:'observed',level:1};
+    }
+    if(level===1||level===2){
+      const result=p.knowledge.attempt(discoveryId,p.traits,skillLevel(p.skills.toolmaking),()=>this.rng());
+      this.version++;
+      return {status:result.success?'discovered':'experimented',level:result.level};
+    }
+    if(level===3||level===4){
+      const next=p.knowledge.practice(discoveryId,50+p.traits.memory*0.4);
+      this.version++;
+      return {status:next>level?(next>=5?'mastered':'practiced'):'practiced',level:next};
+    }
+    return {status:'already-known',level};
+  }
+
   /** Load carried military rations from a real settlement granary.
    * Only citizens close to their home granary can draw supplies;
    * bread and fruit are removed from shared stores, not created. */
