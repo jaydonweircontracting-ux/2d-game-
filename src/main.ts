@@ -157,7 +157,7 @@ let people = makePeople();
 // Settlement-scale census, civic milestones and chronological history.
 // People/Farm/Industry remain the authoritative simulation systems.
 const civilization = new Civilization();
-const socialHistory = new SocialHistory();
+let socialHistory = new SocialHistory();
 let civilizationDay = -1;
 
 // — Disasters: rain, tornadoes, volcanoes, tsunamis, fires,
@@ -2818,6 +2818,8 @@ function advanceDays(n: number): void {
     camera = world.startCenter();
     names = new Names(n, camera.x, camera.y);
     people = makePeople();
+    socialHistory = new SocialHistory();
+    civilizationDay = -1;
     disasters = makeDisasters();
     scheduleWarmup();
     showSeed();
@@ -3069,6 +3071,7 @@ function advanceDays(n: number): void {
   discoveryList: () => socialHistory.snapshot().discoveries,
   rumours: () => socialHistory.snapshot().rumours,
   historyBooks: () => socialHistory.snapshot().books,
+  recordStory: (title: string, detail: string, site = 0) => socialHistory.recordEvent(day, site, title, detail, people.peopleList().filter(p => p.site === site).slice(0, 5).map(p => ({ id: p.id, name: p.name }))),
   civilizationEras: () => civilization.eraDefinitions(),
   recordHistory: (kind: 'milestone' | 'population' | 'settlement' | 'crisis', title: string, detail: string) => civilization.recordEvent(day, kind, title, detail),
   peopleEnabled: (): boolean => people.enabled,
