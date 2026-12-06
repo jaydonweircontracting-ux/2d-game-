@@ -5,6 +5,9 @@ export interface SocietyCitizen {
   motherId:number|null; fatherId:number|null; state:string;
   needs:{hunger:number;thirst:number;energy:number;warmth:number;health:number};
   traits:{ambition:number;cooperation:number;sociability:number;intelligence:number;memory:number};
+  knowledge?:Array<{id:string;level:number}>;
+  tool?:string;
+  skills?:Array<{id:string;level:number}>;
 }
 export interface SocietySettlement { x:number;y:number;name:string|null;population:number }
 export interface FamilyMember {
@@ -20,8 +23,10 @@ export interface KingdomRecord {
   id:number;name:string;foundedDay:number;capitalSite:number;leaderId:number;leaderName:string;
   sites:number[];population:number;families:number;territoryRadius:number;stability:number;
   government:'clan council'|'chiefdom'|'kingdom';relations:KingdomRelation[];
+  culture:string;army:number;armyStrength:number;territorySites:number[];succession:number[];
+  warsWon:number;warsLost:number;
 }
-export interface SocietyEvent {day:number;kind:'family'|'birth'|'death'|'kingdom'|'diplomacy';title:string;detail:string}
+export interface SocietyEvent {day:number;kind:'family'|'birth'|'death'|'kingdom'|'diplomacy'|'succession'|'military'|'expansion';title:string;detail:string}
 export interface SocietySnapshot {
   day:number;families:FamilyRecord[];kingdoms:KingdomRecord[];events:SocietyEvent[];
   population:number;births:number;deaths:number;
@@ -129,43 +134,117 @@ export class Society {
     this.families.set(id,family);return family;
   }
   private updateKingdoms(day:number,citizens:SocietyCitizen[],settlements:SocietySettlement[]):void {
-    const counts=new Map<number,number>();for(const p of citizens)counts.set(p.site,(counts.get(p.site)||0)+1);
-    const occupied=settlements.map((s,i)=>({site:i,x:s.x,y:s.y,name:s.name||`Settlement ${i+1}`,population:counts.get(i)||0})).filter(s=>s.population>0);
+    const counts=new Map<number,number>();
+    for(const p of citizens)counts.set(p.site,(counts.get(p.site)||0)+1);
+    const occupied=settlements.map((s,i)=>({site:i,x:s.x,y:s.y,name:s.name||`Settlement ${i+1}`,population:counts.get(i)||0}))
+      .filter(s=>s.population>0).sort((a,b)=>a.site-b.site);
+    // A growing realm projects influence farther from its existing settlements.
+    // Small outposts can join a nearby established realm; distant populations
+    // remain independent and can found their own political identity.
     const groups:Array<typeof occupied>=[];
-    for(const site of occupied){let group=groups.find(g=>g.some(other=>Math.hypot(other.x-site.x,other.y-site.y)<=220));if(!group){group=[];groups.push(group);}group.push(site);}
+    for(const site of occupied){
+      let group=groups.find(g=>{
+        const pop=g.reduce((n,s)=>n+s.population,0);
+        const reach=pop>=18?220+Math.min(180,pop*1.5):220;
+        return g.some(other=>Math.hypot(other.x-site.x,other.y-site.y)<=reach);
+      });
+      if(!group){group=[];groups.push(group);}
+      group.push(site);
+    }
     const used=new Set<number>();
-    for(const group of groups) {
+    for(const group of groups){
       const pop=group.reduce((n,s)=>n+s.population,0);
       if(pop<18)continue;
-      const siteIds=group.map(s=>s.site).sort((a,b)=>a-b);const id=siteIds[0]+1;used.add(id);
+      const siteIds=group.map(s=>s.site).sort((a,b)=>a-b),id=siteIds[0]+1;
+      used.add(id);
       let kingdom=this.kingdoms.get(id);
       const capital=[...group].sort((a,b)=>b.population-a.population||a.site-b.site)[0];
-      const candidates=citizens.filter(p=>siteIds.includes(p.site)&&p.ageDays>=18*120);
+      const realmCitizens=citizens.filter(p=>siteIds.includes(p.site));
+      const candidates=realmCitizens.filter(p=>p.ageDays>=18*120);
       candidates.sort((a,b)=>this.leadership(b)-this.leadership(a)||a.id-b.id);
+      const adults=realmCitizens.filter(p=>p.ageDays>=16*120);
+      const equipped=adults.filter(p=>p.tool&&p.tool!=='none');
+      const army=Math.min(Math.floor(adults.length*0.35),Math.floor(equipped.length*0.75));
+      const toolTier=(tool:string|undefined):number=>({none:0,wood:1,stone:1,copper:2,bronze:3,iron:4}[tool||'none']||0);
+      const avgTier=equipped.length?equipped.reduce((n,p)=>n+toolTier(p.tool),0)/equipped.length:0;
+      const leaderCandidate=candidates[0];
+      const culture=this.cultureOf(realmCitizens);
+      const previousSites=kingdom?.sites.length??0;
       if(!kingdom){
-        const leader=candidates[0];if(!leader)continue;
-        kingdom={id,name:`${capital.name} Realm`,foundedDay:day,capitalSite:capital.site,leaderId:leader.id,leaderName:leader.name,
+        if(!leaderCandidate)continue;
+        kingdom={id,name:`${capital.name} Realm`,foundedDay:day,capitalSite:capital.site,leaderId:leaderCandidate.id,leaderName:leaderCandidate.name,
           sites:siteIds,population:pop,families:0,territoryRadius:18+Math.sqrt(pop)*5,stability:65,
-          government:pop>=50?'kingdom':pop>=30?'chiefdom':'clan council',relations:[]};
-        this.kingdoms.set(id,kingdom);this.event(day,'kingdom',`The ${kingdom.name} is founded`,`${leader.name} becomes the first leader of a realm uniting ${siteIds.length} settlement(s).`);
-      } else {
+          government:pop>=50?'kingdom':pop>=30?'chiefdom':'clan council',relations:[],
+          culture,army,armyStrength:army*(1+avgTier*0.12+leaderCandidate.traits.ambition/700),
+          territorySites:[...siteIds],succession:[leaderCandidate.id],warsWon:0,warsLost:0};
+        this.kingdoms.set(id,kingdom);
+        this.event(day,'kingdom',`The ${kingdom.name} is founded`,`${leaderCandidate.name} becomes the first leader of a realm uniting ${siteIds.length} settlement(s).`);
+        if(army>0)this.event(day,'military',`${kingdom.name} raises its first levy`,`${army} adult citizens with working tools are available for defence; this is a citizen levy, not a standing professional army.`);
+      }else{
+        const oldCulture=kingdom.culture,oldArmy=kingdom.army;
         kingdom.sites=siteIds;kingdom.population=pop;kingdom.capitalSite=capital.site;
-        if(candidates.length&&!candidates.some(p=>p.id===kingdom!.leaderId)){kingdom.leaderId=candidates[0].id;kingdom.leaderName=candidates[0].name;this.event(day,'kingdom',`${kingdom.name} chooses a new leader`,`${kingdom.leaderName} takes leadership after the former leader leaves.`);}
-        kingdom.territoryRadius=18+Math.sqrt(pop)*5;kingdom.government=pop>=50?'kingdom':pop>=30?'chiefdom':'clan council';
+        if(leaderCandidate&&!candidates.some(p=>p.id===kingdom!.leaderId)){
+          const familyId=this.familyByPerson.get(kingdom.leaderId);
+          const family=familyId===undefined?undefined:this.families.get(familyId);
+          const relatives=family?candidates.filter(p=>family.members.some(m=>m.id===p.id&&m.alive)):[];
+          const successor=[...(relatives.length?relatives:candidates)].sort((a,b)=>this.leadership(b)-this.leadership(a)||a.id-b.id)[0];
+          if(successor){
+            const formerLeader=kingdom.leaderName;
+            kingdom.leaderId=successor.id;kingdom.leaderName=successor.name;
+            kingdom.succession.push(successor.id);
+            this.event(day,'succession',`${successor.name} succeeds to ${kingdom.name}`,
+              relatives.length?`${successor.name} inherits leadership through the ruling family after ${formerLeader} leaves office or dies.`:`${successor.name} is selected by the realm after ${formerLeader} leaves office or dies.`);
+          }
+        }
+        if(siteIds.length>previousSites){
+          const added=siteIds.filter(s=>!kingdom!.territorySites.includes(s));
+          kingdom.territorySites=[...new Set([...kingdom.territorySites,...siteIds])];
+          if(added.length)this.event(day,'expansion',`${kingdom.name} expands its territory`,
+            `${added.map(s=>settlements[s]?.name||`Settlement ${s+1}`).join(', ')} comes within the realm's growing sphere of influence.`);
+        }
+        if(oldCulture!==culture)this.event(day,'kingdom',`${kingdom.name} develops a new tradition`,`Its shared knowledge now centres on ${culture.toLowerCase()}.`);
+        if(army>oldArmy&&army>0&&day%30===0)this.event(day,'military',`${kingdom.name} strengthens its levy`,`The available citizen levy grows to ${army} adults as more people gain working tools.`);
+        kingdom.culture=culture;kingdom.army=army;
+        kingdom.armyStrength=army*(1+avgTier*0.12+(leaderCandidate?.traits.ambition??50)/700);
+        kingdom.territoryRadius=18+Math.sqrt(pop)*5+Math.max(0,siteIds.length-1)*12;
+        kingdom.government=pop>=50?'kingdom':pop>=30?'chiefdom':'clan council';
       }
       kingdom.families=[...this.families.values()].filter(f=>siteIds.includes(f.site)&&f.members.some(m=>m.alive)).length;
       kingdom.stability=clamp(60+group.length*4+Math.min(20,kingdom.families)-Math.max(0,30-pop)*1.2);
     }
-    for(const [id,k] of this.kingdoms)if(!used.has(id)&&day-k.foundedDay>120){this.kingdoms.delete(id);this.event(day,'kingdom','A realm dissolves',`${k.name} falls below the population needed to remain united.`);}
+    for(const [id,k] of this.kingdoms)if(!used.has(id)&&day-k.foundedDay>120){
+      this.kingdoms.delete(id);this.event(day,'kingdom','A realm dissolves',`${k.name} falls below the population needed to remain united.`);
+    }
     const realms=[...this.kingdoms.values()];
-    for(const realm of realms) realm.relations=[];
+    for(const realm of realms)realm.relations=[];
     for(let i=0;i<realms.length;i++)for(let j=i+1;j<realms.length;j++){
       const a=realms[i],b=realms[j],key=this.pairKey(a.id,b.id);
-      let score=this.relations.get(key);if(score===undefined){score=Math.round(hash(this.seed,a.id,b.id)*41)-20;this.relations.set(key,score);}
-      if(day%30===0){const distance=Math.hypot(settlements[a.capitalSite].x-settlements[b.capitalSite].x,settlements[a.capitalSite].y-settlements[b.capitalSite].y);score=clamp(score+(distance<160?-3:1),-100,100);this.relations.set(key,score);}
+      let score=this.relations.get(key);
+      if(score===undefined){score=Math.round(hash(this.seed,a.id,b.id)*41)-20;this.relations.set(key,score);}
+      if(day%30===0){
+        const distance=Math.hypot(settlements[a.capitalSite].x-settlements[b.capitalSite].x,settlements[a.capitalSite].y-settlements[b.capitalSite].y);
+        score=clamp(score+(distance<160?-3:1),-100,100);
+        const status:KingdomRelation['status']=score<=-75?'war':score<=-40?'rival':score>=65?'allied':score>=30?'friendly':'neutral';
+        if(status==='war'&&a.army>0&&b.army>0){
+          const powerA=a.armyStrength*(0.8+hash(this.seed,day,a.id)*0.4);
+          const powerB=b.armyStrength*(0.8+hash(this.seed,day,b.id)*0.4);
+          if(powerA>=powerB){a.warsWon++;b.warsLost++;a.stability=clamp(a.stability+2);b.stability=clamp(b.stability-5);score=clamp(score+8,-100,100);}
+          else{b.warsWon++;a.warsLost++;b.stability=clamp(b.stability+2);a.stability=clamp(a.stability-5);score=clamp(score+8,-100,100);}
+          this.event(day,'military',`A border battle between ${a.name} and ${b.name}`,
+            `${powerA>=powerB?a.name:b.name} wins an abstracted clash of citizen levies. No individual casualties or equipment are fabricated; supply and tactical combat remain future systems.`);
+        }
+        this.relations.set(key,score);
+      }
       const status:KingdomRelation['status']=score<=-75?'war':score<=-40?'rival':score>=65?'allied':score>=30?'friendly':'neutral';
       a.relations.push({kingdomId:b.id,score,status});b.relations.push({kingdomId:a.id,score,status});
     }
+  }
+  private cultureOf(citizens:SocietyCitizen[]):string {
+    const names:Record<string,string>={'iron-smelting':'Ironworking tradition',bronze:'Bronze craft tradition',smelting:'Furnace tradition',farming:'Harvest tradition','wooden-tools':'Woodworking tradition','stone-cutting':'Stonecraft tradition',fire:'Hearth tradition'};
+    const counts=new Map<string,number>();
+    for(const p of citizens)for(const k of p.knowledge??[])if(k.level>=3&&names[k.id])counts.set(k.id,(counts.get(k.id)||0)+1);
+    const winner=[...counts.entries()].sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0]))[0];
+    return winner?names[winner[0]]:'Oral tradition';
   }
   private leadership(p:SocietyCitizen):number{return p.traits.ambition*0.35+p.traits.cooperation*0.25+p.traits.intelligence*0.25+p.traits.sociability*0.15;}
   snapshot():SocietySnapshot {
