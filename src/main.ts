@@ -3583,7 +3583,7 @@ function frameBody(now: number): void {
     for(const kingdom of society.snapshot().kingdoms)for(const id of kingdom.levyIds)people.armCitizen(id);
     const newSocietyEvents = society.snapshot().events.slice(previousSocietyEventCount);
     for (const event of newSocietyEvents) {
-      const historyKind = event.kind === 'birth' ? 'population' : event.kind === 'death' ? 'crisis' : event.kind === 'kingdom' ? 'milestone' : 'settlement';
+      const historyKind = event.kind === 'birth' ? 'population' : event.kind === 'death' || event.kind === 'military' ? 'crisis' : event.kind === 'kingdom' ? 'milestone' : 'settlement';
       civilization.recordEvent(day,historyKind,event.title,event.detail);
       socialHistory.recordEvent(day,0,event.title,event.detail,people.peopleList().slice(0,5).map(p=>({id:p.id,name:p.name})));
     }
