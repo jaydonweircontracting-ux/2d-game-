@@ -260,8 +260,8 @@ libraryBookSelect?.addEventListener('change',renderLibraryPanel);
 document.getElementById('library-study-btn')?.addEventListener('click',()=>{
   const snapshot=socialHistory.snapshot();
   const book=snapshot.books.find(b=>b.id===Number(libraryBookSelect?.value));
-  const readerId=Number(libraryReaderSelect?.value),discoveryId=libraryKnowledgeSelect?.value;
-  if(!book||!readerId||!discoveryId){if(libraryStudyStatus)libraryStudyStatus.textContent='Choose a book, a reader and a topic first.';return;}
+  const readerValue=libraryReaderSelect?.value,readerId=Number(readerValue),discoveryId=libraryKnowledgeSelect?.value;
+  if(!book||!readerValue||!discoveryId){if(libraryStudyStatus)libraryStudyStatus.textContent='Choose a book, a reader and a topic first.';return;}
   if(!book.knowledgeIds.includes(discoveryId)){if(libraryStudyStatus)libraryStudyStatus.textContent='This book does not contain that recorded topic.';return;}
   const result=people.studyFromBook(readerId,discoveryId,book.site);
   const reader=people.peopleList().find(p=>p.id===readerId);
