@@ -330,12 +330,14 @@ function makeWorld(seed, opts = {}) {
     faith: w.citizens.filter((p) => p.faith !== null).map((p) => [p.id, p.faith]),
     coin: w.citizens.filter((p) => p.coin > 0).map((p) => [p.id, p.coin]),
     jailed: w.citizens.filter((p) => p.jailedUntil > 0).map((p) => [p.id, p.jailedUntil]),
+    special: [[w.citizens[0].id, ['rat', 'boat']], [w.citizens[1].id, ['miracle_born']]],
   };
   const save = w.kingdom.serialize(perPerson);
   const k2 = new KingdomSystems(7);
   const back = k2.restore(save);
   check(back.faith.length === perPerson.faith.length, 'faith should survive the round-trip');
   check(back.coin.length === perPerson.coin.length, 'coin should survive the round-trip');
+  check(JSON.stringify(back.special) === JSON.stringify(perPerson.special), 'special traits should survive the round-trip');
   check(k2.treasuryOf(1) === w.kingdom.treasuryOf(1), 'the treasury should survive the round-trip');
   check(JSON.stringify(k2.lawOf(1)) === JSON.stringify(w.kingdom.lawOf(1)), 'laws should survive the round-trip');
   const empty = new KingdomSystems(7);

@@ -56,6 +56,13 @@ import { Industry, SMELT_RECIPES } from './industry';
 import type { Furnace, MetalKind, MetalStockKind, OreKind, SmeltKind } from './industry';
 import { Knowledge, makeTraits, skillLevel, DISCOVERIES, SKILL_IDS } from './knowledge';
 import type { SkillId, Traits } from './knowledge';
+import {
+  canCrossWater, energyRateMul, harmRateMul, hasSpecial, healRateMul, hungerRateMul,
+  learnRateMul, mealMul, observeDelta, rollBirthSpecial, siteWorkMul,
+  SPECIAL_TRAIT_IDS, speedMul as traitSpeedMul,
+  teachChanceBonus, teachGivesBonus, thirstRateMul,
+} from './specialTraits';
+import type { SpecialTraitId } from './specialTraits';
 import { Names } from './names';
 
 /** What people.ts needs from the world — a narrow interface
@@ -277,6 +284,10 @@ export interface LifeRecord {
   /** How the dead were laid to rest (Valdrin V3 burial):
    * 'burn' (the pyre) or 'grove' (fed to the grove). */
   burial: 'burn' | 'grove' | null;
+  /** Special traits (WorldBox traits): rare flags with
+   * real effects, kept on the record so the chronicle
+   * remembers who carried what. */
+  special: SpecialTraitId[];
   /** Life goals completed (Empty Island): kind + day. */
   goals: Array<{ kind: string; day: number }>;
 }
@@ -411,6 +422,11 @@ export interface Person {
   /** Needs, traits, skills and knowledge (Milestones 2–3). */
   needs: Needs;
   traits: Traits;
+  /** Special traits (WorldBox traits): rare flags with
+   * real effects — learning, needs, speed, water, and
+   * settlement leadership. Follow the person, not the
+   * site; set by birth, or given/removed by the player. */
+  special: SpecialTraitId[];
   skills: Record<SkillId, number>;
   knowledge: Knowledge;
   tool: Tool;
@@ -842,6 +858,7 @@ export class People {
       // arrive as settlers, not as the starving.
       needs: { hunger: 70, thirst: 70, energy: 90, warmth: 80, health: 100 },
       traits: makeTraits(mulberry32(this.seed ^ (id * 40503 + 7))),
+      special: [],
       skills: { gathering: 0, woodworking: 0, toolmaking: 0, cooking: 0, farming: 0, mining: 0, smelting: 0, smithing: 0 },
       knowledge: new Knowledge(),
       tool: 'none',
@@ -885,6 +902,7 @@ export class People {
       deathDay: null,
       deathCause: null,
       burial: null,
+      special: [],
       goals: [],
     });
     return p;
@@ -944,6 +962,12 @@ export class People {
       inheritedTraits[trait] = Math.max(0, Math.min(100, Math.round((mother.traits[trait] + father.traits[trait]) / 2 + mutation)));
     }
     child.traits = inheritedTraits;
+    // Special traits (WorldBox traits): a rare birth gift
+    // — about 1 birth in 9 carries one, miracle-born the
+    // commonest. Deterministic per seed + child id, through
+    // this one hook (the single birth path for the game).
+    const birthRng = mulberry32(this.seed ^ (child.id * 32452843 + 199));
+    child.special = rollBirthSpecial(birthRng);
     const inheritanceRng = mulberry32(this.seed ^ (child.id * 32452843 + 97));
     child.knowledge.inheritFrom([mother.knowledge, father.knowledge], child.traits.memory, inheritanceRng);
     child.motherId = motherId;
@@ -962,6 +986,7 @@ export class People {
       rec.fatherId = fatherId;
       rec.surname = child.surname;
       rec.race = child.race;
+      rec.special = [...child.special];
     }
     const mRec = this.lives.get(motherId);
     if (mRec) {
@@ -1087,7 +1112,19 @@ export class People {
     return true;
   }
 
-  private findPath(from: { x: number; y: number }, to: { x: number; y: number }, maxNodes = 20000): Array<{ x: number; y: number }> | null {
+  /** Walkability for one walker: a boat bearer crosses
+   * water and shallows other people cannot — the path
+   * itself is what changes, not the world. Land rules
+   * (huts, fires, furnaces, walls) still apply. */
+  private walkableFor(walker: Person | null, x: number, y: number): boolean {
+    if (walker && canCrossWater(walker.special)) {
+      const t = this.w.terrainAt(x, y);
+      if (t === 'water' || t === 'shallow') return true;
+    }
+    return this.walkable(x, y);
+  }
+
+  private findPath(from: { x: number; y: number }, to: { x: number; y: number }, maxNodes = 20000, walker: Person | null = null): Array<{ x: number; y: number }> | null {
     // The neighbour order is shuffled per path: a fixed
     // order made every person take the identical route and
     // walk in a line. (BFS still finds a shortest path —
@@ -1121,7 +1158,7 @@ export class People {
         // The destination itself is always reachable — a
         // person can arrive at their tree even if another
         // person is standing beside it.
-        if ((nx !== to.x || ny !== to.y) && !this.walkable(nx, ny)) continue;
+        if ((nx !== to.x || ny !== to.y) && !this.walkableFor(walker, nx, ny)) continue;
         seen.add(k);
         prev.set(k, { ...cur });
         queue.push({ x: nx, y: ny });
@@ -1252,9 +1289,34 @@ export class People {
    * in the last month of pregnancy moves slower. */
   private stepInterval(p: Person): number {
     let mul = p.speed;
+    // Special traits: a rat moves faster, and a rat king
+    // at the settlement makes everyone there work faster.
+    mul *= traitSpeedMul(p.special);
+    mul *= siteWorkMul(this.siteHasRatKing(p.site));
     if (p.state === 'chop') mul *= CHOP_SPEED[p.tool];
     if (p.pregnant && this.lastDay >= p.pregnant.dueDay - 30) mul *= 0.55;
     return STEP_MINUTES / (this.speedMul * mul);
+  }
+
+  /** Does this settlement have a rat king resident? A
+   * natural leader makes the whole settlement work
+   * faster — the effect follows the person, not the site,
+   * so it moves when they migrate. */
+  private siteHasRatKing(site: number): boolean {
+    for (const q of this.people) {
+      if (q.site === site && hasSpecial(q.special, 'ratKing')) return true;
+    }
+    return false;
+  }
+
+  /** Is a scarred teacher (scar of divinity) within 3
+   * tiles? People nearby learn faster from their presence. */
+  private nearScarOfDivinity(p: Person): boolean {
+    for (const q of this.people) {
+      if (q !== p && hasSpecial(q.special, 'scar_of_divinity')
+        && Math.max(Math.abs(q.x - p.x), Math.abs(q.y - p.y)) <= 3) return true;
+    }
+    return false;
   }
 
   /** Fraction of the current step interval elapsed — kept
@@ -1603,10 +1665,12 @@ export class People {
   private decayNeeds(p: Person, mins: number): void {
     const h = mins / 60;
     const n = p.needs;
-    n.hunger = this.clampNeed(n.hunger - HUNGER_PER_HOUR * h);
-    n.thirst = this.clampNeed(n.thirst - THIRST_PER_HOUR * h);
+    // Special traits: a rat eats half as much and tires
+    // slower; a zombie barely hungers or thirsts at all.
+    n.hunger = this.clampNeed(n.hunger - HUNGER_PER_HOUR * hungerRateMul(p.special) * h);
+    n.thirst = this.clampNeed(n.thirst - THIRST_PER_HOUR * thirstRateMul(p.special) * h);
     if (p.state === 'rest') n.energy = this.clampNeed(n.energy + REST_ENERGY_PER_HOUR * h);
-    else n.energy = this.clampNeed(n.energy - ENERGY_PER_HOUR * h);
+    else n.energy = this.clampNeed(n.energy - ENERGY_PER_HOUR * energyRateMul(p.special) * h);
     let warmRate: number;
     if (p.state === 'warm') {
       // Warmth comes from a LIT fire beside you — sitting by
@@ -1618,11 +1682,14 @@ export class People {
     else warmRate = WARMTH_DAY_PER_HOUR;
     n.warmth = this.clampNeed(n.warmth + warmRate * h);
     let healthRate = 0;
-    if (n.hunger <= 0) healthRate -= HEALTH_STARVE_PER_HOUR;
-    if (n.thirst <= 0) healthRate -= HEALTH_STARVE_PER_HOUR;
-    if (n.warmth <= 0) healthRate -= HEALTH_FREEZE_PER_HOUR;
+    // A zombie is hard to kill: harm hurts half as much.
+    const harmMul = harmRateMul(p.special);
+    if (n.hunger <= 0) healthRate -= HEALTH_STARVE_PER_HOUR * harmMul;
+    if (n.thirst <= 0) healthRate -= HEALTH_STARVE_PER_HOUR * harmMul;
+    if (n.warmth <= 0) healthRate -= HEALTH_FREEZE_PER_HOUR * harmMul;
     if (healthRate === 0 && n.hunger > 50 && n.thirst > 50 && n.warmth > 30) {
-      healthRate = HEALTH_HEAL_PER_HOUR;
+      // A miracle-born person mends twice as fast.
+      healthRate = HEALTH_HEAL_PER_HOUR * healRateMul(p.special);
     }
     n.health = this.clampNeed(n.health + healthRate * h);
   }
@@ -1816,7 +1883,7 @@ export class People {
         const d = Math.max(Math.abs(partner.x - p.x), Math.abs(partner.y - p.y));
         if (d > 2 && this.rng() < 0.6) {
           const dest = this.nearWalkable(partner.x, partner.y, 1) ?? { x: partner.x, y: partner.y };
-          const path = this.findPath({ x: p.x, y: p.y }, dest);
+          const path = this.findPath({ x: p.x, y: p.y }, dest, 20000, p);
           if (path) {
             p.target = dest;
             p.path = path;
@@ -1976,12 +2043,15 @@ export class People {
     }
     // Teach something I know well (sociability). Only one
     // lesson per decision — teaching takes a moment.
-    if (this.rng() < (p.traits.sociability / 100) * 0.5 * crossRace * crossFaith) {
+    // Special traits: a scarred teacher is far more likely
+    // to be the one teaching, and their lessons reach one
+    // knowledge level higher than the normal teach cap.
+    if (this.rng() < (p.traits.sociability / 100) * 0.5 * crossRace * crossFaith + teachChanceBonus(p.special)) {
       for (const def of DISCOVERIES) {
         const mine = p.knowledge.levelOf(def.id);
         if (mine < def.teachMin) continue;
-        if (nb.knowledge.levelOf(def.id) >= Math.min(def.teachGives, mine - 1)) continue;
-        const res = nb.knowledge.teachFrom(p.knowledge, def.id, nb.traits.memory, this.rng);
+        if (nb.knowledge.levelOf(def.id) >= Math.min(def.teachGives + teachGivesBonus(p.special), mine - 1)) continue;
+        const res = nb.knowledge.teachFrom(p.knowledge, def.id, nb.traits.memory, this.rng, teachGivesBonus(p.special));
         if (res.taught) {
           p.teaches++;
           p.state = 'idle';
@@ -2024,7 +2094,7 @@ export class People {
             const ax = wx + d.x;
             const ay = wy + d.y;
             if (!this.walkable(ax, ay)) continue;
-            const path = this.findPath({ x: p.x, y: p.y }, { x: ax, y: ay });
+            const path = this.findPath({ x: p.x, y: p.y }, { x: ax, y: ay }, 20000, p);
             if (!path) continue;
             p.target = { x: ax, y: ay };
             p.path = path;
@@ -2054,7 +2124,7 @@ export class People {
       const ax = found.x + d.x;
       const ay = found.y + d.y;
       if (!this.walkable(ax, ay)) continue;
-      const path = this.findPath({ x: p.x, y: p.y }, { x: ax, y: ay });
+      const path = this.findPath({ x: p.x, y: p.y }, { x: ax, y: ay }, 20000, p);
       if (!path) continue;
       p.target = { x: found.x, y: found.y };
       p.path = path;
@@ -2071,7 +2141,7 @@ export class People {
 
   /** Walk home to the doorstep and rest. */
   private goRest(p: Person): void {
-    const path = this.findPath({ x: p.x, y: p.y }, { x: p.doorX, y: p.doorY });
+    const path = this.findPath({ x: p.x, y: p.y }, { x: p.doorX, y: p.doorY }, 20000, p);
     p.target = { x: p.doorX, y: p.doorY };
     p.path = path ?? [];
     p.pathI = 0;
@@ -2095,7 +2165,7 @@ export class People {
       const ax = fire.x + d.x;
       const ay = fire.y + d.y;
       if (!this.walkable(ax, ay)) continue;
-      const path = this.findPath({ x: p.x, y: p.y }, { x: ax, y: ay });
+      const path = this.findPath({ x: p.x, y: p.y }, { x: ax, y: ay }, 20000, p);
       if (!path) continue;
       p.target = { x: ax, y: ay };
       p.path = path;
@@ -2151,7 +2221,9 @@ export class People {
   private eatMeal(p: Person): void {
     if (p.bread > 0) {
       p.bread -= 1;
-      p.needs.hunger = this.clampNeed(p.needs.hunger + BREAD_HUNGER);
+      // Special traits: a rat gets half as much again from
+      // the same food, so they eat less often.
+      p.needs.hunger = this.clampNeed(p.needs.hunger + BREAD_HUNGER * mealMul(p.special));
       return;
     }
     if (p.food <= 0) return;
@@ -2160,14 +2232,14 @@ export class People {
     const cooked = !!nearFire && nearFire.lit;
     if (cooked) {
       const mult = 2 + skillLevel(p.skills.cooking) * 0.1;
-      p.needs.hunger = this.clampNeed(p.needs.hunger + MEAL_HUNGER * mult);
+      p.needs.hunger = this.clampNeed(p.needs.hunger + MEAL_HUNGER * mult * mealMul(p.special));
       p.cookedMeals++;
       this.gainSkill(p, 'cooking', 5);
       if (p.knowledge.levelOf('cooking') === 0) p.knowledge.observe('cooking');
       else if (p.cookedMeals >= 3 && p.knowledge.levelOf('cooking') < 3) p.knowledge.setLevel('cooking', 3);
       else p.knowledge.practice('cooking', 5);
     } else {
-      p.needs.hunger = this.clampNeed(p.needs.hunger + MEAL_HUNGER);
+      p.needs.hunger = this.clampNeed(p.needs.hunger + MEAL_HUNGER * mealMul(p.special));
     }
   }
 
@@ -2210,7 +2282,7 @@ export class People {
 
   /** Walk home to the doorstep (to store grain, rest, mill). */
   private goHome(p: Person): void {
-    const path = this.findPath({ x: p.x, y: p.y }, { x: p.doorX, y: p.doorY });
+    const path = this.findPath({ x: p.x, y: p.y }, { x: p.doorX, y: p.doorY }, 20000, p);
     p.target = { x: p.doorX, y: p.doorY };
     p.path = path ?? [];
     p.pathI = 0;
@@ -2241,7 +2313,7 @@ export class People {
       const ax = crop.x + d.x;
       const ay = crop.y + d.y;
       if (!this.walkable(ax, ay)) continue;
-      const path = this.findPath({ x: p.x, y: p.y }, { x: ax, y: ay });
+      const path = this.findPath({ x: p.x, y: p.y }, { x: ax, y: ay }, 20000, p);
       if (!path) continue;
       p.target = { x: crop.x, y: crop.y };
       p.path = path;
@@ -2269,7 +2341,7 @@ export class People {
     if (this.seedsTotal(p) <= 0) return false;
     const tile = this.unsownFieldTile(p.site);
     if (!tile) return false;
-    const path = this.findPath({ x: p.x, y: p.y }, { x: tile.x, y: tile.y });
+    const path = this.findPath({ x: p.x, y: p.y }, { x: tile.x, y: tile.y }, 20000, p);
     if (!path) return false;
     p.target = { x: tile.x, y: tile.y };
     p.path = path;
@@ -2337,7 +2409,7 @@ export class People {
     this.version++;
     // Walk there to sow the rest.
     if (this.seedsTotal(p) > 0) {
-      const path = this.findPath({ x: p.x, y: p.y }, { x: spot[0].x, y: spot[0].y });
+      const path = this.findPath({ x: p.x, y: p.y }, { x: spot[0].x, y: spot[0].y }, 20000, p);
       if (path) {
         p.target = { x: spot[0].x, y: spot[0].y };
         p.path = path;
@@ -2435,7 +2507,7 @@ export class People {
       if (!best || temp > best.temp) best = { x, y, temp };
     }
     if (!best) return false;
-    const path = this.findPath({ x: p.x, y: p.y }, { x: best.x, y: best.y });
+    const path = this.findPath({ x: p.x, y: p.y }, { x: best.x, y: best.y }, 20000, p);
     if (!path) return false;
     p.target = { x: best.x, y: best.y };
     p.path = path;
@@ -2495,7 +2567,7 @@ export class People {
       const ax = found.x + d.x;
       const ay = found.y + d.y;
       if (!this.walkable(ax, ay)) continue;
-      const path = this.findPath({ x: p.x, y: p.y }, { x: ax, y: ay });
+      const path = this.findPath({ x: p.x, y: p.y }, { x: ax, y: ay }, 20000, p);
       if (!path) continue;
       p.target = { x: found.x, y: found.y };
       p.path = path;
@@ -2554,10 +2626,13 @@ export class People {
    * decision: curious, ambitious people try; cautious people
    * hold back. */
   private experimentRate(p: Person): number {
+    // Special traits: a miracle-born person tries things
+    // more often, a zombie less — the same rate the brain
+    // already rolls against.
     return Math.max(
       0.05,
       ((p.traits.curiosity + p.traits.ambition) / 200) * (1 - p.traits.caution / 200),
-    );
+    ) * learnRateMul(p.special);
   }
 
   /** Is any tile adjacent to the person this terrain? */
@@ -2769,14 +2844,20 @@ export class People {
    * and gathering faster; humans learn farming, cooking
    * and metalcraft faster. Real XP multipliers, not labels. */
   private gainSkill(p: Person, id: SkillId, xp: number): void {
-    p.skills[id] += Math.round(xp * (SKILL_AFFINITY[p.race][id] ?? 1));
+    // Special traits: a miracle-born person learns much
+    // faster, a zombie slower — through the one skill path.
+    p.skills[id] += Math.round(xp * (SKILL_AFFINITY[p.race][id] ?? 1) * learnRateMul(p.special));
   }
 
   private observeThreshold(p: Person): number {
     // Elves notice faster: fewer observations to learn
     // (knowledge affinity, Valdrin V2).
     const base = Math.max(3, 10 - Math.floor(p.traits.curiosity / 15));
-    return p.race === 'elf' ? Math.max(2, Math.round(base * 0.8)) : base;
+    const t = p.race === 'elf' ? Math.max(2, Math.round(base * 0.8)) : base;
+    // Special traits: a miracle-born person clicks sooner,
+    // a zombie later; a scarred teacher nearby takes one
+    // observation off for everyone around them.
+    return Math.max(2, t + observeDelta(p.special, this.nearScarOfDivinity(p)));
   }
 
   /** One real experiment attempt. Success grants the thing:
@@ -2792,28 +2873,31 @@ export class People {
     p.experimentsAttempted++;
     this.gainSkill(p, 'toolmaking', 5);
     if (!res.success) return res;
+    // Special traits: practice lands harder for a
+    // miracle-born person, lighter for a zombie.
+    const prac = Math.round(10 * learnRateMul(p.special));
     if (disc === 'stone-cutting') {
       p.tool = 'stone';
-      p.knowledge.practice('stone-cutting', 10);
+      p.knowledge.practice('stone-cutting', prac);
     } else if (disc === 'wooden-tools') {
       p.tool = 'wood';
       p.carried = Math.max(0, p.carried - 2);
       this.gainSkill(p, 'toolmaking', 10);
-      p.knowledge.practice('wooden-tools', 10);
+      p.knowledge.practice('wooden-tools', prac);
     } else if (disc === 'fire') {
       this.buildFire(p);
-      p.knowledge.practice('fire', 10);
+      p.knowledge.practice('fire', prac);
     } else if (disc === 'farming') {
       this.startField(p);
-      p.knowledge.practice('farming', 10);
+      p.knowledge.practice('farming', prac);
     } else if (disc === 'mining') {
-      p.knowledge.practice('mining', 10);
+      p.knowledge.practice('mining', prac);
     } else if (disc === 'smelting') {
-      p.knowledge.practice('smelting', 10);
+      p.knowledge.practice('smelting', prac);
     } else if (disc === 'bronze') {
-      p.knowledge.practice('bronze', 10);
+      p.knowledge.practice('bronze', prac);
     } else if (disc === 'iron-smelting') {
-      p.knowledge.practice('iron-smelting', 10);
+      p.knowledge.practice('iron-smelting', prac);
     }
     return res;
   }
@@ -3007,7 +3091,7 @@ export class People {
       const ax = dep.x + d.x;
       const ay = dep.y + d.y;
       if (!this.walkable(ax, ay)) continue;
-      const path = this.findPath({ x: p.x, y: p.y }, { x: ax, y: ay });
+      const path = this.findPath({ x: p.x, y: p.y }, { x: ax, y: ay }, 20000, p);
       if (!path) continue;
       p.target = { x: dep.x, y: dep.y };
       p.path = path;
@@ -3064,7 +3148,7 @@ export class People {
           const x = p.homeX + dx;
           const y = p.homeY + dy;
           if (this.w.terrainAt(x, y) !== 'rock') continue;
-          const path = this.findPath({ x: p.x, y: p.y }, { x, y });
+          const path = this.findPath({ x: p.x, y: p.y }, { x, y }, 20000, p);
           if (!path) continue;
           p.target = { x, y };
           p.path = path;
@@ -3160,7 +3244,7 @@ export class People {
       const ax = f.x + d.x;
       const ay = f.y + d.y;
       if (!this.walkable(ax, ay)) continue;
-      const path = this.findPath({ x: p.x, y: p.y }, { x: ax, y: ay });
+      const path = this.findPath({ x: p.x, y: p.y }, { x: ax, y: ay }, 20000, p);
       if (!path) continue;
       p.target = { x: f.x, y: f.y };
       p.path = path;
@@ -3392,7 +3476,7 @@ export class People {
       4,
     );
     if (!spot) return false;
-    const path = this.findPath({ x: p.x, y: p.y }, spot);
+    const path = this.findPath({ x: p.x, y: p.y }, spot, 20000, p);
     if (!path || path.length === 0) return false;
     p.path = path;
     p.pathI = 0;
@@ -3480,7 +3564,7 @@ export class People {
         const ax = tx + d.x;
         const ay = ty + d.y;
         if (!this.walkable(ax, ay)) continue;
-        const path = this.findPath({ x: p.x, y: p.y }, { x: ax, y: ay });
+        const path = this.findPath({ x: p.x, y: p.y }, { x: ax, y: ay }, 20000, p);
         if (!path) continue;
         this.claimed.set(key(tx, ty), p.id);
         p.target = { x: tx, y: ty };
@@ -3498,7 +3582,7 @@ export class People {
     // through the sim). Wander nearby and try again later.
     const spot = this.nearWalkable(p.homeX + Math.floor(this.rng() * 11) - 5, p.homeY + Math.floor(this.rng() * 11) - 5, 4);
     if (spot) {
-      const path = this.findPath({ x: p.x, y: p.y }, spot);
+      const path = this.findPath({ x: p.x, y: p.y }, spot, 20000, p);
       if (path && path.length > 0) {
         p.path = path;
         p.pathI = 0;
@@ -3533,7 +3617,7 @@ export class People {
       // Walk home to this person's own doorstep, not the
       // site centre — that is what bunched everyone onto
       // one tile.
-      const path = this.findPath({ x: p.x, y: p.y }, { x: p.doorX, y: p.doorY });
+      const path = this.findPath({ x: p.x, y: p.y }, { x: p.doorX, y: p.doorY }, 20000, p);
       p.path = path ?? [];
       p.pathI = 0;
       if (p.path.length === 0) this.arriveHome(p);
@@ -3559,7 +3643,7 @@ export class People {
       const ax = found.x + d.x;
       const ay = found.y + d.y;
       if (!this.walkable(ax, ay)) continue;
-      const path = this.findPath({ x: p.x, y: p.y }, { x: ax, y: ay });
+      const path = this.findPath({ x: p.x, y: p.y }, { x: ax, y: ay }, 20000, p);
       if (!path) continue;
       p.target = { x: found.x, y: found.y };
       p.path = path;
@@ -3809,7 +3893,7 @@ export class People {
       p.doorX = door.x;
       p.doorY = door.y;
       p.state = 'toHome';
-      const path = this.findPath({ x: p.x, y: p.y }, { x: next.x, y: next.y });
+      const path = this.findPath({ x: p.x, y: p.y }, { x: next.x, y: next.y }, 20000, p);
       p.path = path ?? [];
       p.pathI = 0;
     }
@@ -4091,7 +4175,7 @@ export class People {
     }
     if (!target) return false;
     if (Math.max(Math.abs(target.x - p.x), Math.abs(target.y - p.y)) <= 1) return false;
-    const path = this.findPath({ x: p.x, y: p.y }, target);
+    const path = this.findPath({ x: p.x, y: p.y }, target, 20000, p);
     if (!path || path.length === 0) return false;
     p.path = path; p.pathI = 0; p.state = 'walk'; p.wait = 2;
     return true;
@@ -4113,7 +4197,7 @@ export class People {
       const spot = this.nearWalkable(board.x, board.y, 2);
       if (!spot) { p.journey = null; return false; }
       if (spot.x === p.x && spot.y === p.y) { p.state = 'sail'; return true; }
-      const path = this.findPath({ x: p.x, y: p.y }, spot, JOURNEY_MAX_NODES);
+      const path = this.findPath({ x: p.x, y: p.y }, spot, JOURNEY_MAX_NODES, p);
       if (!path || path.length === 0) { p.journey = null; return false; }
       p.path = path; p.pathI = 0; p.state = 'travel';
       return true;
@@ -4121,7 +4205,7 @@ export class People {
     const target = j.phase === 'out' ? this.sites[j.destSite] : this.sites[j.homeSite];
     if (!target) { p.journey = null; return false; }
     const door = this.doorstepFor(target.x, target.y);
-    const path = this.findPath({ x: p.x, y: p.y }, door, JOURNEY_MAX_NODES);
+    const path = this.findPath({ x: p.x, y: p.y }, door, JOURNEY_MAX_NODES, p);
     if (!path || path.length === 0) { p.journey = null; return false; }
     p.path = path; p.pathI = 0; p.state = 'travel';
     return true;
@@ -4156,7 +4240,7 @@ export class People {
         if (d <= 2) return false;
         const adj = this.nearWalkable(other.x, other.y, 2);
         if (!adj) return false;
-        const path = this.findPath({ x: p.x, y: p.y }, adj);
+        const path = this.findPath({ x: p.x, y: p.y }, adj, 20000, p);
         if (!path || path.length === 0) return false;
         p.path = path; p.pathI = 0; p.state = 'walk'; p.wait = 2;
         return true;
@@ -4381,7 +4465,7 @@ export class People {
       p.target = tile;
       return true;
     }
-    const path = this.findPath({ x: p.x, y: p.y }, adj);
+    const path = this.findPath({ x: p.x, y: p.y }, adj, 20000, p);
     if (!path || path.length === 0) return false;
     p.path = path; p.pathI = 0;
     p.state = 'buildWall';
@@ -4436,7 +4520,7 @@ export class People {
       p.buildLeft = 3;
       return true;
     }
-    const path = this.findPath({ x: p.x, y: p.y }, adj);
+    const path = this.findPath({ x: p.x, y: p.y }, adj, 20000, p);
     if (!path || path.length === 0) return false;
     p.path = path; p.pathI = 0;
     p.state = 'buildCastle';
@@ -4490,7 +4574,7 @@ export class People {
               p.state = 'sail';
               return true;
             }
-            const path = this.findPath({ x: p.x, y: p.y }, board, JOURNEY_MAX_NODES);
+            const path = this.findPath({ x: p.x, y: p.y }, board, JOURNEY_MAX_NODES, p);
             if (!path || path.length === 0) { p.journey = null; return false; }
             p.path = path; p.pathI = 0; p.state = 'travel';
             return true;
@@ -4501,7 +4585,7 @@ export class People {
       bySea = false;
     }
     const door = this.doorstepFor(dest.x, dest.y);
-    const path = this.findPath({ x: p.x, y: p.y }, door, JOURNEY_MAX_NODES);
+    const path = this.findPath({ x: p.x, y: p.y }, door, JOURNEY_MAX_NODES, p);
     if (!path || path.length === 0) return false;
     p.journey = { destSite, homeSite: p.site, phase: 'out', route: [], routePos: 0, cargoGrain, cargoBread: 0, wait: JOURNEY_VISIT_STEPS };
     p.path = path; p.pathI = 0; p.state = 'travel';
@@ -4589,7 +4673,7 @@ export class People {
         j.route = [...j.route].reverse();
         j.routePos = 0;
         if (board.x === p.x && board.y === p.y) { p.state = 'sail'; return; }
-        const path = this.findPath({ x: p.x, y: p.y }, board, JOURNEY_MAX_NODES);
+        const path = this.findPath({ x: p.x, y: p.y }, board, JOURNEY_MAX_NODES, p);
         if (path && path.length > 0) {
           p.path = path; p.pathI = 0; p.state = 'travel';
           return;
@@ -4601,7 +4685,7 @@ export class People {
     const home = this.sites[j.homeSite];
     if (!home) { p.journey = null; p.state = 'idle'; return; }
     const door = this.doorstepFor(home.x, home.y);
-    const path = this.findPath({ x: p.x, y: p.y }, door, JOURNEY_MAX_NODES);
+    const path = this.findPath({ x: p.x, y: p.y }, door, JOURNEY_MAX_NODES, p);
     if (!path || path.length === 0) { p.journey = null; p.state = 'idle'; return; }
     p.path = path; p.pathI = 0; p.state = 'travel';
   }
@@ -4650,7 +4734,7 @@ export class People {
   sendPersonTo(id: number, x: number, y: number): boolean {
     const p = this.people.find((q) => q.id === id);
     if (!p) return false;
-    const path = this.findPath({ x: p.x, y: p.y }, { x, y });
+    const path = this.findPath({ x: p.x, y: p.y }, { x, y }, 20000, p);
     if (!path) return false;
     // Walking away abandons any tree they were chopping —
     // release the claim so another person can take it.
@@ -4706,7 +4790,7 @@ export class People {
     // Let urgent care finish before changing a person's route.
     if(careStates.includes(p.state))return true;
     if(p.target)this.claimed.delete(key(p.target.x,p.target.y));
-    const path=this.findPath({x:p.x,y:p.y},destination,30000);
+    const path=this.findPath({x:p.x,y:p.y},destination, 30000, p);
     if(!path)return false;
     p.target={...destination};
     p.path=path;p.pathI=0;p.wait=0;
@@ -4738,7 +4822,7 @@ export class People {
     return this.wander(p);
   }
 
-  peopleList(): Array<{ id: number; name: string; surname: string; race: Race; ageDays: number; lifespanDays: number; sex: 'female' | 'male'; motherId: number | null; fatherId: number | null; x: number; y: number; state: PersonState; carried: number; homeX: number; homeY: number; site: number; food: number; grain: number; flour: number; bread: number; seeds: { wheat: number; barley: number }; tool: Tool; weapon: Weapon; armor: Armor; pick: Pick; ore: OreCarried; stone: number; militaryPost: {x:number;y:number}|null; profession: string; needs: Needs; coin: number; faith: FaithId; jailedUntil: number; workDone: Record<Trade, number> }> {
+  peopleList(): Array<{ id: number; name: string; surname: string; race: Race; ageDays: number; lifespanDays: number; sex: 'female' | 'male'; motherId: number | null; fatherId: number | null; x: number; y: number; state: PersonState; carried: number; homeX: number; homeY: number; site: number; food: number; grain: number; flour: number; bread: number; seeds: { wheat: number; barley: number }; tool: Tool; weapon: Weapon; armor: Armor; pick: Pick; ore: OreCarried; stone: number; militaryPost: {x:number;y:number}|null; profession: string; needs: Needs; coin: number; faith: FaithId; jailedUntil: number; workDone: Record<Trade, number>; special: SpecialTraitId[] }> {
     return this.people.map((p) => ({
       id: p.id,
       name: p.name,
@@ -4774,6 +4858,7 @@ export class People {
       faith: p.faith,
       jailedUntil: p.jailedUntil,
       workDone: { ...p.workDone },
+      special: [...p.special],
     }));
   }
 
@@ -4916,6 +5001,9 @@ export class People {
     jailedUntil: number;
     /** Work done since the last wage payment, by trade (Valdrin V3). */
     workDone: Record<Trade, number>;
+    /** Special traits (WorldBox traits): rare flags with
+     * real effects, carried by this person. */
+    special: SpecialTraitId[];
     /** Life goal (Empty Island): the aim steering this
      * person, or null; completed goals; the journey they
      * are on, or null. */
@@ -4983,6 +5071,7 @@ export class People {
       goalsDone: p.goalsDone.map((g) => ({ ...g })),
       journey: p.journey ? { destSite: p.journey.destSite, homeSite: p.journey.homeSite, phase: p.journey.phase, bySea: p.journey.route.length > 0, cargoGrain: p.journey.cargoGrain, cargoBread: p.journey.cargoBread } : null,
       journeysDone: p.journeysDone,
+      special: [...p.special],
     };
   }
 
@@ -5137,6 +5226,55 @@ export class People {
     if (!p) return false;
     p.faith = faith;
     return true;
+  }
+
+  // — Special traits (WorldBox traits): the player gives
+  // and removes them from the tap-to-inspect card; births
+  // rarely carry one. The life record keeps the current
+  // set, so the chronicle remembers who carried what. —
+
+  /** Replace a person's special traits outright (save
+   * restore, probe setup). Unknown ids are dropped. */
+  setSpecial(id: number, traits: SpecialTraitId[]): boolean {
+    const p = this.people.find((q) => q.id === id);
+    if (!p) return false;
+    p.special = [...new Set(traits.filter((t) => SPECIAL_TRAIT_IDS.includes(t)))];
+    const rec = this.lives.get(id);
+    if (rec) rec.special = [...p.special];
+    this.version++;
+    return true;
+  }
+
+  /** Give one special trait (no-op if already carried). */
+  giveSpecial(id: number, trait: SpecialTraitId): boolean {
+    const p = this.people.find((q) => q.id === id);
+    if (!p || !SPECIAL_TRAIT_IDS.includes(trait)) return false;
+    if (p.special.includes(trait)) return true;
+    p.special = [...p.special, trait];
+    const rec = this.lives.get(id);
+    if (rec) rec.special = [...p.special];
+    this.version++;
+    return true;
+  }
+
+  /** Remove one special trait (no-op if not carried). */
+  removeSpecial(id: number, trait: SpecialTraitId): boolean {
+    const p = this.people.find((q) => q.id === id);
+    if (!p || !SPECIAL_TRAIT_IDS.includes(trait)) return false;
+    if (!p.special.includes(trait)) return true;
+    p.special = p.special.filter((t) => t !== trait);
+    const rec = this.lives.get(id);
+    if (rec) rec.special = [...p.special];
+    this.version++;
+    return true;
+  }
+
+  /** Step interval for one person, in game-minutes (probe
+   * and test only): the same number the step timer runs on,
+   * so a trait's speed effect is directly readable. */
+  stepIntervalFor(id: number): number | null {
+    const p = this.people.find((q) => q.id === id);
+    return p ? this.stepInterval(p) : null;
   }
 
   /** Add (or take, with a negative n) coin. */
@@ -5423,7 +5561,7 @@ export class People {
     const t = this.people.find((q) => q.id === teacherId);
     const l = this.people.find((q) => q.id === learnerId);
     if (!t || !l) return null;
-    const res = l.knowledge.teachFrom(t.knowledge, disc, l.traits.memory, this.rng);
+    const res = l.knowledge.teachFrom(t.knowledge, disc, l.traits.memory, this.rng, teachGivesBonus(t.special));
     if (res.taught) t.teaches++;
     return res;
   }

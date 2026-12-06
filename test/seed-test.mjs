@@ -1830,6 +1830,275 @@ if (traveller && traveller2 && destSite !== null) {
 }
 check('no scars before any building', ppTier.scarsIn(-100, -100, 100, 100).length === 0, {});
 
+// — 21. Special traits (WorldBox traits): rare flags
+// with real effects, routed through the existing
+// knowledge, needs and pathfinding systems — never a
+// parallel brain. Same seed + same ticks = identical
+// trait effects, birth rates and card state. —
+const { build: buildTraits } = require('esbuild');
+await buildTraits({ entryPoints: ['src/specialTraits.ts'], bundle: true, format: 'esm', outfile: '/tmp/lr-traits-test.mjs', logLevel: 'silent' });
+const SP = await import('/tmp/lr-traits-test.mjs');
+const noTrait = [];
+check('trait multipliers match the design table',
+  SP.hungerRateMul(['rat']) === 0.5 && SP.hungerRateMul(['zombie']) === 0.35
+  && SP.thirstRateMul(['zombie']) === 0.35 && SP.energyRateMul(['rat']) === 0.7
+  && SP.healRateMul(['miracle_born']) === 2 && SP.harmRateMul(['zombie']) === 0.5
+  && SP.learnRateMul(['miracle_born']) === 1.6 && SP.learnRateMul(['zombie']) === 0.6
+  && SP.speedMul(['rat']) === 1.3 && SP.mealMul(['rat']) === 1.5
+  && SP.teachGivesBonus(['scar_of_divinity']) === 1 && SP.teachChanceBonus(['scar_of_divinity']) === 0.3
+  && SP.siteWorkMul(true) === 1.25 && SP.siteWorkMul(false) === 1
+  && SP.canCrossWater(['boat']) && !SP.canCrossWater(noTrait)
+  && SP.observeDelta(['miracle_born'], false) === -2 && SP.observeDelta(['zombie'], false) === 2
+  && SP.observeDelta(noTrait, true) === -1
+  && SP.hungerRateMul(noTrait) === 1 && SP.learnRateMul(noTrait) === 1, {});
+// The birth roll is deterministic for a given rng stream.
+const mulberry32 = (a) => () => {
+  a |= 0; a = (a + 0x6d2b79f5) | 0;
+  let t = Math.imul(a ^ (a >>> 15), 1 | a);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+};
+const rollA = SP.rollBirthSpecial(mulberry32(12345));
+const rollB = SP.rollBirthSpecial(mulberry32(12345));
+check('the birth roll is deterministic for the same rng stream', JSON.stringify(rollA) === JSON.stringify(rollB), { rollA });
+// Distribution over many rolls: about 1 birth in 9 carries
+// a trait, miracle-born the commonest, at most one each.
+{
+  const counts = {};
+  let any = 0;
+  const N = 20000;
+  for (let i = 0; i < N; i++) {
+    const r = SP.rollBirthSpecial(mulberry32(i * 7919 + 13));
+    if (r.length > 0) {
+      any++;
+      counts[r[0]] = (counts[r[0]] ?? 0) + 1;
+      if (r.length > 1) counts._multi = (counts._multi ?? 0) + 1;
+    }
+  }
+  const rate = any / N;
+  check('about 1 birth in 9 carries a trait, miracle-born commonest, at most one each',
+    rate > 0.08 && rate < 0.14 && (counts.miracle_born ?? 0) > (counts.rat ?? 0)
+    && (counts.rat ?? 0) >= (counts.scar_of_divinity ?? 0) && !counts._multi,
+    { rate: rate.toFixed(3), counts });
+}
+// A rat eats half as much and tires slower than an
+// identical twin over an hour of game time.
+{
+  const mk = () => {
+    const pp = new P.People(42, stubWorld(42), 0, 0, true);
+    pp.setPersonNeeds(0, { hunger: 70, thirst: 70, energy: 90, warmth: 80, health: 100 });
+    return pp;
+  };
+  const control = mk();
+  const rat = mk();
+  rat.setSpecial(0, ['rat']);
+  for (let f = 0; f < 600; f++) {
+    control.update(1 / 60, 6, 1, 12 * 60);
+    rat.update(1 / 60, 6, 1, 12 * 60);
+  }
+  const c = control.personDetail(0).needs;
+  const r = rat.personDetail(0).needs;
+  check('a rat hungers half as fast and tires slower than its twin',
+    r.hunger > c.hunger + 1 && r.energy > c.energy, { control: c, rat: r });
+}
+// A zombie thirsts far slower, and loses health far
+// slower while starving, than an identical twin.
+{
+  const mk = () => {
+    const pp = new P.People(42, stubWorld(42), 0, 0, true);
+    pp.setPersonNeeds(0, { hunger: 0, thirst: 70, energy: 90, warmth: 80, health: 100 });
+    return pp;
+  };
+  const control = mk();
+  const zombie = mk();
+  zombie.setSpecial(0, ['zombie']);
+  for (let f = 0; f < 600; f++) {
+    control.update(1 / 60, 6, 1, 12 * 60);
+    zombie.update(1 / 60, 6, 1, 12 * 60);
+  }
+  const c = control.personDetail(0).needs;
+  const z = zombie.personDetail(0).needs;
+  check('a zombie thirsts far slower than its twin', z.thirst > c.thirst + 2, { controlThirst: c.thirst, zombieThirst: z.thirst });
+  // Health while starving: a short window, before either
+  // twin can gather and eat, so the harm rate is what
+  // differs — the zombie loses about a third as much.
+  const mk2 = () => {
+    const pp = new P.People(42, stubWorld(42), 0, 0, true);
+    pp.setPersonNeeds(0, { hunger: 0, thirst: 70, energy: 90, warmth: 80, health: 100 });
+    return pp;
+  };
+  const control2 = mk2();
+  const zombie2 = mk2();
+  zombie2.setSpecial(0, ['zombie']);
+  for (let f = 0; f < 60; f++) {
+    control2.update(1 / 60, 6, 1, 12 * 60);
+    zombie2.update(1 / 60, 6, 1, 12 * 60);
+  }
+  const c2 = control2.personDetail(0).needs.health;
+  const z2 = zombie2.personDetail(0).needs.health;
+  check('a zombie loses health far slower while starving', z2 > c2 + 0.1, { controlHealth: c2, zombieHealth: z2 });
+}
+// A miracle-born person gains toolmaking XP faster from
+// the same experiment, through the one skill path.
+{
+  const pp = new P.People(42, stubWorld(42), 0, 0, true);
+  const p = pp.people[0];
+  pp.setPersonKnowledge(p.id, 'stone-cutting', 1);
+  const xp0 = pp.personDetail(p.id).skills.find((s) => s.id === 'toolmaking').xp;
+  pp.experimentPerson(p.id, 'stone-cutting');
+  const xp1 = pp.personDetail(p.id).skills.find((s) => s.id === 'toolmaking').xp;
+  pp.giveSpecial(p.id, 'miracle_born');
+  pp.experimentPerson(p.id, 'stone-cutting');
+  const xp2 = pp.personDetail(p.id).skills.find((s) => s.id === 'toolmaking').xp;
+  check('a miracle-born person gains skill XP faster from the same experiment',
+    xp1 > xp0 && xp2 - xp1 > (xp1 - xp0) * 1.5, { base: xp1 - xp0, miracle: xp2 - xp1 });
+}
+// A scarred teacher's lesson reaches one level higher
+// than the normal teach cap (3 -> 4 with a level-5
+// teacher), through the same teachFrom.
+{
+  const pair = (scar) => {
+    const pp = new P.People(42, stubWorld(42), 0, 0, true);
+    const teacher = pp.people[0];
+    const learner = pp.people[1];
+    pp.setPersonKnowledge(teacher.id, 'stone-cutting', 5);
+    pp.setPersonTraits(learner.id, { memory: 100 });
+    if (scar) pp.giveSpecial(teacher.id, 'scar_of_divinity');
+    const res = pp.teachPerson(teacher.id, learner.id, 'stone-cutting');
+    return res;
+  };
+  const plain = pair(false);
+  const scarred = pair(true);
+  check('a scarred teacher teaches one level higher than the normal cap',
+    plain?.taught && plain.level === 3 && scarred?.taught && scarred.level === 4, { plain, scarred });
+}
+// Step speed, through the one step timer: a rat is
+// faster, and a rat king at the settlement makes
+// everyone there faster.
+{
+  const pp = new P.People(42, stubWorld(42), 0, 0, true);
+  const base = pp.stepIntervalFor(0);
+  pp.giveSpecial(0, 'rat');
+  const rat = pp.stepIntervalFor(0);
+  pp.removeSpecial(0, 'rat');
+  // Person 4 is a founder at the same site as person 0
+  // (3 founders per site) — their rat-king effect reaches
+  // person 0, and moves if they migrate.
+  pp.giveSpecial(4, 'ratKing');
+  const king = pp.stepIntervalFor(0);
+  check('a rat moves faster and a rat king speeds the whole settlement',
+    base !== null && rat !== null && king !== null
+    && rat < base * 0.8 && king < base * 0.85 && king > base * 0.75,
+    { base, rat, king });
+}
+// A boat bearer crosses the water diagonal other people
+// cannot cross at all — the path itself is what changes.
+{
+  const w = stubWorld(42);
+  const pp = new P.People(42, w, 0, 0, true);
+  const boat = new P.People(42, stubWorld(42), 0, 0, true);
+  // Start on grass, destination 40 tiles on across the
+  // (x+y)%37==0 water diagonal — an infinite line, so no
+  // land detour exists for a plain person.
+  let sx = 0;
+  while (w.terrainAt(sx, 1) !== 'grass') sx++;
+  let dx = sx + 40;
+  while (w.terrainAt(dx, 1) !== 'grass') dx++;
+  pp.directPerson(0, sx, 1);
+  boat.directPerson(0, sx, 1);
+  const plainGo = pp.sendPersonTo(0, dx, 1);
+  const boatGo = boat.giveSpecial(0, 'boat') && boat.sendPersonTo(0, dx, 1);
+  let arrived = false;
+  for (let f = 0; f < 6000 && !arrived; f++) {
+    boat.update(1 / 60, 6, 1, 12 * 60);
+    const d = boat.personDetail(0);
+    if (d && d.x === dx && d.y === 1) arrived = true;
+  }
+  check('a plain person cannot cross the water diagonal, a boat bearer walks straight over it',
+    plainGo === false && boatGo === true && arrived, { start: sx, dest: dx, plainGo, boatGo, arrived });
+}
+// setSpecial / giveSpecial / removeSpecial update the
+// person card state and the life record together.
+{
+  const pp = new P.People(42, stubWorld(42), 0, 0, true);
+  pp.setSpecial(0, ['rat', 'boat']);
+  const d1 = pp.personDetail(0);
+  const l1 = pp.lifeRecord(0);
+  pp.removeSpecial(0, 'rat');
+  const d2 = pp.personDetail(0);
+  const l2 = pp.lifeRecord(0);
+  pp.setSpecial(0, ['rat', 'nope']);
+  const d3 = pp.personDetail(0);
+  check('trait setters update the card state and the life record, and drop unknown ids',
+    JSON.stringify(d1?.special) === JSON.stringify(['rat', 'boat'])
+    && JSON.stringify(l1?.special) === JSON.stringify(['rat', 'boat'])
+    && JSON.stringify(d2?.special) === JSON.stringify(['boat'])
+    && JSON.stringify(l2?.special) === JSON.stringify(['boat'])
+    && JSON.stringify(d3?.special) === JSON.stringify(['rat']), { d1: d1?.special, d2: d2?.special, d3: d3?.special });
+}
+// Births across many seeds: rare traits, deterministic
+// per seed, at most one per child, recorded in the life
+// record.
+{
+  const counts = {};
+  let any = 0;
+  let total = 0;
+  let multi = 0;
+  let recordMismatch = 0;
+  for (let seed = 1; seed <= 120; seed++) {
+    const pp = new P.People(seed, stubWorld(seed), 0, 0, true);
+    const list = pp.peopleList();
+    const mother = list.find((p) => p.sex === 'female');
+    const father = list.find((p) => p.sex === 'male');
+    if (!mother || !father) continue;
+    pp.people.find((p) => p.id === father.id).site = mother.site;
+    const child = pp.birthChild(mother.id, father.id, 50);
+    if (!child) continue;
+    total++;
+    if (child.special.length > 0) {
+      any++;
+      counts[child.special[0]] = (counts[child.special[0]] ?? 0) + 1;
+    }
+    if (child.special.length > 1) multi++;
+    const rec = pp.lifeRecord(child.id);
+    if (JSON.stringify(rec?.special) !== JSON.stringify(child.special)) recordMismatch++;
+  }
+  const rate = total ? any / total : 0;
+  const again = new P.People(42, stubWorld(42), 0, 0, true);
+  const list42 = again.peopleList();
+  const m42 = list42.find((p) => p.sex === 'female');
+  const f42 = list42.find((p) => p.sex === 'male');
+  again.people.find((p) => p.id === f42.id).site = m42.site;
+  const child42a = again.birthChild(m42.id, f42.id, 50);
+  const again2 = new P.People(42, stubWorld(42), 0, 0, true);
+  const list42b = again2.peopleList();
+  const m42b = list42b.find((p) => p.sex === 'female');
+  const f42b = list42b.find((p) => p.sex === 'male');
+  again2.people.find((p) => p.id === f42b.id).site = m42b.site;
+  const child42b = again2.birthChild(m42b.id, f42b.id, 50);
+  check('rare births carry a trait, deterministic per seed, at most one, recorded in the life record',
+    total >= 100 && rate > 0.03 && rate < 0.25 && (counts.miracle_born ?? 0) >= (counts.rat ?? 0)
+    && multi === 0 && recordMismatch === 0
+    && JSON.stringify(child42a?.special) === JSON.stringify(child42b?.special),
+    { total, rate: rate.toFixed(3), counts, child42: child42a?.special });
+}
+// Traits survive a sim run identically: same seed +
+// same fixed dt + same given traits = same state.
+{
+  const run = () => {
+    const pp = new P.People(42, stubWorld(42), 0, 0, true);
+    pp.giveSpecial(0, ['miracle_born']);
+    pp.giveSpecial(1, ['rat']);
+    pp.giveSpecial(2, ['boat']);
+    pp.giveSpecial(3, ['zombie']);
+    pp.giveSpecial(4, ['scar_of_divinity']);
+    pp.giveSpecial(5, ['ratKing']);
+    for (let f = 0; f < 600; f++) pp.update(1 / 60, 6, 1, 12 * 60);
+    return peopleDigest(pp);
+  };
+  check('same seed + same ticks + same traits = identical trait state', run() === run(), {});
+}
+
 const simFails = results.filter((r) => !r.ok).length;
 console.log(`\n${results.length - simFails}/${results.length} seed checks passed (incl. sim)`);
 process.exit(simFails ? 1 : 0);

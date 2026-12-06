@@ -202,18 +202,21 @@ export class Knowledge {
    * Teaching gives at most Discovered — the learner must
    * practice to go further — and a forgetful learner may not
    * retain the lesson (memory scales the stick chance). A
-   * Mastered teacher who teaches becomes Taught (7). */
+   * Mastered teacher who teaches becomes Taught (7). The
+   * optional bonus (a scarred teacher) lifts the teach cap
+   * by that many levels. */
   teachFrom(
     teacher: Knowledge,
     id: string,
     learnerMemory: number,
     rng: () => number,
+    bonus = 0,
   ): { taught: boolean; level: number } {
     const def = discoveryDef(id);
     if (!def) return { taught: false, level: this.levelOf(id) };
     const teacherLevel = teacher.levelOf(id);
     if (teacherLevel < def.teachMin) return { taught: false, level: this.levelOf(id) };
-    const give = Math.min(def.teachGives, teacherLevel - 1);
+    const give = Math.min(def.teachGives + bonus, teacherLevel - 1);
     if (this.levelOf(id) >= give) return { taught: false, level: this.levelOf(id) };
     // The lesson sticks with probability 0.5 + memory/200
     // (memory 50 -> 0.75, memory 90 -> 0.95).

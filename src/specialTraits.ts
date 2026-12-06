@@ -84,7 +84,7 @@ export const SPECIAL_TRAITS: Record<SpecialTraitId, SpecialTraitDef> = {
     id: 'boat',
     name: 'Boat',
     icon: '⛵',
-    blurb: 'At home on the water: crosses water tiles other people cannot, and drinks easily.',
+    blurb: 'At home on the water: crosses water tiles other people cannot.',
   },
 };
 

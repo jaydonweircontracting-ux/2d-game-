@@ -143,6 +143,9 @@ export interface KingdomSave {
   faithByPerson: Array<[number, FaithName]>;
   coinByPerson: Array<[number, number]>;
   jailed: Array<[number, number]>;
+  /** Special traits by person (WorldBox traits): carried
+   * traits persist with the person across save/load. */
+  specialByPerson: Array<[number, string[]]>;
   nextRaid: number;
   nextCrime: number;
   lastDay: number;
@@ -870,7 +873,7 @@ export class KingdomSystems {
     return new Map([...this.lastMarkets.entries()].map(([s, ps]) => [s, ps.map((p) => ({ ...p }))] as [number, MarketPrice[]]));
   }
 
-  serialize(perPerson?: { faith: Array<[number, FaithName]>; coin: Array<[number, number]>; jailed: Array<[number, number]> }): KingdomSave {
+  serialize(perPerson?: { faith: Array<[number, FaithName]>; coin: Array<[number, number]>; jailed: Array<[number, number]>; special?: Array<[number, string[]]> }): KingdomSave {
     return {
       version: 1,
       treasuries: [...this.treasuries.entries()],
@@ -885,14 +888,15 @@ export class KingdomSystems {
       faithByPerson: perPerson?.faith ?? [],
       coinByPerson: perPerson?.coin ?? [],
       jailed: perPerson?.jailed ?? [],
+      specialByPerson: perPerson?.special ?? [],
       nextRaid: this.nextRaid,
       nextCrime: this.nextCrime,
       lastDay: this.lastDay,
     };
   }
 
-  restore(save: KingdomSave | null | undefined): { faith: Array<[number, FaithName]>; coin: Array<[number, number]>; jailed: Array<[number, number]> } {
-    const empty = { faith: [] as Array<[number, FaithName]>, coin: [] as Array<[number, number]>, jailed: [] as Array<[number, number]> };
+  restore(save: KingdomSave | null | undefined): { faith: Array<[number, FaithName]>; coin: Array<[number, number]>; jailed: Array<[number, number]>; special: Array<[number, string[]]> } {
+    const empty = { faith: [] as Array<[number, FaithName]>, coin: [] as Array<[number, number]>, jailed: [] as Array<[number, number]>, special: [] as Array<[number, string[]]> };
     if (!save || save.version !== 1) return empty;
     this.treasuries = new Map(save.treasuries);
     this.laws = new Map(save.laws.map(([id, law]) => [id, { ...law, wages: { ...law.wages } }]));
@@ -907,6 +911,6 @@ export class KingdomSystems {
     this.nextCrime = save.nextCrime;
     this.lastDay = save.lastDay;
     this.lastAlive = new Map();
-    return { faith: [...save.faithByPerson], coin: [...save.coinByPerson], jailed: [...save.jailed] };
+    return { faith: [...save.faithByPerson], coin: [...save.coinByPerson], jailed: [...save.jailed], special: [...(save.specialByPerson ?? [])] };
   }
 }

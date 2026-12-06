@@ -93,6 +93,8 @@ import type { SocietyCitizen, SocietySave, SocietyNotify, SocietyEvent, SocietyS
 import { KingdomSystems } from './kingdom';
 import type { KingdomCitizen, KingdomSave, KingdomEnv, KingdomHooks, BurialKind } from './kingdom';
 import type { FaithId } from './people';
+import { SPECIAL_TRAITS, SPECIAL_TRAIT_IDS } from './specialTraits';
+import type { SpecialTraitId } from './specialTraits';
 import { Disasters, scheduleForDay, disasterWindDir } from './disasters';
 import { Wildlife, ANIMAL_SPECIES, gestationDays, animalScale } from './animals';
 import type { AnimalSpecies } from './animals';
@@ -612,6 +614,7 @@ function societySavePayload(): { seed: number; day: number; society: SocietySave
     faith: people.peopleList().filter((p) => p.faith !== null).map((p) => [p.id, p.faith!] as [number, NonNullable<typeof p.faith>]),
     coin: people.peopleList().filter((p) => p.coin > 0).map((p) => [p.id, p.coin] as [number, number]),
     jailed: people.peopleList().filter((p) => p.jailedUntil > 0).map((p) => [p.id, p.jailedUntil] as [number, number]),
+    special: people.peopleList().filter((p) => p.special.length).map((p) => [p.id, [...p.special]] as [number, string[]]),
   };
   return { seed: world.seed, day, society: society.serialize(), lives: people.serializeLives(), kingdom: kingdom.serialize(perPerson) };
 }
@@ -633,6 +636,10 @@ function restoreSocietyState(data: { seed: number; day: number; society: Society
   for (const [id, faith] of kp.faith) people.setFaith(id, faith);
   for (const [id, coin] of kp.coin) people.addCoin(id, coin);
   for (const [id, untilDay] of kp.jailed) people.jailPerson(id, untilDay);
+  // Special traits (WorldBox traits): carried traits come
+  // back with the person — they follow the person, not
+  // the site they lived in.
+  for (const [id, special] of kp.special) people.setSpecial(id, special as SpecialTraitId[]);
   return true;
 }
 function loadSocietyState(): boolean {
@@ -3930,16 +3937,23 @@ const personTraitsEl = document.getElementById('person-traits') as HTMLDivElemen
 const personMindEl = document.getElementById('person-mind') as HTMLDivElement;
 const personKnowEl = document.getElementById('person-know') as HTMLDivElement;
 const personLifeEl = document.getElementById('person-life') as HTMLDivElement;
+const personSpecialEl = document.getElementById('person-special') as HTMLDivElement;
+/** The person the card is showing — the trait buttons act
+ * on this id (WorldBox traits: give / remove from the card). */
+let cardPersonId: number | null = null;
 document.getElementById('person-close')?.addEventListener('click', () => {
   personCard.hidden = true;
+  cardPersonId = null;
 });
 
 function showPersonCard(id: number): void {
   const d = people.personDetail(id);
   if (!d) {
     personCard.hidden = true;
+    cardPersonId = null;
     return;
   }
+  cardPersonId = id;
   const toolName =
     d.tool === 'none' ? 'bare hands' : d.tool === 'stone' ? 'stone flakes' : d.tool === 'wood' ? 'wooden axe' : `${d.tool} axe`;
   const pickName = d.pick === 'none' ? 'no pick' : `${d.pick} pick`;
@@ -3976,7 +3990,13 @@ function showPersonCard(id: number): void {
     ? ` · 🧭 ${d.journey.phase === 'visit' ? `Visiting Site ${d.journey.destSite + 1}` : d.journey.bySea ? `Sailing to Site ${d.journey.destSite + 1}` : `Travelling to Site ${d.journey.destSite + 1}`}${d.journey.cargoGrain > 0 ? ` (${d.journey.cargoGrain} grain)` : ''}`
     : '';
   const goalsDoneBit = d.goalsDone.length ? ` · ✅ ${d.goalsDone.map((g) => g.kind).join(', ')}` : '';
-  personStateEl.textContent = `👤 ${ageYears}-year-old ${lifeStage} · ${d.sex} · ${d.race} · 👪 ${family?.name ?? 'No family record'}${parentNames.length ? ` · Parents: ${parentNames.join(' & ')}` : ''}${courtshipBit}${pregnancyBit}${faithBit}${coinBit}${jailBit}${plagueBit}${goalBit}${journeyBit}${goalsDoneBit} · 🏡 ${d.siteName ?? `Site ${d.site + 1}`} · 🪵 ${d.carried} wood · 🍎 ${d.food} food · 🌾 ${d.grain} grain · 🍞 ${d.bread} bread · 🌱 ${d.seeds.wheat + d.seeds.barley} seeds · 🔧 ${toolName} · ⛏️ ${pickName} · ⚔️ ${weaponName} · 🛡️ ${armourName}${d.stone > 0 ? ` · 🪨 ${d.stone} stone` : ''}${oreBits ? ` · ⛏️ ${oreBits}` : ''}${siteMarketBit}`;
+  // Special traits (WorldBox traits): carried traits read
+  // on the card, and the player gives or removes them
+  // from the buttons below.
+  const specialBit = d.special.length
+    ? ` · ✨ ${d.special.map((t) => `${SPECIAL_TRAITS[t].icon} ${SPECIAL_TRAITS[t].name}`).join(', ')}`
+    : '';
+  personStateEl.textContent = `👤 ${ageYears}-year-old ${lifeStage} · ${d.sex} · ${d.race} · 👪 ${family?.name ?? 'No family record'}${parentNames.length ? ` · Parents: ${parentNames.join(' & ')}` : ''}${courtshipBit}${pregnancyBit}${faithBit}${coinBit}${jailBit}${plagueBit}${goalBit}${journeyBit}${goalsDoneBit}${specialBit} · 🏡 ${d.siteName ?? `Site ${d.site + 1}`} · 🪵 ${d.carried} wood · 🍎 ${d.food} food · 🌾 ${d.grain} grain · 🍞 ${d.bread} bread · 🌱 ${d.seeds.wheat + d.seeds.barley} seeds · 🔧 ${toolName} · ⛏️ ${pickName} · ⚔️ ${weaponName} · 🛡️ ${armourName}${d.stone > 0 ? ` · 🪨 ${d.stone} stone` : ''}${oreBits ? ` · ⛏️ ${oreBits}` : ''}${siteMarketBit}`;
   const n = d.needs;
   personNeedsEl.textContent =
     `🍗 ${Math.round(n.hunger)} · 💧 ${Math.round(n.thirst)} · ⚡ ${Math.round(n.energy)} · 🌡️ ${Math.round(n.warmth)} · ❤️ ${Math.round(n.health)}`;
@@ -4005,9 +4025,35 @@ function showPersonCard(id: number): void {
       const fate = life.deathDay !== null
         ? `Died Day ${life.deathDay} (${life.deathCause})${life.burial ? ` · ${life.burial === 'burn' ? 'Burned on the pyre' : 'Laid in the grove'}` : ''}`
         : `Alive, ${ageYears} years old`;
-      personLifeEl.textContent = `📖 Born Day ${life.birthDay} at ${siteName} · Jobs: ${jobs} · Discoveries: ${discs} · Partner: ${partner} · Children: ${kids} · ${fate}`;
+      const specialLine = life.special.length
+        ? ` · ✨ Traits: ${life.special.map((t) => SPECIAL_TRAITS[t].name).join(', ')}`
+        : '';
+      personLifeEl.textContent = `📖 Born Day ${life.birthDay} at ${siteName} · Jobs: ${jobs} · Discoveries: ${discs} · Partner: ${partner} · Children: ${kids} · ${fate}${specialLine}`;
     } else {
       personLifeEl.textContent = '';
+    }
+  }
+  // Special-trait buttons (WorldBox traits): one per trait,
+  // tap to give, tap again to take away — the unlocked
+  // mechanic. Rebuilt on every card render so the state
+  // always matches the person.
+  if (personSpecialEl) {
+    personSpecialEl.innerHTML = '';
+    for (const tid of SPECIAL_TRAIT_IDS) {
+      const def = SPECIAL_TRAITS[tid];
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'special-btn' + (d.special.includes(tid) ? ' given' : '');
+      btn.dataset.trait = tid;
+      btn.textContent = `${def.icon} ${def.name}`;
+      btn.title = def.blurb;
+      btn.addEventListener('click', () => {
+        if (cardPersonId === null) return;
+        if (people.personDetail(cardPersonId)?.special.includes(tid)) people.removeSpecial(cardPersonId, tid);
+        else people.giveSpecial(cardPersonId, tid);
+        showPersonCard(cardPersonId);
+      });
+      personSpecialEl.appendChild(btn);
     }
   }
   personCard.hidden = false;
@@ -4971,6 +5017,13 @@ function societySitesNow(): SocietySettlement[] {
   experimentPerson: (id: number, disc: string) => people.experimentPerson(id, disc),
   teachPerson: (teacherId: number, learnerId: number, disc: string) => people.teachPerson(teacherId, learnerId, disc),
   showPersonCard: (id: number): void => showPersonCard(id),
+  // — Special traits (WorldBox traits): give / remove /
+  // replace a person's traits; the same setters the card
+  // buttons call. —
+  giveSpecial: (id: number, trait: SpecialTraitId): boolean => people.giveSpecial(id, trait),
+  removeSpecial: (id: number, trait: SpecialTraitId): boolean => people.removeSpecial(id, trait),
+  setSpecial: (id: number, traits: SpecialTraitId[]): boolean => people.setSpecial(id, traits),
+  stepIntervalFor: (id: number): number | null => people.stepIntervalFor(id),
   // — Farming (Milestone 5): fields, granaries, orchards,
   // sowing, fruit and the grain -> flour -> bread chain. —
   farm: () => people.farmSummary(),

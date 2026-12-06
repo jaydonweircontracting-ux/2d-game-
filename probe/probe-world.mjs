@@ -5000,6 +5000,232 @@ const URL = 'http://localhost:8903/';
   check('a pirate raid arrives by ship from the sea, chronicled as black sails',
     !!seaRaid && seaRaid.origin === 'sea' && seaAfter.pirates, { seaRaid, seaAfter });
 
+  // — Special traits (WorldBox traits): give/remove from
+  // the person card, and each trait's effect visible in
+  // the live game. The seed test is the precise proof;
+  // these checks prove the same paths run in the browser.
+  const traitPeople = await page.evaluate(() => window.__lr.people());
+  const traitPerson = traitPeople.find((p) => p.ageDays >= 18 * 120 && p.ageDays < 50 * 120)
+    ?? traitPeople[0];
+  const traitId = traitPerson?.id ?? 0;
+  // Give a trait from the card: a real click on the
+  // card's trait button, and the card shows it.
+  const cardGive = await page.evaluate((id) => {
+    window.__lr.showPersonCard(id);
+    return { hidden: document.getElementById('person-info').hidden, buttons: document.querySelectorAll('#person-special button').length };
+  }, traitId);
+  await page.click('#person-special button[data-trait="rat"]');
+  await sleep(300);
+  const afterGive = await page.evaluate((id) => ({
+    special: window.__lr.personDetail(id)?.special ?? null,
+    state: document.getElementById('person-state').textContent,
+    given: document.querySelector('#person-special button[data-trait="rat"]')?.className ?? '',
+    life: window.__lr.lifeRecord(id)?.special ?? null,
+  }), traitId);
+  check('giving a trait from the person card works and shows on the card and in the life record',
+    !!cardGive && !cardGive.hidden && cardGive.buttons === 6
+    && afterGive.special?.includes('rat') && afterGive.state.includes('Rat')
+    && afterGive.given.includes('given') && afterGive.life?.includes('rat'),
+    { cardGive, afterGive });
+  // Remove it the same way: tap the button again.
+  await page.click('#person-special button[data-trait="rat"]');
+  await sleep(300);
+  const afterRemove = await page.evaluate((id) => ({
+    special: window.__lr.personDetail(id)?.special ?? null,
+    given: document.querySelector('#person-special button[data-trait="rat"]')?.className ?? '',
+  }), traitId);
+  check('removing a trait from the person card works',
+    !!afterRemove && !(afterRemove.special ?? []).includes('rat') && !afterRemove.given.includes('given'),
+    { afterRemove });
+  // miracle_born learns faster, through the one skill
+  // path: the same experiment gives more toolmaking XP.
+  const miracle = await page.evaluate((id) => {
+    window.__lr.setPersonKnowledge(id, 'stone-cutting', 1);
+    const xp = () => window.__lr.personDetail(id).skills.find((s) => s.id === 'toolmaking').xp;
+    const xp0 = xp();
+    window.__lr.experimentPerson(id, 'stone-cutting');
+    const xp1 = xp();
+    window.__lr.giveSpecial(id, 'miracle_born');
+    window.__lr.experimentPerson(id, 'stone-cutting');
+    const xp2 = xp();
+    window.__lr.removeSpecial(id, 'miracle_born');
+    return { base: xp1 - xp0, miracle: xp2 - xp1 };
+  }, traitId);
+  check('a miracle-born person learns faster in the browser', miracle.base > 0 && miracle.miracle > miracle.base * 1.5, { miracle });
+  // scar_of_divinity teaches one level higher than the
+  // normal cap, through the same teachFrom.
+  const scar = await page.evaluate(() => {
+    const ps = window.__lr.people();
+    const teacher = ps[0];
+    const learner = ps[1];
+    if (!teacher || !learner) return null;
+    window.__lr.setPersonKnowledge(teacher.id, 'stone-cutting', 5);
+    window.__lr.setPersonTraits(learner.id, { memory: 100 });
+    window.__lr.setPersonKnowledge(learner.id, 'stone-cutting', 0);
+    const plain = window.__lr.teachPerson(teacher.id, learner.id, 'stone-cutting');
+    window.__lr.setPersonKnowledge(learner.id, 'stone-cutting', 0);
+    window.__lr.giveSpecial(teacher.id, 'scar_of_divinity');
+    const scarred = window.__lr.teachPerson(teacher.id, learner.id, 'stone-cutting');
+    window.__lr.removeSpecial(teacher.id, 'scar_of_divinity');
+    return { plain, scarred };
+  });
+  check('a scarred teacher teaches one level higher in the browser',
+    !!scar && scar.plain?.taught && scar.plain.level === 3 && scar.scarred?.taught && scar.scarred.level === 4, { scar });
+  // A rat eats less and moves faster; a rat king at the
+  // settlement speeds everyone there — read off the one
+  // step timer, then watched live over a fast-forward
+  // window against an identical twin.
+  const ratSpeed = await page.evaluate((id) => {
+    const base = window.__lr.stepIntervalFor(id);
+    window.__lr.giveSpecial(id, 'rat');
+    const rat = window.__lr.stepIntervalFor(id);
+    window.__lr.removeSpecial(id, 'rat');
+    const ps = window.__lr.people();
+    const mate = ps.find((p) => p.id !== id && p.site === window.__lr.personDetail(id).site);
+    let king = null;
+    if (mate) {
+      window.__lr.giveSpecial(mate.id, 'ratKing');
+      king = window.__lr.stepIntervalFor(id);
+      window.__lr.removeSpecial(mate.id, 'ratKing');
+    }
+    return { base, rat, king, mate: mate?.id ?? null };
+  }, traitId);
+  check('a rat moves faster and a rat king speeds the settlement in the browser',
+    ratSpeed.base !== null && ratSpeed.rat !== null && ratSpeed.rat < ratSpeed.base * 0.8
+    && ratSpeed.king !== null && ratSpeed.king < ratSpeed.base * 0.85, { ratSpeed });
+  const ratTwin = await page.evaluate(() => {
+    const ps = window.__lr.people();
+    const a = ps[0], b = ps[1];
+    if (!a || !b) return null;
+    for (const p of [a, b]) window.__lr.setPersonNeeds(p.id, { hunger: 70, thirst: 70, energy: 90, warmth: 80, health: 100 });
+    window.__lr.giveSpecial(b.id, 'rat');
+    return { a: a.id, b: b.id };
+  });
+  await page.evaluate(() => { window.__lr.setTimeScale(24); });
+  await sleep(5000);
+  await page.evaluate(() => { window.__lr.setTimeScale(0); });
+  const ratTwinAfter = ratTwin ? await page.evaluate((t) => ({
+    a: window.__lr.personDetail(t.a)?.needs.hunger,
+    b: window.__lr.personDetail(t.b)?.needs.hunger,
+  }), ratTwin) : null;
+  await page.evaluate((t) => { if (t) window.__lr.removeSpecial(t.b, 'rat'); }, ratTwin);
+  check('a rat eats less than its twin over a fast-forward window in the browser',
+    !!ratTwinAfter && ratTwinAfter.a !== undefined && ratTwinAfter.b !== undefined && ratTwinAfter.b > ratTwinAfter.a, { ratTwinAfter });
+  // A zombie thirsts slower and loses health slower while
+  // starving, watched live against its twin.
+  const zombieTwin = await page.evaluate(() => {
+    const ps = window.__lr.people();
+    const a = ps[0], b = ps[1];
+    if (!a || !b) return null;
+    for (const p of [a, b]) window.__lr.setPersonNeeds(p.id, { hunger: 0, thirst: 70, energy: 90, warmth: 80, health: 100 });
+    window.__lr.giveSpecial(b.id, 'zombie');
+    return { a: a.id, b: b.id };
+  });
+  await page.evaluate(() => { window.__lr.setTimeScale(24); });
+  await sleep(4000);
+  await page.evaluate(() => { window.__lr.setTimeScale(0); });
+  const zombieAfter = zombieTwin ? await page.evaluate((t) => ({
+    a: window.__lr.personDetail(t.a)?.needs,
+    b: window.__lr.personDetail(t.b)?.needs,
+  }), zombieTwin) : null;
+  await page.evaluate((t) => { if (t) window.__lr.removeSpecial(t.b, 'zombie'); }, zombieTwin);
+  check('a zombie thirsts slower and loses health slower than its twin in the browser',
+    !!zombieAfter && zombieAfter.a && zombieAfter.b
+    && zombieAfter.b.thirst > zombieAfter.a.thirst && zombieAfter.b.health >= zombieAfter.a.health,
+    { zombieAfter });
+  // A boat bearer crosses water other people cannot: walk
+  // one straight over a river and watch their feet — they
+  // step on water tiles, a plain person never does.
+  const boatCross = await page.evaluate(() => {
+    const ps = window.__lr.people();
+    const p = ps[0];
+    if (!p) return null;
+    // Find the nearest water tile to this person, preferring
+    // a narrow crossing (a river, not open sea): measure
+    // the run of water going +x from each candidate.
+    let best = null;
+    for (let y = p.y - 40; y <= p.y + 40; y++) {
+      for (let x = p.x - 40; x <= p.x + 40; x++) {
+        const t = window.__lr.terrainAt(x, y);
+        if (t !== 'water' && t !== 'shallow') continue;
+        let run = 0;
+        while (run < 40) {
+          const nt = window.__lr.terrainAt(x + run, y);
+          if (nt !== 'water' && nt !== 'shallow') break;
+          run++;
+        }
+        const d = Math.hypot(x - p.x, y - p.y);
+        if (!best || run < best.run || (run === best.run && d < best.d)) best = { x, y, d, run };
+      }
+    }
+    return best ? { person: p.id, px: p.x, py: p.y, water: best } : null;
+  });
+  let boatResult = null;
+  if (boatCross) {
+    boatResult = await page.evaluate((c) => {
+      const w = window.__lr;
+      // Land just past the water, in the same direction
+      // the person stands from it.
+      const dx = Math.sign(c.water.x - c.px) || 1;
+      const dy = Math.sign(c.water.y - c.py) || 0;
+      let dest = null;
+      for (let i = 1; i <= 40; i++) {
+        const x = c.water.x + dx * i, y = c.water.y + dy * i;
+        const t = w.terrainAt(x, y);
+        if (t !== 'water' && t !== 'shallow') { dest = { x, y, terrain: t }; break; }
+      }
+      if (!dest) return { dest: null };
+      w.directPerson(c.person, c.px, c.py);
+      const plainGo = w.sendPersonTo(c.person, dest.x, dest.y);
+      w.giveSpecial(c.person, 'boat');
+      const boatGo = w.sendPersonTo(c.person, dest.x, dest.y);
+      return { dest, plainGo, boatGo };
+    }, boatCross);
+    if (boatResult?.boatGo) {
+      await page.evaluate(() => { window.__lr.setTimeScale(24); });
+      let steppedOnWater = false;
+      let arrived = false;
+      for (let i = 0; i < 30 && !arrived; i++) {
+        await sleep(1000);
+        const s = await page.evaluate((c) => {
+          const d = window.__lr.personDetail(c.person);
+          return d ? { x: d.x, y: d.y, terrain: window.__lr.terrainAt(d.x, d.y) } : null;
+        }, boatCross);
+        if (s && (s.terrain === 'water' || s.terrain === 'shallow')) steppedOnWater = true;
+        if (s && boatResult.dest && s.x === boatResult.dest.x && s.y === boatResult.dest.y) arrived = true;
+      }
+      await page.evaluate(() => { window.__lr.setTimeScale(0); });
+      boatResult = { ...boatResult, steppedOnWater, arrived };
+    }
+    await page.evaluate((c) => { if (c) window.__lr.removeSpecial(c.person, 'boat'); }, boatCross);
+  }
+  check('a boat bearer crosses water in the browser, stepping on water tiles',
+    !!boatResult && !!boatResult.dest && boatResult.boatGo === true
+    && boatResult.steppedOnWater === true, { boatCross, boatResult });
+  // Rare births carry a trait: call the single birth hook
+  // twenty times on a same-site pair and scan the newborns
+  // — about 1 in 9 carries one, so ~90% chance at least
+  // one shows; the seed test is the deterministic proof.
+  const rareBirth = await page.evaluate(() => {
+    const ps = window.__lr.people();
+    const mother = ps.find((p) => p.sex === 'female');
+    const father = mother ? ps.find((p) => p.sex === 'male' && p.site === mother.site) : null;
+    if (!mother || !father) return { pair: null };
+    const born = [];
+    for (let i = 0; i < 20; i++) {
+      const child = window.__lr.birthChild(mother.id, father.id);
+      if (!child) break;
+      const life = window.__lr.lifeRecord(child.id);
+      born.push({ id: child.id, special: child.special ?? [], lifeSpecial: life?.special ?? null });
+    }
+    return { pair: { mother: mother.id, father: father.id }, born, withTrait: born.filter((b) => b.special.length > 0).length };
+  });
+  check('a rare birth carries a special trait, recorded in the life record',
+    !!rareBirth.pair && rareBirth.born.length >= 10
+    && rareBirth.withTrait >= 1
+    && rareBirth.born.every((b) => JSON.stringify(b.special) === JSON.stringify(b.lifeSpecial)),
+    { rareBirth: rareBirth.pair ? { born: rareBirth.born.length, withTrait: rareBirth.withTrait, traits: rareBirth.born.filter((b) => b.special.length).map((b) => b.special) } : null });
+
   check('no page errors', errors.length === 0, { errors });
   const fails = results.filter((r) => !r.ok).length;
   console.log(`\n${results.length - fails}/${results.length} checks passed`);

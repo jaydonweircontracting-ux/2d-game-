@@ -128,6 +128,9 @@
       #person-info .traits { font-size: 12px; color: #475569; }
       #person-info .know { font-size: 12px; }
       #person-info .life { font-size: 12px; color: #334155; }
+      #person-info #person-special { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+      #person-info .special-btn { font-size: 11px; padding: 3px 7px; border-radius: 10px; border: 1px solid #cbd5e1; background: #f8fafc; color: #475569; cursor: pointer; }
+      #person-info .special-btn.given { background: #fef3c7; border-color: #f59e0b; color: #92400e; font-weight: 600; }
       /* Event toast (disasters, 2026-12-05): one line under
          the calendar bar naming the latest world event; fades
          after a few seconds. Never eats taps. */
@@ -293,6 +296,7 @@
       <div id="person-mind" class="mind"></div>
       <div id="person-know" class="know"></div>
       <div id="person-life" class="life"></div>
+      <div id="person-special"></div>
     </div>
     <div id="map-panel" hidden>
       <h2 id="map-title">WORLD MAP</h2>
