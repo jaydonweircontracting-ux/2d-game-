@@ -11,10 +11,20 @@
 // pixel art, not smooth vector blobs. Trees come in 3 seeded
 // variants per species, so a forest is never a row of clones.
 
-import { mulberry32 } from './world';
+import { mulberry32, TREE_INFO } from './world';
 import type { TreeSpecies } from './world';
 
 export type Season = 0 | 1 | 2 | 3;
+
+/** Trees draw smaller than the old build: a mature oak used
+ * to stand ~76 screen px tall at zoom 1 (2.4 tiles) — now
+ * ~47px (1.5 tiles), so more of the world fits on screen
+ * and a forest reads as many small detailed trees instead
+ * of a few giant blobs. The sprite canvases keep their
+ * full detail; they are drawn down, not redrawn small, so
+ * the detail survives as fine texture. Per-species height
+ * (TREE_INFO) multiplies this: a redwood still towers. */
+export const TREE_DRAW_SCALE = 0.62;
 
 /** One sprite: a canvas plus its anchor — the point (in canvas
  * pixels) that sits on the tile anchor (trunk base). */
@@ -100,6 +110,24 @@ export const CANOPY: Record<TreeSpecies, [string, string, string, string]> = {
   pear: ['#5a9a3a', '#4e8a30', '#c2902e', '#7a8a6a'],
   cherry: ['#b08aa8', '#7aaa58', '#c2702e', '#7a8a6a'],
   plum: ['#4e7a3a', '#42702e', '#a05a4a', '#6b7a5a'],
+  maple: ['#4a8a30', '#3a7a2e', '#c23a1e', '#6b7a5a'],
+  cedar: ['#2a5a34', '#224e2c', '#2a522c', '#2c4a3c'],
+  cypress: ['#2f6b38', '#285e30', '#2f6030', '#2c4a3a'],
+  acacia: ['#7a9a3a', '#6a8a34', '#b89a3a', '#7a8a5a'],
+  ash: ['#3f7a30', '#35702a', '#c2902e', '#6b7a5a'],
+  elm: ['#3a7a2c', '#2f6b28', '#a8642e', '#6b7a5a'],
+  chestnut: ['#2f6b28', '#286024', '#a86a2e', '#6b7a5a'],
+  redwood: ['#1e4d26', '#1a4222', '#1f4a26', '#26443a'],
+  baobab: ['#8aa04e', '#7a8f42', '#b89a4a', '#7a8a5a'],
+  mangrove: ['#357a38', '#2f6b30', '#3a6b30', '#2c4a3a'],
+  bamboo: ['#5aa83e', '#4e9a36', '#8a9a3a', '#4e7a44'],
+};
+/** Spring blossom on fruit trees: cherry pink, the rest white. */
+export const BLOSSOM: Partial<Record<TreeSpecies, string>> = {
+  apple: '#f2e8e8',
+  pear: '#f2f2e8',
+  cherry: '#f2a8c8',
+  plum: '#f2e8f2',
 };
 export const AUTUMN_OAK = ['#c2702e', '#b8542e', '#d8a03a'];
 
@@ -167,21 +195,44 @@ function finish(c: HTMLCanvasElement, lw: number, lh: number, ax: number, ay: nu
 
 function trunk(ctx: CanvasRenderingContext2D, cx: number, topY: number, botY: number, w: number, color: string, dark: string): void {
   px(ctx, cx - Math.floor(w / 2), topY, w, botY - topY, color);
-  px(ctx, cx - Math.floor(w / 2), topY, 1, botY - topY, dark); // shaded side
+  // Bark: a dark shaded side and 1px vertical bark stripes,
+  // so the trunk reads as bark, not a flat brown bar.
+  px(ctx, cx - Math.floor(w / 2), topY, 1, botY - topY, dark);
+  if (w >= 3) px(ctx, cx + Math.floor(w / 2), topY, 1, botY - topY, shade(color, 1.25));
+  if (w >= 4) {
+    const mid = Math.floor(w / 2) - 1;
+    for (let y = topY + 2; y < botY - 2; y += 3) px(ctx, cx - mid, y, 1, 1, dark);
+  }
+  // Root flares where the trunk meets the ground.
+  px(ctx, cx - Math.floor(w / 2) - 1, botY - 1, 1, 1, dark);
+  px(ctx, cx + Math.floor(w / 2), botY - 1, 1, 1, dark);
+  px(ctx, cx - Math.floor(w / 2) - 1, botY, 2, 1, dark);
+  px(ctx, cx + Math.floor(w / 2) - 1, botY, 2, 1, dark);
 }
 
-/** Round-canopy tree (oak / birch / willow): trunk + clustered
- * blobs — dark outline, mid fill, light highlight top-left. */
+/** A few blades of undergrowth at a tree's base — the forest
+ * floor is thicker under big trees. */
+function undergrowth(ctx: CanvasRenderingContext2D, cx: number, baseY: number, rng: () => number, col: string): void {
+  const light = shade(col, 1.3);
+  for (let i = -2; i <= 2; i++) {
+    const h = 2 + Math.floor(rng() * 2);
+    line(ctx, cx + i * 3, baseY + 2, cx + i * 3 + (i % 2 === 0 ? 1 : -1), baseY + 2 - h, i % 2 === 0 ? col : light);
+  }
+}
+
+/** Round-canopy tree (oak / birch / maple / ash / elm /
+ * chestnut / fruit): trunk + clustered blobs — dark outline,
+ * mid fill, light highlight top-left. */
 function roundTree(
   season: Season,
   canopy: string,
   trunkColor: string,
   variant: number,
   rng: () => number,
-  wide: boolean,
+  opts: { wide?: boolean; blossom?: string | null } = {},
 ): Sprite {
   const lean = Math.round((rng() - 0.5) * 3);
-  const r = (wide ? 13 : 11) + Math.floor(rng() * 3);
+  const r = (opts.wide ? 13 : 11) + Math.floor(rng() * 3);
   const lw = 34;
   const lh = 38;
   const [c, ctx] = mkCanvas(lw, lh);
@@ -192,6 +243,7 @@ function roundTree(
   // Branches peeking out of the canopy.
   line(ctx, cx, cy + 6, cx - 6, cy - 1, shade(trunkColor, 0.7));
   line(ctx, cx, cy + 4, cx + 6, cy - 2, shade(trunkColor, 0.7));
+  line(ctx, cx, cy + 8, cx - 3, cy + 3, shade(trunkColor, 0.7));
   const dark = shade(canopy, 0.78);
   const light = shade(canopy, 1.22);
   const mid = shade(canopy, 0.92);
@@ -208,6 +260,8 @@ function roundTree(
     [-3, 4, r - 4],
     [3, 4, r - 4],
     [0, 1, r - 1],
+    [-7, -2, r - 5],
+    [7, -2, r - 5],
   ];
   for (const [dx, dy, rr] of lobes) blob(ctx, cx + dx, cy + dy, Math.max(3, rr), dark);
   blob(ctx, cx, cy + 1, r - 1, canopy);
@@ -220,7 +274,28 @@ function roundTree(
   blob(ctx, cx - 5, cy - 4, 4, light);
   blob(ctx, cx + 1, cy - 6, 3, light);
   blob(ctx, cx - 2, cy - 2, 2, light);
-  if (wide) {
+  // Leaf speckle: 1px light and dark dots inside the canopy,
+  // so the foliage has texture instead of flat colour.
+  for (let i = 0; i < 14; i++) {
+    const sx = cx + Math.floor((rng() - 0.5) * (r * 1.6));
+    const sy = cy + Math.floor((rng() - 0.5) * (r * 1.4));
+    const dx = sx - cx;
+    const dy = sy - cy;
+    if (dx * dx + dy * dy > (r - 1) * (r - 1)) continue;
+    px(ctx, sx, sy, 1, 1, rng() < 0.5 ? light : dark);
+  }
+  if (opts.blossom) {
+    // Spring blossom: pale pink/white dots over the canopy.
+    for (let i = 0; i < 10; i++) {
+      const sx = cx + Math.floor((rng() - 0.5) * (r * 1.5));
+      const sy = cy + Math.floor((rng() - 0.5) * (r * 1.2));
+      const dx = sx - cx;
+      const dy = sy - cy;
+      if (dx * dx + dy * dy > (r - 1) * (r - 1)) continue;
+      px(ctx, sx, sy, 1, 1, opts.blossom);
+    }
+  }
+  if (opts.wide) {
     // Willow: short dark hanging strands at the canopy's
     // lower edge. The old 1px light-yellow strands read as
     // scratches on the canopy — dark, short, with a 1px jog.
@@ -238,22 +313,26 @@ function roundTree(
     blob(ctx, cx - 2, cy - r + 2, 4, 'rgba(238, 242, 245, 0.92)');
     blob(ctx, cx + 4, cy - r + 4, 3, 'rgba(238, 242, 245, 0.92)');
   }
+  undergrowth(ctx, cx, baseY, rng, shade(canopy, 0.7));
   return finish(c, lw, lh, cx, baseY);
 }
 
-/** Conifer (pine / spruce): tall conical pine, layered
- * feathery tiers, dark green, brown trunk showing below the
- * lowest tier. Pines are the tall ones (6 tiers); spruce a
- * little shorter (5). Tier edges get ragged 1px needle tips
- * so the layers read feathery, not solid triangles. */
+/** Conifer (pine / spruce / cedar / redwood): tall conical
+ * pine, layered feathery tiers, dark green, brown trunk
+ * showing below the lowest tier. Pines are the tall ones
+ * (6 tiers); spruce a little shorter (5); cedar droops its
+ * tier tips; redwood is the tallest of all (7 tiers). Tier
+ * edges get ragged 1px needle tips so the layers read
+ * feathery, not solid triangles. */
 function conifer(
   season: Season,
   canopy: string,
   variant: number,
   rng: () => number,
   tall: boolean,
+  tiersOverride?: number,
 ): Sprite {
-  const tiers = tall ? 6 : 5;
+  const tiers = tiersOverride ?? (tall ? 6 : 5);
   const trunkH = tall ? 9 : 7;
   const lh = tall ? 54 : 46;
   const lw = 30;
@@ -264,9 +343,9 @@ function conifer(
   const dark = shade(canopy, 0.72);
   const light = shade(canopy, 1.32);
   const tierH = Math.floor((baseY - trunkH - topY) / tiers);
-  // Brown trunk first: the tiers overlap its top.
-  px(ctx, cx - 1, baseY - trunkH, 3, trunkH, '#5a3d24');
-  px(ctx, cx - 1, baseY - trunkH, 1, trunkH, '#3d2a18');
+  // Brown trunk first: the tiers overlap its top. Bark
+  // stripes and root flares from the shared trunk builder.
+  trunk(ctx, cx, baseY - trunkH, baseY, 3, '#5a3d24', '#3d2a18');
   for (let t = 0; t < tiers; t++) {
     const y0 = topY + t * tierH;
     const half = 3 + t * 2 + Math.floor(rng() * 2);
@@ -278,6 +357,8 @@ function conifer(
       // Feathery needle tips on the tier edges.
       if (rng() < 0.4) px(ctx, cx - w - 1, y0 + row, 1, 1, row < 2 ? dark : canopy);
       if (rng() < 0.4) px(ctx, cx + w, y0 + row, 1, 1, light);
+      // Needle speckle inside the tier, so it is not flat.
+      if (rng() < 0.12) px(ctx, cx - w + 1 + Math.floor(rng() * (w * 2 - 1)), y0 + row, 1, 1, rng() < 0.5 ? dark : light);
     }
   }
   if (season === 3) {
@@ -288,6 +369,241 @@ function conifer(
       px(ctx, cx - half + 1, y0, half * 2 - 2, 1, 'rgba(238, 242, 245, 0.9)');
     }
   }
+  undergrowth(ctx, cx, baseY, rng, shade(canopy, 0.7));
+  return finish(c, lw, lh, cx, baseY);
+}
+
+/** Cypress: a tall narrow column, dark green, tapering to a
+ * point — the exclamation mark of a dry hillside. */
+function columnarTree(season: Season, canopy: string, rng: () => number): Sprite {
+  const lw = 20;
+  const lh = 52;
+  const [c, ctx] = mkCanvas(lw, lh);
+  const cx = 10;
+  const topY = 2;
+  const baseY = lh - 3;
+  const dark = shade(canopy, 0.72);
+  const light = shade(canopy, 1.3);
+  trunk(ctx, cx, baseY - 6, baseY, 3, '#5a3d24', '#3d2a18');
+  // A column 6 wide at the base, tapering to 2 at the top,
+  // with a ragged edge and a sunlit right side.
+  for (let y = topY; y < baseY - 6; y++) {
+    const t = (y - topY) / (baseY - 6 - topY);
+    const half = Math.max(1, Math.round(3 - t * 2 + (rng() < 0.3 ? 1 : 0)));
+    px(ctx, cx - half, y, half * 2, 1, canopy);
+    px(ctx, cx - half, y, 1, 1, dark);
+    px(ctx, cx + half - 1, y, 1, 1, light);
+    if (rng() < 0.25) px(ctx, cx - half - 1, y, 1, 1, dark);
+    if (rng() < 0.2) px(ctx, cx + half, y, 1, 1, light);
+  }
+  // Rounded tip.
+  blob(ctx, cx, topY + 1, 2, canopy);
+  if (season === 3) px(ctx, cx - 1, topY, 3, 1, 'rgba(238, 242, 245, 0.9)');
+  undergrowth(ctx, cx, baseY, rng, shade(canopy, 0.7));
+  return finish(c, lw, lh, cx, baseY);
+}
+
+/** Acacia: a short trunk under a wide flat umbrella canopy
+ * with a scalloped edge — the savanna's parasol. */
+function umbrellaTree(season: Season, canopy: string, rng: () => number): Sprite {
+  const lw = 40;
+  const lh = 30;
+  const [c, ctx] = mkCanvas(lw, lh);
+  const cx = 20;
+  const cy = 10;
+  const baseY = 27;
+  const dark = shade(canopy, 0.75);
+  const light = shade(canopy, 1.25);
+  trunk(ctx, cx, cy + 2, baseY, 3, '#6b4a2b', '#4a3a22');
+  line(ctx, cx, cy + 3, cx - 8, cy - 2, shade('#6b4a2b', 0.7));
+  line(ctx, cx, cy + 3, cx + 8, cy - 2, shade('#6b4a2b', 0.7));
+  // Flat disc: wide, only a few px tall, scalloped rim.
+  for (let x = cx - 16; x <= cx + 16; x++) {
+    const dx = (x - cx) / 16;
+    const edge = 3 + Math.round((1 - dx * dx) * 3) + (rng() < 0.3 ? 1 : 0);
+    px(ctx, x, cy - edge, 1, edge * 2, x < cx ? canopy : shade(canopy, 0.94));
+    if (rng() < 0.3) px(ctx, x, cy + edge, 1, 1, dark);
+  }
+  blob(ctx, cx - 8, cy - 2, 3, light);
+  blob(ctx, cx + 6, cy - 3, 2, light);
+  blob(ctx, cx, cy + 2, 2, dark);
+  if (season === 3) px(ctx, cx - 6, cy - 5, 12, 1, 'rgba(238, 242, 245, 0.9)');
+  undergrowth(ctx, cx, baseY, rng, shade(canopy, 0.7));
+  return finish(c, lw, lh, cx, baseY);
+}
+
+/** Baobab: a massive bottle trunk, wider at the base than
+ * the canopy is tall, with stubby branches and small tufts
+ * of foliage at the branch tips. */
+function baobabTree(season: Season, canopy: string, rng: () => number): Sprite {
+  const lw = 30;
+  const lh = 36;
+  const [c, ctx] = mkCanvas(lw, lh);
+  const cx = 15;
+  const baseY = 33;
+  const dark = shade(canopy, 0.78);
+  const light = shade(canopy, 1.2);
+  // Bottle trunk: 8 wide at the base, 5 at the top.
+  for (let y = 8; y < baseY; y++) {
+    const t = (y - 8) / (baseY - 8);
+    const half = Math.round(4 - t * 1.5);
+    px(ctx, cx - half, y, half * 2, 1, '#8a6a44');
+    px(ctx, cx - half, y, 1, 1, '#5a4028');
+    px(ctx, cx + half - 1, y, 1, 1, '#a8823a');
+    if (y % 5 === 0) px(ctx, cx, y, 1, 1, '#5a4028');
+  }
+  // Stubby branches reaching up and out.
+  line(ctx, cx - 1, 9, cx - 7, 2, '#6b4a2b');
+  line(ctx, cx + 1, 9, cx + 7, 2, '#6b4a2b');
+  line(ctx, cx, 9, cx, 1, '#6b4a2b');
+  line(ctx, cx - 2, 12, cx - 9, 8, '#6b4a2b');
+  line(ctx, cx + 2, 12, cx + 9, 8, '#6b4a2b');
+  // Small foliage tufts at the branch tips.
+  for (const [bx, by] of [[-7, 2], [7, 2], [0, 1], [-9, 8], [9, 8]] as const) {
+    blob(ctx, cx + bx, by, 3, canopy);
+    blob(ctx, cx + bx - 1, by - 1, 2, light);
+    blob(ctx, cx + bx + 1, by + 1, 1, dark);
+  }
+  if (season === 3) {
+    blob(ctx, cx - 7, 1, 2, 'rgba(238, 242, 245, 0.9)');
+    blob(ctx, cx + 7, 1, 2, 'rgba(238, 242, 245, 0.9)');
+  }
+  undergrowth(ctx, cx, baseY, rng, shade(canopy, 0.7));
+  return finish(c, lw, lh, cx, baseY);
+}
+
+/** Mangrove: a round canopy on a short trunk standing on
+ * arched prop roots that reach into the shore. */
+function mangroveTree(season: Season, canopy: string, rng: () => number): Sprite {
+  const lw = 34;
+  const lh = 34;
+  const [c, ctx] = mkCanvas(lw, lh);
+  const cx = 17;
+  const cy = 11;
+  const baseY = 31;
+  const dark = shade(canopy, 0.78);
+  const light = shade(canopy, 1.22);
+  // Prop roots: arches from the trunk to the ground.
+  for (const dir of [-1, 1] as const) {
+    line(ctx, cx + dir * 2, 22, cx + dir * 7, baseY, '#5a4028');
+    line(ctx, cx + dir * 1, 24, cx + dir * 5, baseY, '#6b4a2b');
+  }
+  px(ctx, cx - 1, 20, 3, 11, '#6b4a2b');
+  px(ctx, cx - 1, 20, 1, 11, '#4a3a22');
+  const lobes: Array<[number, number, number]> = [
+    [0, -2, 8],
+    [-6, 1, 6],
+    [6, 1, 6],
+    [-3, 3, 5],
+    [3, 3, 5],
+    [0, 1, 7],
+  ];
+  for (const [dx, dy, rr] of lobes) blob(ctx, cx + dx, cy + dy, rr, dark);
+  blob(ctx, cx, cy + 1, 7, canopy);
+  blob(ctx, cx - 4, cy - 3, 3, light);
+  blob(ctx, cx + 4, cy + 3, 2, dark);
+  for (let i = 0; i < 8; i++) {
+    const sx = cx + Math.floor((rng() - 0.5) * 14);
+    const sy = cy + Math.floor((rng() - 0.5) * 12);
+    px(ctx, sx, sy, 1, 1, rng() < 0.5 ? light : dark);
+  }
+  return finish(c, lw, lh, cx, baseY);
+}
+
+/** Bamboo: a clump of jointed green stalks with leaf tufts
+ * at the tops — not one trunk but a thicket. */
+function bambooClump(season: Season, canopy: string, rng: () => number): Sprite {
+  const lw = 26;
+  const lh = 34;
+  const [c, ctx] = mkCanvas(lw, lh);
+  const baseY = 31;
+  const dark = shade(canopy, 0.75);
+  const light = shade(canopy, 1.3);
+  const stalks = 5 + Math.floor(rng() * 2);
+  for (let i = 0; i < stalks; i++) {
+    const x = 3 + i * 4 + Math.floor(rng() * 2);
+    const top = 4 + Math.floor(rng() * 10);
+    const lean = Math.floor((rng() - 0.5) * 3);
+    line(ctx, x, baseY, x + lean, top, i % 2 === 0 ? canopy : dark);
+    // Joints: pale rings every few px.
+    for (let y = baseY - 4; y > top + 2; y -= 5) {
+      px(ctx, x + Math.round(lean * (baseY - y) / (baseY - top)), y, 1, 1, '#d8d8a8');
+    }
+    // Leaf tuft at the top.
+    const tx = x + lean;
+    line(ctx, tx, top, tx - 3, top - 2, light);
+    line(ctx, tx, top, tx + 3, top - 2, light);
+    line(ctx, tx, top, tx, top - 4, canopy);
+  }
+  return finish(c, lw, lh, 13, baseY);
+}
+
+/** Weeping willow: a round canopy that hangs — long dark
+ * strands droop from the crown to below the trunk's middle,
+ * so the tree reads as a curtain, not a lollipop. */
+function weepingTree(season: Season, canopy: string, rng: () => number): Sprite {
+  const lw = 36;
+  const lh = 40;
+  const [c, ctx] = mkCanvas(lw, lh);
+  const cx = 18;
+  const cy = 10;
+  const baseY = 37;
+  const dark = shade(canopy, 0.75);
+  const light = shade(canopy, 1.2);
+  trunk(ctx, cx, cy + 6, baseY, 3, '#5a3d24', '#3d2a18');
+  // Crown: a flattened dome on top.
+  blob(ctx, cx, cy, 9, dark);
+  blob(ctx, cx - 5, cy + 1, 6, canopy);
+  blob(ctx, cx + 5, cy + 1, 6, canopy);
+  blob(ctx, cx, cy - 2, 7, canopy);
+  blob(ctx, cx - 3, cy - 4, 3, light);
+  // The curtain: strands hanging from the crown's rim,
+  // lengths varying, each with a 1px jog — dark green,
+  // never the old thin yellow scratches.
+  for (let i = -5; i <= 5; i++) {
+    const sx = cx + i * 3;
+    const len = 10 + Math.floor(rng() * 7) - Math.abs(i);
+    const col = rng() < 0.6 ? dark : canopy;
+    px(ctx, sx, cy + 4, 1, Math.max(4, len), col);
+    px(ctx, sx + (i % 2 === 0 ? 1 : -1), cy + 4 + Math.max(4, len), 1, 1, col);
+  }
+  if (season === 3) blob(ctx, cx - 2, cy - 8, 3, 'rgba(238, 242, 245, 0.92)');
+  undergrowth(ctx, cx, baseY, rng, shade(canopy, 0.7));
+  return finish(c, lw, lh, cx, baseY);
+}
+
+/** A deciduous tree in winter: no canopy — bare trunk and
+ * branches with snow dusting. Distinct from a dead tree:
+ * warm brown wood, snow on the branch tops, and it leafs
+ * out again in spring. */
+function bareTreeSprite(season: Season, trunkColor: string, rng: () => number, tall: boolean): Sprite {
+  const lw = 30;
+  const lh = tall ? 44 : 36;
+  const [c, ctx] = mkCanvas(lw, lh);
+  const cx = 15;
+  const baseY = lh - 3;
+  const topY = 4;
+  trunk(ctx, cx, topY + 8, baseY, 3, trunkColor, shade(trunkColor, 0.6));
+  // Branching crown: forked branches, no leaves.
+  const branches: Array<[number, number, number, number]> = [
+    [0, 10, -8, -6],
+    [0, 10, 8, -6],
+    [0, 14, -5, 2],
+    [0, 14, 5, 2],
+    [0, 8, -3, -12],
+    [0, 8, 3, -12],
+    [0, 6, 0, -14],
+  ];
+  for (const [dx0, dy0, dx1, dy1] of branches) {
+    line(ctx, cx + dx0, baseY - dy0, cx + dx1, baseY + dy1 - 14, shade(trunkColor, 0.8));
+  }
+  // Snow dusting on the branch tops.
+  for (let i = 0; i < 8; i++) {
+    const sx = cx - 8 + Math.floor(rng() * 16);
+    const sy = topY + Math.floor(rng() * 10);
+    px(ctx, sx, sy, 2, 1, 'rgba(238, 242, 245, 0.9)');
+  }
+  undergrowth(ctx, cx, baseY, rng, '#7a8a7a');
   return finish(c, lw, lh, cx, baseY);
 }
 
@@ -298,11 +614,15 @@ function palmTree(season: Season, canopy: string, rng: () => number): Sprite {
   const [c, ctx] = mkCanvas(lw, lh);
   const bx = 13;
   const by = 29;
-  // Curved trunk: staircase pixels leaning right.
+  // Curved trunk: staircase pixels leaning right, with
+  // darker ring marks every few rows like a real palm.
   let tx = bx;
   for (let y = by; y >= 12; y--) {
     px(ctx, tx, y, 2, 1, '#6b4a2b');
-    if (y % 4 === 0) tx++;
+    if (y % 4 === 0) {
+      px(ctx, tx, y, 2, 1, '#4a3a22');
+      tx++;
+    }
   }
   const topX = tx + 1;
   const topY = 12;
@@ -318,6 +638,7 @@ function palmTree(season: Season, canopy: string, rng: () => number): Sprite {
   // Coconuts.
   px(ctx, topX - 1, topY + 1, 1, 1, '#6b4a2b');
   px(ctx, topX + 1, topY + 1, 1, 1, '#6b4a2b');
+  undergrowth(ctx, bx, by, rng, shade(canopy, 0.7));
   return finish(c, lw, lh, bx, by);
 }
 
@@ -486,25 +807,61 @@ function branchSprite(rng: () => number): Sprite {
  * the same season always builds the same sprites. */
 export function makeSprites(season: Season): SpriteSet {
   const trees = {} as SpriteSet['trees'];
-  const species: TreeSpecies[] = ['oak', 'birch', 'pine', 'spruce', 'palm', 'willow', 'apple', 'pear', 'cherry', 'plum'];
+  const species = Object.keys(TREE_INFO) as TreeSpecies[];
   for (const sp of species) {
     // Autumn oaks vary per tree, like the old renderer did.
     const canopy =
       season === 2 && sp === 'oak' ? AUTUMN_OAK[0] : CANOPY[sp][season];
+    const spHash = [...sp].reduce((a, ch) => a * 31 + ch.charCodeAt(0), 7);
+    const info = TREE_INFO[sp];
     const mature: Sprite[] = [];
     for (let v = 0; v < 3; v++) {
-      const vrng = mulberry32(0x7ee5 ^ (season * 7919) ^ (sp.length * 131) ^ (v * 17));
+      const vrng = mulberry32(0x7ee5 ^ (season * 7919) ^ spHash ^ (v * 17));
       const vCanopy = season === 2 && sp === 'oak' ? AUTUMN_OAK[v] : canopy;
-      if (sp === 'pine' || sp === 'spruce') mature.push(conifer(season, vCanopy, v, vrng, sp === 'pine'));
-      else if (sp === 'palm') mature.push(palmTree(season, vCanopy, vrng));
-      else if (sp === 'birch') mature.push(roundTree(season, vCanopy, '#e8e4da', v, vrng, false));
-      else if (sp === 'willow') mature.push(roundTree(season, vCanopy, '#5a3d24', v, vrng, true));
-      else mature.push(roundTree(season, vCanopy, '#6b4a2b', v, vrng, false));
+      // Deciduous trees stand bare in winter — trunk and
+      // branches with snow, no canopy. They leaf out again
+      // in spring; the dead sprite stays separate (grey
+      // wood, no snow, never leafs out).
+      if (season === 3 && info.deciduous) {
+        mature.push(bareTreeSprite(season, sp === 'birch' ? '#e8e4da' : '#6b4a2b', vrng, info.height >= 1.05));
+        continue;
+      }
+      // Spring blossom on fruit trees.
+      const blossom = season === 0 ? BLOSSOM[sp] ?? null : null;
+      const trunkCol = sp === 'birch' ? '#e8e4da' : '#6b4a2b';
+      switch (info.shape) {
+        case 'conifer':
+          mature.push(conifer(season, vCanopy, v, vrng, sp === 'pine', sp === 'redwood' ? 7 : undefined));
+          break;
+        case 'palm':
+          mature.push(palmTree(season, vCanopy, vrng));
+          break;
+        case 'weeping':
+          mature.push(weepingTree(season, vCanopy, vrng));
+          break;
+        case 'columnar':
+          mature.push(columnarTree(season, vCanopy, vrng));
+          break;
+        case 'umbrella':
+          mature.push(umbrellaTree(season, vCanopy, vrng));
+          break;
+        case 'baobab':
+          mature.push(baobabTree(season, vCanopy, vrng));
+          break;
+        case 'mangrove':
+          mature.push(mangroveTree(season, vCanopy, vrng));
+          break;
+        case 'bamboo':
+          mature.push(bambooClump(season, vCanopy, vrng));
+          break;
+        default:
+          mature.push(roundTree(season, vCanopy, trunkCol, v, vrng, { blossom }));
+      }
     }
     trees[sp] = {
       seed: sproutSprite(season),
       mature,
-      dead: deadTreeSprite(mulberry32(0xdeAd ^ sp.length * 31)),
+      dead: deadTreeSprite(mulberry32(0xdeAd ^ spHash)),
     };
   }
   return {

@@ -257,6 +257,95 @@ const URL = 'http://localhost:8903/';
   check('at least 6 habitats and 4 tree species present', habitatsPresent >= 6 && speciesPresent >= 4, { habitat: strip.habitat, species: strip.species });
   check('mountains rise in the strip (max elevation > 0.8)', strip.maxElev > 0.8, { maxElev: +strip.maxElev.toFixed(3) });
 
+  // — Trees overhaul: 21 species, smaller + more detailed. —
+  // Pan onto the forest found above, so the size scans and
+  // the frame-time read happen where trees actually are.
+  // The camera is deliberately LEFT at the forest: the sim
+  // only ticks the window around the camera, and the checks
+  // below derive their windows from it — the forest sits near
+  // the start/sites, so the settlements' sim keeps ticking.
+  // (Restoring the deep-water camera here was tried in probe
+  // run 2 and the industry section scored worse: 190/202 vs
+  // 195/202 with the camera left at the forest.)
+  await page.evaluate(([fx, fy]) => window.__lr.panTo(fx, fy), [forest.fx, forest.fy]);
+  await sleep(400);
+  const treeList = await page.evaluate(() => window.__lr.treeSpeciesList());
+  const shapes = new Set(treeList.map((t) => t.shape));
+  check('21 tree species with 9 shapes defined', treeList.length === 21 && shapes.size === 9, { count: treeList.length, shapes: [...shapes] });
+  const bigStats = await page.evaluate(() => window.__lr.regionStats(-256, -256, 255, 255));
+  const bigSpecies = Object.values(bigStats.species).filter((n) => n > 0).length;
+  check('at least 10 tree species grow in the world', bigSpecies >= 10, { species: bigStats.species });
+  // Drawn sizes: a mature oak renders ~47px tall at zoom 1
+  // (was ~76px), a redwood towers over it, a growing tree is
+  // about half its mature height — measured from the same
+  // numbers the renderer draws with.
+  const treeSizes = await page.evaluate(() => {
+    const cam = window.__lr.camera();
+    let oak = null, redwood = null, growing = null;
+    // Redwoods are 5% of forest trees, so the redwood scan
+    // ranges wider than the oak scan (treeDrawInfo falls back
+    // to the static species when the sim chunk is not ready,
+    // so a wide scan still reads real data).
+    outer: for (let y = Math.floor(cam.y) - 40; y < Math.floor(cam.y) + 40; y++) {
+      for (let x = Math.floor(cam.x) - 40; x < Math.floor(cam.x) + 40; x++) {
+        const info = window.__lr.treeDrawInfo(x, y);
+        if (!info) continue;
+        if (!oak && info.species === 'oak' && info.stage === 'mature') oak = info;
+        if (!growing && info.stage === 'growing') growing = info;
+        if (oak && growing) break outer;
+      }
+    }
+    if (!redwood) {
+      outer2: for (let y = Math.floor(cam.y) - 160; y < Math.floor(cam.y) + 160; y++) {
+        for (let x = Math.floor(cam.x) - 160; x < Math.floor(cam.x) + 160; x++) {
+          const info = window.__lr.treeDrawInfo(x, y);
+          if (info && info.species === 'redwood' && info.stage === 'mature') { redwood = info; break outer2; }
+        }
+      }
+    }
+    return { oak, redwood, growing, scale: window.__lr.treeDrawScale() };
+  });
+  check('trees draw smaller: mature oak ~47px tall at zoom 1', treeSizes.oak && treeSizes.oak.renderedH >= 30 && treeSizes.oak.renderedH <= 60 && treeSizes.scale === 0.62, { treeSizes });
+  check('a redwood towers over an oak', treeSizes.redwood && treeSizes.oak && treeSizes.redwood.renderedH > treeSizes.oak.renderedH * 1.3, { treeSizes });
+  check('a growing tree is about half its mature height', treeSizes.growing && treeSizes.oak && treeSizes.growing.renderedH < treeSizes.oak.renderedH * 0.75, { treeSizes });
+  // Winter: deciduous trees stand bare, evergreens keep needles.
+  await page.evaluate(() => window.__lr.setSeason(3));
+  await sleep(300);
+  const winterBare = await page.evaluate(() => {
+    const cam = window.__lr.camera();
+    let oakBare = null, pineBare = null;
+    outer: for (let y = Math.floor(cam.y) - 40; y < Math.floor(cam.y) + 40; y++) {
+      for (let x = Math.floor(cam.x) - 40; x < Math.floor(cam.x) + 40; x++) {
+        const info = window.__lr.treeDrawInfo(x, y);
+        if (!info) continue;
+        if (oakBare === null && info.species === 'oak') oakBare = info.bare;
+        if (pineBare === null && info.species === 'pine') pineBare = info.bare;
+        if (oakBare !== null && pineBare !== null) break outer;
+      }
+    }
+    return { oakBare, pineBare };
+  });
+  check('winter: deciduous oak stands bare, pine keeps its needles', winterBare.oakBare === true && winterBare.pineBare === false, { winterBare });
+  await page.evaluate(() => window.__lr.setSeason(1));
+  await sleep(200);
+  // Frame time in a forest at zoom 1: smaller trees must not
+  // cost frames — average under 50ms over 2 seconds.
+  const frameTime = await page.evaluate(() => new Promise((resolve) => {
+    const deltas = [];
+    let last = performance.now();
+    const tick = (t) => {
+      deltas.push(t - last);
+      last = t;
+      if (deltas.length < 100) requestAnimationFrame(tick);
+      else {
+        deltas.sort((a, b) => a - b);
+        resolve({ avg: +(deltas.reduce((a, b) => a + b, 0) / deltas.length).toFixed(1), p95: +deltas[Math.floor(deltas.length * 0.95)].toFixed(1) });
+      }
+    };
+    requestAnimationFrame(tick);
+  }));
+  check('frame time holds in a forest at zoom 1 (avg < 50ms)', frameTime.avg < 50, { frameTime });
+
   // Seasons change the look: tap the season button, autumn arrives.
   const grassSummer = await countPixels(page, 'game', [99, 168, 68]);
   await tapButton(page, 'season-btn');

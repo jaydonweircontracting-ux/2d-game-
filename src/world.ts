@@ -94,12 +94,58 @@ export type Biome =
 
 export type Ore = 'copper' | 'iron' | 'tin' | 'coal' | 'gold' | 'silver';
 export type RockLayer = 'topsoil' | 'clay' | 'sandstone' | 'basalt' | 'granite';
-export type TreeSpecies = 'oak' | 'birch' | 'pine' | 'spruce' | 'palm' | 'willow' | 'apple' | 'pear' | 'cherry' | 'plum';
+export type TreeSpecies =
+  | 'oak' | 'birch' | 'pine' | 'spruce' | 'palm' | 'willow'
+  | 'apple' | 'pear' | 'cherry' | 'plum'
+  | 'maple' | 'cedar' | 'cypress' | 'acacia' | 'ash' | 'elm'
+  | 'chestnut' | 'redwood' | 'baobab' | 'mangrove' | 'bamboo';
 
 /** Fruit-bearing tree species — wild fruit trees grow in
  * temperate biomes, so people can discover, eat and plant
  * them (Milestone 5: agriculture/orchards). */
 export const FRUIT_SPECIES: TreeSpecies[] = ['apple', 'pear', 'cherry', 'plum'];
+
+/** Per-species tree data — the one table every system reads:
+ * shape (which sprite builder draws it), height (render
+ * height relative to an oak, 1.0), deciduous (bare branches
+ * in winter instead of a canopy), and wood (what a mature
+ * tree yields when harvested). Species stay biome-gated in
+ * treeSpeciesAt; this table only describes them. */
+export type TreeShape =
+  | 'round' | 'conifer' | 'palm' | 'columnar' | 'umbrella'
+  | 'weeping' | 'baobab' | 'mangrove' | 'bamboo';
+export interface TreeInfo {
+  shape: TreeShape;
+  /** Render height relative to an oak. */
+  height: number;
+  /** Loses its leaves in winter — drawn bare with snow. */
+  deciduous: boolean;
+  /** Wood from a mature tree. */
+  wood: number;
+}
+export const TREE_INFO: Record<TreeSpecies, TreeInfo> = {
+  oak: { shape: 'round', height: 1.0, deciduous: true, wood: 12 },
+  birch: { shape: 'round', height: 0.95, deciduous: true, wood: 8 },
+  pine: { shape: 'conifer', height: 1.2, deciduous: false, wood: 10 },
+  spruce: { shape: 'conifer', height: 1.1, deciduous: false, wood: 10 },
+  palm: { shape: 'palm', height: 0.9, deciduous: false, wood: 6 },
+  willow: { shape: 'weeping', height: 0.95, deciduous: true, wood: 8 },
+  apple: { shape: 'round', height: 0.8, deciduous: true, wood: 6 },
+  pear: { shape: 'round', height: 0.8, deciduous: true, wood: 6 },
+  cherry: { shape: 'round', height: 0.85, deciduous: true, wood: 6 },
+  plum: { shape: 'round', height: 0.8, deciduous: true, wood: 6 },
+  maple: { shape: 'round', height: 0.95, deciduous: true, wood: 10 },
+  cedar: { shape: 'conifer', height: 1.15, deciduous: false, wood: 10 },
+  cypress: { shape: 'columnar', height: 1.1, deciduous: false, wood: 8 },
+  acacia: { shape: 'umbrella', height: 0.8, deciduous: true, wood: 6 },
+  ash: { shape: 'round', height: 1.05, deciduous: true, wood: 10 },
+  elm: { shape: 'round', height: 1.0, deciduous: true, wood: 10 },
+  chestnut: { shape: 'round', height: 1.0, deciduous: true, wood: 10 },
+  redwood: { shape: 'conifer', height: 1.5, deciduous: false, wood: 20 },
+  baobab: { shape: 'baobab', height: 1.2, deciduous: true, wood: 8 },
+  mangrove: { shape: 'mangrove', height: 0.85, deciduous: false, wood: 6 },
+  bamboo: { shape: 'bamboo', height: 0.7, deciduous: false, wood: 4 },
+};
 
 export function isFruitSpecies(species: TreeSpecies | null): boolean {
   return species !== null && FRUIT_SPECIES.includes(species);
@@ -375,7 +421,7 @@ const TREE_DENSITY: Record<Biome, number> = {
   grassland: 0.1,
   forest: 0.42,
   denseForest: 0.72,
-  desert: 0,
+  desert: 0.03, // sparse: acacia and baobab on the dry edge
   tundra: 0.04,
   snow: 0.08,
   mountain: 0.02,
@@ -384,7 +430,10 @@ const TREE_DENSITY: Record<Biome, number> = {
 
 /** Is this tile a tree? Density by biome, groves from a
  * mid-frequency field, and a slow clearing field that opens
- * natural clearings inside forests. */
+ * natural clearings inside forests. Tree lines hug water:
+ * a land tile beside a river, lake or shore is likelier to
+ * hold a tree, so rivers and coasts read as lined with
+ * trees instead of bare grass. */
 export function isTreeTile(x: number, y: number, seed: number, years = 0): boolean {
   const biome = biomeAt(x, y, seed, years);
   const density = TREE_DENSITY[biome];
@@ -393,10 +442,18 @@ export function isTreeTile(x: number, y: number, seed: number, years = 0): boole
   const grove = fbm(x * 0.06 + 51, y * 0.06 + 23, seed ^ 0x6e9, 2);
   const clearing = fbm(x * 0.015 + 9, y * 0.015 + 4, seed ^ 0xc1ea, 2);
   const clearingFactor = clearing > 0.42 ? 1 : 0.25;
-  return hash2(x, y, seed ^ 0x7e55) < density * (0.55 + grove * 0.9) * clearingFactor;
+  // Water's edge: rivers, lakes and shores grow tree lines.
+  const waterside =
+    (biome === 'grassland' || biome === 'forest' || biome === 'denseForest' || biome === 'wetland' || biome === 'beach') &&
+    waterNeighbour(x, y, seed, years)
+      ? 1.6
+      : 1;
+  return hash2(x, y, seed ^ 0x7e55) < density * (0.55 + grove * 0.9) * clearingFactor * waterside;
 }
 
-/** The tree species on a tree tile, by biome. Null elsewhere. */
+/** The tree species on a tree tile, by biome. Null elsewhere.
+ * 21 species, all biome-gated and deterministic from the same
+ * hash — a tile's species never changes for a seed. */
 export function treeSpeciesAt(x: number, y: number, seed: number, years = 0): TreeSpecies | null {
   if (!isTreeTile(x, y, seed, years)) return null;
   const biome = biomeAt(x, y, seed, years);
@@ -404,30 +461,54 @@ export function treeSpeciesAt(x: number, y: number, seed: number, years = 0): Tr
   switch (biome) {
     case 'tundra':
     case 'snow':
-      return r < 0.7 ? 'spruce' : 'pine';
+      return r < 0.55 ? 'spruce' : r < 0.85 ? 'pine' : 'cedar';
     case 'wetland':
-      return r < 0.8 ? 'willow' : 'oak';
+      if (r < 0.4) return 'willow';
+      if (r < 0.62) return 'mangrove';
+      if (r < 0.82) return 'oak';
+      return 'ash';
     case 'beach':
-      return r < 0.8 ? 'palm' : 'oak';
+      if (r < 0.55) return 'palm';
+      if (r < 0.8) return 'mangrove';
+      return 'oak';
     case 'mountain':
-      return 'pine';
+      return r < 0.6 ? 'pine' : 'cedar';
+    case 'desert':
+      return r < 0.6 ? 'acacia' : 'baobab';
     case 'forest':
-    case 'denseForest':
-      // A share of temperate forest is fruit trees — wild
-      // apples, pears and cherries people can find and eat.
-      if (r < 0.08) return 'apple';
-      if (r < 0.14) return 'pear';
-      if (r < 0.18) return 'cherry';
-      return r < 0.6 ? 'oak' : 'birch';
+    case 'denseForest': {
+      // Temperate forest: oaks and birches still dominate, with
+      // maple, ash, elm and chestnut mixed in, a redwood grove
+      // share, and wild fruit trees people can find and eat.
+      if (r < 0.06) return 'apple';
+      if (r < 0.11) return 'pear';
+      if (r < 0.15) return 'cherry';
+      if (r < 0.17) return 'plum';
+      if (r < 0.29) return 'maple';
+      if (r < 0.37) return 'ash';
+      if (r < 0.45) return 'elm';
+      if (r < 0.52) return 'chestnut';
+      if (r < 0.57) return 'redwood';
+      if (r < 0.6) return 'bamboo';
+      if (r < 0.85) return 'oak';
+      return 'birch';
+    }
     default:
-      if (r < 0.1) return 'apple';
-      if (r < 0.14) return 'plum';
-      return r < 0.75 ? 'oak' : 'birch';
+      if (r < 0.08) return 'apple';
+      if (r < 0.12) return 'plum';
+      if (r < 0.2) return 'cypress';
+      if (r < 0.3) return 'acacia';
+      if (r < 0.4) return 'elm';
+      if (r < 0.72) return 'oak';
+      return 'birch';
   }
 }
 
 /** Ground decoration on a land tile: grass tufts, bushes, flowers,
- * or nothing. Cosmetic only — the renderer draws these on top. */
+ * or nothing. Cosmetic only — the renderer draws these on top.
+ * Understory: a tile beside a tree is likelier to hold a bush
+ * or flower, so big trees stand in denser undergrowth instead
+ * of bare grass. */
 export function decorationAt(x: number, y: number, seed: number, years = 0): 'tuft' | 'bush' | 'flower' | 'cactus' | null {
   const biome = biomeAt(x, y, seed, years);
   const e = elevationAt(x, y, seed, years);
@@ -436,10 +517,15 @@ export function decorationAt(x: number, y: number, seed: number, years = 0): 'tu
   const r = hash2(x, y, seed ^ 0xdecc);
   if (biome === 'desert') return r < 0.06 ? 'cactus' : null;
   if (biome === 'snow' || biome === 'mountain') return null;
-  if (biome === 'wetland') return r < 0.12 ? 'bush' : r < 0.2 ? 'tuft' : null;
-  if (r < 0.1) return 'bush';
-  if (r < 0.2) return 'flower';
-  if (r < 0.45) return 'tuft';
+  // Under a neighbour tree the floor is thicker: bushes and
+  // flowers crowd in, tufts fill the rest.
+  const nearTree =
+    isTreeTile(x + 1, y, seed, years) || isTreeTile(x - 1, y, seed, years) ||
+    isTreeTile(x, y + 1, seed, years) || isTreeTile(x, y - 1, seed, years);
+  if (biome === 'wetland') return r < (nearTree ? 0.2 : 0.12) ? 'bush' : r < (nearTree ? 0.34 : 0.2) ? 'tuft' : null;
+  if (r < (nearTree ? 0.18 : 0.1)) return 'bush';
+  if (r < (nearTree ? 0.3 : 0.2)) return 'flower';
+  if (r < (nearTree ? 0.6 : 0.45)) return 'tuft';
   return null;
 }
 
@@ -1144,7 +1230,7 @@ export class World {
     const ore: Record<Ore, number> = { copper: 0, iron: 0, tin: 0, coal: 0, gold: 0, silver: 0 };
     const elements: Record<string, number> = {};
     for (const def of DEPOSIT_ELEMENTS) elements[def.symbol] = 0;
-    const species: Record<TreeSpecies, number> = { oak: 0, birch: 0, pine: 0, spruce: 0, palm: 0, willow: 0, apple: 0, pear: 0, cherry: 0, plum: 0 };
+    const species: Record<TreeSpecies, number> = { oak: 0, birch: 0, pine: 0, spruce: 0, palm: 0, willow: 0, apple: 0, pear: 0, cherry: 0, plum: 0, maple: 0, cedar: 0, cypress: 0, acacia: 0, ash: 0, elm: 0, chestnut: 0, redwood: 0, baobab: 0, mangrove: 0, bamboo: 0 };
     const habitat: Record<Habitat, number> = {
       ocean: 0,
       freshwater: 0,

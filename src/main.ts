@@ -25,6 +25,7 @@ import {
   oreAt,
   rockLayerAt,
   treeSpeciesAt,
+  TREE_INFO,
   habitatAt,
   decorationAt,
   depthAt,
@@ -68,6 +69,7 @@ import {
   CANOPY,
   AUTUMN_OAK,
   DEAD_BROWN,
+  TREE_DRAW_SCALE,
   shade,
 } from './sprites';
 import type { Sprite, SpriteSet } from './sprites';
@@ -612,11 +614,17 @@ function plantSprite(
 ): { sprite: Sprite; scale: number; shadowRx: number } | null {
   const jitter = 0.9 + hash2(tx, ty, world.seed ^ 0x7ee8) * 0.25;
   if (kind === 'tree' && species) {
-    if (stage === 'seed') return { sprite: sprites.trees[species].seed, scale: jitter, shadowRx: 0 };
-    if (stage === 'dead') return { sprite: sprites.trees[species].dead, scale: jitter, shadowRx: 0 };
+    // Trees draw small (TREE_DRAW_SCALE) with per-species
+    // height from TREE_INFO — a redwood still towers over
+    // an oak, and a growing tree is a little over half its
+    // mature height. Seed and dead keep the same scale so
+    // a sapling never reads bigger than its parent.
+    const treeScale = jitter * TREE_DRAW_SCALE * (TREE_INFO[species]?.height ?? 1);
+    if (stage === 'seed') return { sprite: sprites.trees[species].seed, scale: treeScale, shadowRx: 0 };
+    if (stage === 'dead') return { sprite: sprites.trees[species].dead, scale: treeScale, shadowRx: 0 };
     const variant = Math.floor(hash2(tx, ty, world.seed ^ 0x7ee7) * 3) % 3;
     const sprite = sprites.trees[species].mature[variant];
-    const scale = jitter * (stage === 'growing' ? 0.55 : 1);
+    const scale = treeScale * (stage === 'growing' ? 0.55 : 1);
     return { sprite, scale, shadowRx: sprite.w * scale * 0.34 };
   }
   // Ground plants.
@@ -1067,6 +1075,7 @@ function drawMain(): void {
       let kind: 'tree' | 'tuft' | 'bush' | 'flower' | 'cactus' | 'crop' | null = null;
       let species: TreeSpecies | null = null;
       let stage: PlantStage = 'mature';
+      let fruiting = false;
       if (sim.chunkReady(ccx, ccy)) {
         const plant = sim.plantAt(tx, ty);
         if (plant) {
@@ -1080,14 +1089,12 @@ function drawMain(): void {
           // Fruit on a fruiting tree: dots on the canopy, so a
           // fruiting orchard reads at a glance. Only in its
           // fruiting season, and only once the last picking has
-          // regrown (25 days).
-          if (
+          // regrown (25 days). The dots are placed after the
+          // sprite resolves, from its real drawn height.
+          fruiting = !!(
             plant.kind === 'tree' && plant.stage === 'mature' && plant.species &&
             isFruitSpecies(plant.species) && FRUIT_SEASON[plant.species] === season &&
-            ((plant.lastPickDay ?? 0) === 0 || sim.day - plant.lastPickDay >= 25)
-          ) {
-            fruitDots.push({ x: px + s * 0.5, y: py + s * 0.3, color: FRUIT_COLOR[plant.species] });
-          }
+            ((plant.lastPickDay ?? 0) === 0 || sim.day - plant.lastPickDay >= 25));
         }
       } else if (t === 'tree') {
         species = treeSpeciesAt(tx, ty, world.seed);
@@ -1117,6 +1124,16 @@ function drawMain(): void {
         kind,
         stage,
       });
+      if (fruiting && species) {
+        // Fruit dots on the canopy's centre, from the real
+        // drawn height — they track the tree, not the tile.
+        const rh = resolved.sprite.h * resolved.scale * zoom;
+        fruitDots.push({
+          x: px + s / 2,
+          y: py + s - 4 * zoom - rh * 0.55,
+          color: FRUIT_COLOR[species],
+        });
+      }
     }
   }
 
@@ -2802,6 +2819,32 @@ function advanceDays(n: number): void {
   mapInfo: (): string => mapInfo.textContent ?? '',
   rockLayer: (x: number, y: number): RockLayer => world.rockLayer(x, y),
   treeSpecies: (x: number, y: number): TreeSpecies | null => treeSpeciesAt(x, y, world.seed),
+  /** Every tree species with its shape/height/deciduous/wood
+   * data, and the global draw scale — the probe reads the
+   * real numbers the renderer uses. */
+  treeSpeciesList: () => Object.entries(TREE_INFO).map(([species, info]) => ({ species, ...info })),
+  treeDrawScale: (): number => TREE_DRAW_SCALE,
+  /** What a tree tile actually draws at zoom 1: species,
+   * stage, sprite canvas size, scale, and rendered height
+   * in screen px — or null when the tile holds no tree. */
+  treeDrawInfo: (x: number, y: number) => {
+    const p = sim.plantAt(x, y);
+    const species = p?.species ?? treeSpeciesAt(x, y, world.seed);
+    if (!species) return null;
+    const stage = p?.stage ?? 'mature';
+    const resolved = plantSprite('tree', species, stage, x, y);
+    if (!resolved) return null;
+    return {
+      species,
+      stage,
+      spriteW: resolved.sprite.w,
+      spriteH: resolved.sprite.h,
+      scale: +resolved.scale.toFixed(3),
+      renderedW: +(resolved.sprite.w * resolved.scale).toFixed(1),
+      renderedH: +(resolved.sprite.h * resolved.scale).toFixed(1),
+      bare: season === 3 && (TREE_INFO[species]?.deciduous ?? false),
+    };
+  },
   habitat: (x: number, y: number): Habitat => habitatAt(x, y, world.seed),
   depth: (x: number, y: number): WaterDepth => depthAt(x, y, world.seed),
   riverAt: (x: number, y: number): boolean => world.riverAt(x, y),

@@ -144,7 +144,39 @@ check('dense forest and forest exist', stats.biome.denseForest > 50 && stats.bio
 check('wetland and beach exist', stats.biome.wetland > 10 && stats.biome.beach > 10, { wetland: stats.biome.wetland, beach: stats.biome.beach });
 check('all six ores present', Object.values(stats.ore).every((n) => n >= 5), { ore: stats.ore });
 const speciesPresent = Object.values(stats.species).filter((n) => n > 0).length;
-check('at least 4 tree species present', speciesPresent >= 4, { species: stats.species });
+check('at least 10 tree species present', speciesPresent >= 10, { species: stats.species });
+// New species reach their biomes: redwood in temperate forest,
+// mangrove on shores/wetlands, acacia + baobab in the desert.
+check('redwood, mangrove, acacia and baobab all present', stats.species.redwood > 0 && stats.species.mangrove > 0 && stats.species.acacia > 0 && stats.species.baobab > 0, { redwood: stats.species.redwood, mangrove: stats.species.mangrove, acacia: stats.species.acacia, baobab: stats.species.baobab });
+check('cypress, maple, cedar, ash, elm, chestnut and bamboo all present', stats.species.cypress > 0 && stats.species.maple > 0 && stats.species.cedar > 0 && stats.species.ash > 0 && stats.species.elm > 0 && stats.species.chestnut > 0 && stats.species.bamboo > 0, { cypress: stats.species.cypress, maple: stats.species.maple, cedar: stats.species.cedar, ash: stats.species.ash, elm: stats.species.elm, chestnut: stats.species.chestnut, bamboo: stats.species.bamboo });
+// Species are deterministic per seed and differ across seeds:
+// regionStats counts must match a manual per-tile count over
+// the same region, and seed 99 must place different species.
+const spManual = {};
+for (const k of Object.keys(stats.species)) spManual[k] = 0;
+for (let y = -256; y <= 255; y++) {
+  for (let x = -256; x <= 255; x++) {
+    const s = W.treeSpeciesAt(x, y, 42);
+    if (s) spManual[s]++;
+  }
+}
+const spMatch = Object.keys(stats.species).every((k) => stats.species[k] === spManual[k]);
+check('regionStats species counts match per-tile species', spMatch, { mismatches: Object.keys(stats.species).filter((k) => stats.species[k] !== spManual[k]) });
+const spA = [];
+const spB = [];
+for (let y = Y0; y <= Y1; y += 7) {
+  for (let x = X0; x <= X1; x += 7) {
+    spA.push(W.treeSpeciesAt(x, y, 42));
+    spB.push(W.treeSpeciesAt(x, y, 99));
+  }
+}
+const spPairs = spA.map((s, i) => [s, spB[i]]).filter(([a, b]) => a !== null || b !== null);
+const spDiff = spPairs.filter(([a, b]) => a !== b).length / spPairs.length;
+check('different seed: tree species differ', spDiff > 0.2, { fracDiff: +spDiff.toFixed(3), treeTiles: spPairs.length });
+// TREE_INFO heights: a redwood towers over an oak, a bamboo
+// clump is shorter than an oak — the size variety is data.
+check('tree heights vary by species (redwood > oak > bamboo)', W.TREE_INFO.redwood.height > W.TREE_INFO.oak.height && W.TREE_INFO.oak.height > W.TREE_INFO.bamboo.height, { redwood: W.TREE_INFO.redwood.height, oak: W.TREE_INFO.oak.height, bamboo: W.TREE_INFO.bamboo.height });
+check('21 tree species defined', Object.keys(W.TREE_INFO).length === 21, { count: Object.keys(W.TREE_INFO).length });
 const habitatsPresent = Object.values(stats.habitat).filter((n) => n > 0).length;
 check('at least 6 habitats present', habitatsPresent >= 6, { habitat: stats.habitat });
 

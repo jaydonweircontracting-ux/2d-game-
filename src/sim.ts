@@ -37,6 +37,7 @@ import {
   biomeAt,
   isTreeTile,
   treeSpeciesAt,
+  TREE_INFO,
   decorationAt,
   elementAt,
   depositAmountAt,
@@ -290,8 +291,10 @@ export function plantYield(p: PlantState): { wood: number; food: number; fibre: 
   const cult = p.cultivated ? 1.5 : 1;
   switch (p.kind) {
     case 'tree': {
-      const woodBySpecies: Record<string, number> = { oak: 12, birch: 8, pine: 10, spruce: 10, palm: 6, willow: 8 };
-      return { wood: Math.round((woodBySpecies[p.species ?? 'oak'] ?? 8) * half), food: 0, fibre: 0, kind: p.kind, variety: null };
+      // Wood by species from the one shared table (world.ts
+      // TREE_INFO) — a redwood gives 20, a bamboo clump 4.
+      const wood = TREE_INFO[p.species ?? 'oak']?.wood ?? 8;
+      return { wood: Math.round(wood * half), food: 0, fibre: 0, kind: p.kind, variety: null };
     }
     case 'crop': {
       const base = p.variety === 'barley' ? 5 : 6;
@@ -633,7 +636,7 @@ export class Sim {
     if (elevationAt(x, y, this.seed, years) < SEA_LEVEL) return false;
     const biome = biomeAt(x, y, this.seed);
     if (kind === 'tree') {
-      return biome === 'forest' || biome === 'denseForest' || biome === 'grassland' || biome === 'wetland' || biome === 'tundra' || biome === 'snow' || biome === 'beach' || biome === 'mountain';
+      return biome === 'forest' || biome === 'denseForest' || biome === 'grassland' || biome === 'wetland' || biome === 'tundra' || biome === 'snow' || biome === 'beach' || biome === 'mountain' || biome === 'desert';
     }
     if (kind === 'crop') return biome === 'grassland' || biome === 'wetland';
     if (kind === 'flower') return biome !== 'desert' && biome !== 'snow' && biome !== 'mountain';
