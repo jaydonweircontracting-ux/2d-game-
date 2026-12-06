@@ -99,6 +99,12 @@ export class Society {
         if(child){pair.lastBirthDay=day;f.lastBirthDay=day;f.members.push({id:child.id,name:child.name,role:'child',birthDay:day,motherId:mother.id,fatherId:father.id,alive:true,deathDay:null});f.children++;this.familyByPerson.set(child.id,f.id);this.births++;this.event(day,'birth',`${child.name} is born`,`${child.name} is born to ${mother.name} and ${father.name} of the ${f.name}.`);}
       }
     }
+    for(const family of this.families.values()) {
+      const siteCounts=new Map<number,number>();
+      for(const member of family.members)if(member.alive){const person=alive.get(member.id);if(person)siteCounts.set(person.site,(siteCounts.get(person.site)||0)+1);}
+      const currentSite=[...siteCounts.entries()].sort((a,b)=>b[1]-a[1]||a[0]-b[0])[0];
+      if(currentSite)family.site=currentSite[0];
+    }
     this.updateKingdoms(day,citizens,settlements);
     return this.snapshot();
   }
