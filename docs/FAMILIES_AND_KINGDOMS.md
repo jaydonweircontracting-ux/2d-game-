@@ -8,6 +8,7 @@ The family/kingdom layer is an original simulation connected to the existing Peo
 - Adults age naturally; old age eventually reduces health to zero and uses the existing death/bones path.
 - New children are actual People records with their own IDs, names, locations, parent IDs, needs, traits and future lifespan.
 - Children stay close to a living parent, receive simplified household care, and become independent at age 16.
+- Personality traits and expected lifespan are inherited from both parents with small deterministic mutations, creating gradual family-level variation over generations.
 - The renderer scales children and young adults differently from adults.
 - The People population ceiling is 120 for this phase.
 
