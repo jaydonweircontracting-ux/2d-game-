@@ -44,6 +44,7 @@ export class Society {
   private events:SocietyEvent[]=[];
   private births=0;
   private deaths=0;
+  private recordedDeaths=new Set<number>();
   constructor(private seed:number){}
   private event(day:number,kind:SocietyEvent['kind'],title:string,detail:string):void {
     this.events.push({day,kind,title,detail});if(this.events.length>300)this.events.shift();
@@ -56,7 +57,11 @@ export class Society {
     const alive=new Map(citizens.map(p=>[p.id,p]));
     // Reconcile existing family members and chronicle deaths.
     for(const family of this.families.values()) for(const member of family.members) {
-      if(member.alive&&!alive.has(member.id)){member.alive=false;member.deathDay=day;this.deaths++;this.event(day,'death',`${member.name} died`,`${member.name} of the ${family.name} died. Their family remembers them.`);}
+      if(member.alive&&!alive.has(member.id)){member.alive=false;member.deathDay=day;if(!this.recordedDeaths.has(member.id)){this.recordedDeaths.add(member.id);this.deaths++;this.event(day,'death',`${member.name} died`,` ${member.name} of the ${family.name} died. Their family remembers them.`);}}
+    }
+    for(const [key,pair] of this.partnerships){
+      const [a,b]=key.split(':').map(Number);
+      if(!alive.has(a)||!alive.has(b)){if(alive.has(a))this.partnered.delete(a);if(alive.has(b))this.partnered.delete(b);this.partnerships.delete(key);}
     }
     // Register children with their parents' existing household.
     for(const p of citizens) if(p.motherId!==null&&p.fatherId!==null&&!this.familyByPerson.has(p.id)) {
