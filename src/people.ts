@@ -3688,7 +3688,13 @@ export class People {
     if(!p||!def)return null;
     const level=p.knowledge.levelOf(discoveryId);
     if(p.site!==bookSite)return {status:'blocked',level};
-    if(!['idle','rest','guard'].includes(p.state))return {status:'busy',level};
+    if(this.criticalNeed(p))return {status:'busy',level};
+    // A deliberate reading command can interrupt ordinary work,
+    // but never an urgent survival action.
+    if(!['idle','rest','guard'].includes(p.state)){
+      if(p.target)this.claimed.delete(key(p.target.x,p.target.y));
+      p.target=null;p.path=[];p.pathI=0;p.state='idle';p.wait=0;
+    }
     if(def.prereq&&p.knowledge.levelOf(def.prereq.id)<def.prereq.level)return {status:'blocked',level};
     if(level===0){
       p.knowledge.observe(discoveryId);this.version++;
