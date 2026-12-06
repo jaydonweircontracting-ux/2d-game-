@@ -231,6 +231,13 @@ const godToolsPanel = document.getElementById('god-tools-panel') as HTMLDivEleme
 const societyPanel = document.getElementById('society-panel') as HTMLElement | null;
 const societyReadout = document.getElementById('society-readout') as HTMLPreElement | null;
 const militaryCompanySelect = document.getElementById('military-company-select') as HTMLSelectElement | null;
+const libraryPanel = document.getElementById('library-panel') as HTMLElement | null;
+const libraryCulture = document.getElementById('library-culture') as HTMLParagraphElement | null;
+const libraryBookSelect = document.getElementById('library-book-select') as HTMLSelectElement | null;
+const libraryBookPages = document.getElementById('library-book-pages') as HTMLPreElement | null;
+const libraryDiscoveries = document.getElementById('library-discoveries') as HTMLPreElement | null;
+const libraryRumours = document.getElementById('library-rumours') as HTMLPreElement | null;
+const libraryChronicle = document.getElementById('library-chronicle') as HTMLPreElement | null;
 document.getElementById('society-btn')?.addEventListener('click', () => {
   if (societyPanel) societyPanel.hidden = !societyPanel.hidden;
   renderSocietyPanel();
@@ -238,6 +245,14 @@ document.getElementById('society-btn')?.addEventListener('click', () => {
 document.getElementById('society-close')?.addEventListener('click', () => {
   if (societyPanel) societyPanel.hidden = true;
 });
+document.getElementById('library-btn')?.addEventListener('click',()=>{
+  if(libraryPanel)libraryPanel.hidden=!libraryPanel.hidden;
+  renderLibraryPanel();
+});
+document.getElementById('library-close')?.addEventListener('click',()=>{
+  if(libraryPanel)libraryPanel.hidden=true;
+});
+libraryBookSelect?.addEventListener('change',renderLibraryPanel);
 document.getElementById('military-order-btn')?.addEventListener('click', () => {
   const value=militaryCompanySelect?.value;
   if(!value){showEventToast('No military company is available yet');return;}
@@ -253,6 +268,41 @@ document.getElementById('military-recall-btn')?.addEventListener('click', () => 
   for(const memberId of company.memberIds)people.clearMilitaryPost(memberId);
   activeCompanyOrderId=null;renderSocietyPanel();showEventToast('Company recalled to civilian duties');
 });
+function renderLibraryPanel():void {
+  if(!libraryPanel||libraryPanel.hidden)return;
+  const snapshot=socialHistory.snapshot();
+  const cultureName=snapshot.culture==='gesture'?'Gestures':snapshot.culture==='language'?'Language':snapshot.culture==='storytelling'?'Storytelling':snapshot.culture==='writing'?'Writing':'Bookmaking';
+  if(libraryCulture)libraryCulture.textContent=`Culture: ${cultureName} · ${snapshot.books.length} books · ${snapshot.discoveries.length} discoveries · ${snapshot.rumours.length} oral records`;
+  if(libraryBookSelect){
+    const selected=libraryBookSelect.value;
+    libraryBookSelect.replaceChildren();
+    for(const book of snapshot.books){
+      const option=document.createElement('option');option.value=String(book.id);
+      option.textContent=`${book.title} — ${book.author} (Day ${book.day})`;
+      libraryBookSelect.appendChild(option);
+    }
+    if(!snapshot.books.length){
+      const option=document.createElement('option');option.value='';option.textContent='No books written yet';
+      libraryBookSelect.appendChild(option);
+    }else if(snapshot.books.some(book=>String(book.id)===selected))libraryBookSelect.value=selected;
+    else libraryBookSelect.value=String(snapshot.books[snapshot.books.length-1].id);
+  }
+  const selectedId=Number(libraryBookSelect?.value);
+  const book=snapshot.books.find(item=>item.id===selectedId)??snapshot.books[snapshot.books.length-1];
+  if(libraryBookPages)libraryBookPages.textContent=book
+    ? `${book.title}\nWritten by ${book.author} · Day ${book.day} · Settlement ${book.site+1}\n\n${book.pages.map((page,index)=>`Page ${index+1}\n${page}`).join('\n\n')}`
+    : 'No books have been written yet. As discoveries and important events accumulate, people may develop writing and begin preserving their history here.';
+  if(libraryDiscoveries)libraryDiscoveries.textContent=snapshot.discoveries.length
+    ? snapshot.discoveries.slice(-14).reverse().map(d=>`• ${d.name} — ${d.stage}; first known by ${d.firstKnownBy} on day ${d.firstKnownDay}; known by ${d.populationKnowing}`).join('\n')
+    : 'No discoveries recorded yet. Knowledge spreads as people experiment and teach one another.';
+  if(libraryRumours)libraryRumours.textContent=snapshot.rumours.length
+    ? snapshot.rumours.slice(-10).reverse().map(r=>`• Day ${r.day}: ${r.subject} — ${r.story} (told by ${r.teller}; accuracy estimate ${r.accuracy}%)`).join('\n')
+    : 'No oral stories recorded yet.';
+  if(libraryChronicle)libraryChronicle.textContent=snapshot.chronicle.length
+    ? snapshot.chronicle.slice(-12).reverse().map(e=>`• Day ${e.day}: ${e.title}\n  ${e.detail}`).join('\n')
+    : 'The world has not recorded any major events yet.';
+}
+
 function renderSocietyPanel(): void {
   if (!societyReadout) return;
   const snapshot = society.snapshot();
@@ -3649,6 +3699,7 @@ function frameBody(now: number): void {
       civilization.recordEvent(day,historyKind,event.title,event.detail);
       socialHistory.recordEvent(day,0,event.title,event.detail,people.peopleList().slice(0,5).map(p=>({id:p.id,name:p.name})));
     }
+    if(libraryPanel&&!libraryPanel.hidden)renderLibraryPanel();
   }
   // Disasters tick on game time too — and stay paused in
   // testmode, so the probe's world stays still until it
