@@ -532,6 +532,11 @@ let dragLast = { x: 0, y: 0 };
 // flick inertia: the velocity at release is the camera's
 // movement over the last ~250ms of the drag.
 let dragSamples: Array<{ x: number; y: number; t: number }> = [];
+// The drag's first sample, kept apart from the sliding
+// window above: if event delivery is sparse (a slow device,
+// a busy frame) the window can hold too little to measure,
+// and the whole-drag average is the fallback.
+let dragStartSample: { x: number; y: number; t: number } | null = null;
 // Tap vs drag: a planet tap only counts if the pointer barely
 // moved since pointerdown, so panning the planet never also
 // jumps the camera to the release point.
@@ -552,6 +557,7 @@ gameCanvas.addEventListener('pointerdown', (e) => {
     dragMoved = false;
     planetVel = { x: 0, y: 0 };
     dragSamples = [{ x: camera.x, y: camera.y, t: performance.now() }];
+    dragStartSample = dragSamples[0];
   }
 });
 gameCanvas.addEventListener('pointermove', (e) => {
@@ -591,12 +597,23 @@ function endPointer(e: PointerEvent): void {
   // A flick on the planet keeps it spinning: the release
   // velocity is the camera's movement over the drag's last
   // 250ms, capped so a wild flick stays sane. Flat view
-  // keeps its old feel — no inertia there.
-  if (wasLast && dragMoved && zoom < PLANET_ZOOM && dragSamples.length >= 2) {
-    const a = dragSamples[0];
-    const b = dragSamples[dragSamples.length - 1];
-    const dtS = (b.t - a.t) / 1000;
-    if (dtS > 0.05) {
+  // keeps its old feel — no inertia there. If the window
+  // holds too little to measure (sparse event delivery on a
+  // slow device or a busy frame), fall back to the whole
+  // drag's average — a real flick still reads as one.
+  if (wasLast && dragMoved && zoom < PLANET_ZOOM) {
+    let a: { x: number; y: number; t: number } | null = null;
+    let b: { x: number; y: number; t: number } | null = null;
+    if (dragSamples.length >= 2) {
+      const dtS = (dragSamples[dragSamples.length - 1].t - dragSamples[0].t) / 1000;
+      if (dtS > 0.05) { a = dragSamples[0]; b = dragSamples[dragSamples.length - 1]; }
+    }
+    if (!a && dragStartSample && dragSamples.length >= 1) {
+      const last = dragSamples[dragSamples.length - 1];
+      if ((last.t - dragStartSample.t) / 1000 > 0.05) { a = dragStartSample; b = last; }
+    }
+    if (a && b) {
+      const dtS = (b.t - a.t) / 1000;
       let vx = (b.x - a.x) / dtS;
       let vy = (b.y - a.y) / dtS;
       const sp = Math.hypot(vx, vy);
@@ -3226,25 +3243,39 @@ function drawPlanet(): void {
  * against the camera instead was wrong by the projection's
  * nonlinearity whenever the bake was stale (up to 8 tiles
  * after a spin), even though labels and land were glued. */
-function planetTileAt(sx: number, sy: number): { x: number; y: number } | null {
+function planetTileAt(sx: number, sy: number, centre?: { x: number; y: number }): { x: number; y: number } | null {
   const D = (zoom / PLANET_ZOOM) * viewH;
   const Rp = D / 2;
-  const dx = sx - planetResidual.x - viewW / 2;
-  const dy = sy - planetResidual.y - viewH / 2;
-  if (dx * dx + dy * dy > Rp * Rp) return null;
+  let dx = sx - planetResidual.x - viewW / 2;
+  let dy = sy - planetResidual.y - viewH / 2;
+  const dist = Math.hypot(dx, dy);
+  // A tap just past the limb — e.g. the baked surface stepped
+  // under the finger mid-tap while the budgeted bake catches
+  // up after a big pan — lands on the nearest limb tile
+  // instead of doing nothing. A tap far from the disc (empty
+  // starfield) still misses.
+  if (dist > Rp) {
+    if (dist > Rp * 1.15) return null;
+    dx = (dx / dist) * Rp;
+    dy = (dy / dist) * Rp;
+  }
   // Offscreen globe canvas coords: S=220, R=106, centre 110.
   const px = (dx / D) * 220 + 110;
   const py = (dy / D) * 220 + 110;
   const R = 106;
-  const ox = px - 110;
-  const oy = py - 110;
+  let ox = px - 110;
+  let oy = py - 110;
   const r2 = ox * ox + oy * oy;
-  if (r2 > R * R) return null;
+  if (r2 > R * R) {
+    const r = Math.sqrt(r2);
+    ox = (ox / r) * R;
+    oy = (oy / r) * R;
+  }
   const lon = Math.atan2(ox, Math.sqrt(R * R - r2));
   const lat = -Math.asin(oy / R);
   // The baked surface is centred on the bake centre, so the
   // inverse uses it — never the live camera.
-  const c = { x: planetBaked.x, y: planetBaked.y };
+  const c = centre ?? { x: planetBaked.x, y: planetBaked.y };
   return {
     x: Math.floor(c.x + (lon / (Math.PI / 2)) * GLOBE_HALF),
     y: Math.floor(c.y + (lat / (Math.PI / 2)) * GLOBE_HALF),
@@ -3258,7 +3289,11 @@ function planetTap(sx: number, sy: number): void {
     groundTap(sx, sy);
     return;
   }
-  const t = planetTileAt(sx, sy);
+  // Against the baked centre first (exact while the bake is
+  // settled). If the tap falls off the disc there — the bake
+  // is mid-flight after a big pan — fall back to the live
+  // camera centre: landing a few tiles off beats a dead tap.
+  const t = planetTileAt(sx, sy) ?? planetTileAt(sx, sy, camera);
   if (!t) return;
   camera = { x: t.x, y: t.y };
 }
