@@ -31,7 +31,8 @@ function run(seed){
   if(!snap.kingdoms.some(k=>k.sites.includes(2)&&k.territorySites.includes(2)))throw new Error('a growing realm should absorb a nearby populated outpost');
   if(!snap.kingdoms.some(k=>k.culture==='Harvest tradition'))throw new Error('kingdom culture should reflect discoveries known by its people');
   if(!snap.kingdoms.some(k=>k.territorySites.includes(2))||!snap.kingdoms.some(k=>k.sites.length>1))throw new Error('territory should include an outpost absorbed after the realm was founded');
-  if(!snap.kingdoms.every(k=>k.army>0&&k.armyStrength>0))throw new Error('citizen levies should require and use existing tool holders');
+  if(!snap.kingdoms.every(k=>k.army>0&&k.armyStrength>0&&k.levyIds.length===k.army))throw new Error('citizen levies should track actual tool-holding people');
+  if(!snap.kingdoms.every(k=>k.levyIds.every(id=>people.some(p=>p.id===id))))throw new Error('levy membership must reference real citizens, not spawned units');
   if(!snap.families.some(f=>f.members.some(m=>m.role==='child')))throw new Error('children must be recorded in family lineages');
   const formerLeader=snap.kingdoms[0].leaderId;
   const withoutLeader=people.filter(p=>p.id!==formerLeader);
