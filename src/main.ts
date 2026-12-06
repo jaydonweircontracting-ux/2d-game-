@@ -221,6 +221,39 @@ function makeDisasters(): Disasters {
 let disasters = makeDisasters();
 let activeGodPower: 'rain' | 'fire' | 'tornado' | 'volcano' | 'tsunami' | 'quake' | 'mudslide' | null = null;
 const godToolsPanel = document.getElementById('god-tools-panel') as HTMLDivElement | null;
+const societyPanel = document.getElementById('society-panel') as HTMLElement | null;
+const societyReadout = document.getElementById('society-readout') as HTMLPreElement | null;
+document.getElementById('society-btn')?.addEventListener('click', () => {
+  if (societyPanel) societyPanel.hidden = !societyPanel.hidden;
+  renderSocietyPanel();
+});
+document.getElementById('society-close')?.addEventListener('click', () => {
+  if (societyPanel) societyPanel.hidden = true;
+});
+function renderSocietyPanel(): void {
+  if (!societyReadout) return;
+  const snapshot = society.snapshot();
+  const lines = [
+    `Day ${day} · ${snapshot.population} family members · ${snapshot.births} births · ${snapshot.deaths} deaths`,
+    '',
+    `FAMILIES (${snapshot.families.length})`,
+    ...snapshot.families.slice(0, 12).map(f => {
+      const living = f.members.filter(m => m.alive);
+      const children = living.filter(m => m.role === 'child');
+      return `• ${f.name} — ${living.length} living, ${children.length} children · Site ${f.site + 1}`;
+    }),
+    '',
+    `KINGDOMS (${snapshot.kingdoms.length})`,
+    ...(snapshot.kingdoms.length ? snapshot.kingdoms.map(k =>
+      `• ${k.name} — ${k.population} people · ${k.government} · Leader: ${k.leaderName} · ${k.sites.length} settlements · stability ${k.stability}%`
+      + (k.relations.length ? `\n  ${k.relations.map(r => `Realm ${r.kingdomId}: ${r.status} (${r.score})`).join(' · ')}` : '')
+    ) : ['No kingdom has formed yet. Settlements need a stable population of at least 18.']),
+    '',
+    'RECENT FAMILY & KINGDOM HISTORY',
+    ...snapshot.events.slice(-6).reverse().map(e => `Day ${e.day}: ${e.title} — ${e.detail}`),
+  ];
+  societyReadout.textContent = lines.join('\n');
+}
 document.getElementById('god-tools-btn')?.addEventListener('click', () => {
   if (godToolsPanel) godToolsPanel.hidden = !godToolsPanel.hidden;
 });
@@ -2838,6 +2871,7 @@ function frame(now: number): void {
     const w = wildlife.stats();
     wildlifeCountsEl.textContent = `Alive: ${w.total} · Rabbits ${w.bySpecies.rabbit} · Deer ${w.bySpecies.deer} · Predators ${w.bySpecies.fox + w.bySpecies.wolf + w.bySpecies.bear}`;
   }
+  if (societyPanel && !societyPanel.hidden && frameCount % 30 === 0) renderSocietyPanel();
   // People step on game time: the clock speed drives them,
   // and a paused clock pauses them.
   people.update(dt, TIME_SPEEDS[timeSpeedIdx], day, minutesOfDay);
