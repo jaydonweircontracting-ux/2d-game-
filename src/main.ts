@@ -3189,6 +3189,12 @@ function advanceDays(n: number): void {
   setPeopleSpeed: (n: number) => {
     people.speedMul = Math.max(0.1, Math.min(100, n));
   },
+  wildlife: () => wildlife.list(),
+  wildlifeStats: () => wildlife.stats(),
+  spawnAnimal: (species: AnimalSpecies, x: number, y: number) => wildlife.spawn(species, x, y),
+  healAnimalAt: (x: number, y: number) => wildlife.healAt(x, y),
+  setWildlifeVisible: (on: boolean) => { wildlifeVisible = on; },
+  animalSpecies: () => Object.entries(ANIMAL_SPECIES).map(([id, info]) => ({ id, ...info })),
   people: () => people.peopleList(),
   huts: () => people.hutsList(),
   peopleSites: () => people.siteList(),
