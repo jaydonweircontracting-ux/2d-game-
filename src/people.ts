@@ -90,6 +90,7 @@ export type PersonState =
   | 'build'
   | 'idle'
   | 'walk'
+  | 'guard'
   | 'toFood'
   | 'gather'
   | 'toWater'
@@ -191,6 +192,8 @@ export interface Person {
   doorY: number;
   site: number;
   state: PersonState;
+  /** Persistent rally/post; survival needs can interrupt it. */
+  militaryPost: { x: number; y: number } | null;
   path: Array<{ x: number; y: number }>;
   pathI: number;
   /** Tree tile being chopped, or the walk destination. */
@@ -519,6 +522,7 @@ export class People {
       doorY: door.y,
       site: siteIdx,
       state: 'toTree',
+      militaryPost: null,
       path: [],
       pathI: 0,
       target: null,
@@ -1081,8 +1085,12 @@ export class People {
         break;
       }
       case 'walk': {
-        p.state = 'idle';
+        p.state = p.militaryPost ? 'guard' : 'idle';
         if (p.wait <= 0) p.wait = 2;
+        break;
+      }
+      case 'guard': {
+        if (this.rng() < 0.08) { p.facingX = this.rng() < 0.5 ? 1 : -1; p.facingY = 0; }
         break;
       }
     }
@@ -1201,6 +1209,13 @@ export class People {
     }
     if (p.needs.energy < 25) {
       this.goRest(p);
+      return;
+    }
+    // Military orders never outrank survival needs. Once those are
+    // handled, the citizen returns to their assigned garrison post.
+    if (p.militaryPost) {
+      if (p.x !== p.militaryPost.x || p.y !== p.militaryPost.y) this.orderPersonTo(p.id,p.militaryPost.x,p.militaryPost.y);
+      else p.state = 'guard';
       return;
     }
     // Keep the fire fed if I carry wood.
@@ -2265,7 +2280,7 @@ export class People {
         break;
       }
       case 'walk': {
-        p.state = 'idle';
+        p.state = p.militaryPost ? 'guard' : 'idle';
         if (p.wait <= 0) p.wait = 2;
         break;
       }
@@ -3263,6 +3278,37 @@ export class People {
     return this.people.map((p) => ({ id: p.id, rx: p.rx, ry: p.ry, x: p.x, y: p.y, state: p.state }));
   }
 
+  /** Order an existing person to march to a world coordinate and
+   * hold it. Their real survival needs can interrupt the order. */
+  orderPersonTo(id:number,x:number,y:number):boolean {
+    const p=this.people.find(q=>q.id===id);
+    if(!p||!Number.isFinite(x)||!Number.isFinite(y))return false;
+    const destination=this.nearWalkable(Math.round(x),Math.round(y),4);
+    if(!destination)return false;
+    if(p.militaryPost&&p.militaryPost.x===destination.x&&p.militaryPost.y===destination.y
+      &&(p.state==='walk'||p.state==='guard'))return true;
+    if(p.target)this.claimed.delete(key(p.target.x,p.target.y));
+    const path=this.findPath({x:p.x,y:p.y},destination,30000);
+    if(!path)return false;
+    p.militaryPost={...destination};p.target={...destination};
+    p.path=path;p.pathI=0;p.wait=0;
+    p.state=path.length?'walk':'guard';
+    return true;
+  }
+
+  /** Release a citizen from their military post so their normal
+   * survival/work brain can choose their next activity. */
+  clearMilitaryPost(id:number):boolean {
+    const p=this.people.find(q=>q.id===id);
+    if(!p)return false;
+    p.militaryPost=null;
+    if(p.state==='walk'||p.state==='guard'){
+      if(p.target)this.claimed.delete(key(p.target.x,p.target.y));
+      p.target=null;p.path=[];p.pathI=0;p.state='idle';p.wait=0;
+    }
+    return true;
+  }
+
   /** Send a person wandering now (probe only). */
   wanderPerson(id: number): boolean {
     const p = this.people.find((q) => q.id === id);
@@ -3274,7 +3320,7 @@ export class People {
     return this.wander(p);
   }
 
-  peopleList(): Array<{ id: number; name: string; ageDays: number; lifespanDays: number; sex: 'female' | 'male'; motherId: number | null; fatherId: number | null; x: number; y: number; state: PersonState; carried: number; homeX: number; homeY: number; site: number; food: number; grain: number; flour: number; bread: number; seeds: { wheat: number; barley: number }; tool: Tool; weapon: Weapon; armor: Armor; pick: Pick; ore: OreCarried; stone: number; profession: string; needs: Needs }> {
+  peopleList(): Array<{ id: number; name: string; ageDays: number; lifespanDays: number; sex: 'female' | 'male'; motherId: number | null; fatherId: number | null; x: number; y: number; state: PersonState; carried: number; homeX: number; homeY: number; site: number; food: number; grain: number; flour: number; bread: number; seeds: { wheat: number; barley: number }; tool: Tool; weapon: Weapon; armor: Armor; pick: Pick; ore: OreCarried; stone: number; militaryPost: {x:number;y:number}|null; profession: string; needs: Needs }> {
     return this.people.map((p) => ({
       id: p.id,
       name: p.name,
@@ -3298,6 +3344,7 @@ export class People {
       tool: p.tool,
       weapon: p.weapon,
       armor: p.armor,
+      militaryPost: p.militaryPost ? {...p.militaryPost} : null,
       pick: p.pick,
       ore: { ...p.ore },
       stone: p.stone,
@@ -3404,6 +3451,7 @@ export class People {
     tool: Tool;
     weapon: Weapon;
     armor: Armor;
+    militaryPost: {x:number;y:number}|null;
     pick: Pick;
     toolWear: number;
     pickWear: number;
@@ -3450,6 +3498,7 @@ export class People {
       tool: p.tool,
       weapon: p.weapon,
       armor: p.armor,
+      militaryPost: p.militaryPost ? {...p.militaryPost} : null,
       pick: p.pick,
       toolWear: p.toolWear,
       pickWear: p.pickWear,
