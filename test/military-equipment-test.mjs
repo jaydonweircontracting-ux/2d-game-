@@ -33,7 +33,7 @@ const marchers=new People(8831,world,0,0,false);
 marchers.enabled=true;
 const marcher=marchers.peopleList()[0];
 if(!marchers.orderPersonTo(marcher.id,8,8))throw new Error('a real citizen should pathfind to a company rally point');
-marchers.update(1,60,1,720);
+for(let i=0;i<24;i++)marchers.update(1,2,1,720);
 const arrived=marchers.peopleList().find(p=>p.id===marcher.id);
 if(arrived?.x!==8||arrived.y!==8||arrived.state!=='guard')throw new Error('a marching citizen should physically reach and hold the ordered garrison post');
 if(!marchers.clearMilitaryPost(marcher.id))throw new Error('a garrisoned citizen should be releasable');
