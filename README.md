@@ -106,6 +106,24 @@ ground) but has no gameplay UI yet — same for mining.
 No character, no animals, no civilisation yet — the sim is
 built to expand into those next. No save/load in this version.
 
+## Civilization layer and REA research
+
+The first settlement-scale civic layer is now wired into the daily world loop
+(src/civilization.ts). It observes the existing individual people and settlement
+systems once per world day, produces a settlement census, tracks workforce and
+wellbeing, records population/settlement changes, and exposes evidence-gated
+civilization eras and a world chronicle through window.__lr.civilization().
+
+This is an additive overview layer: People, Knowledge, Farm and Industry remain
+the authoritative systems. It does not yet implement births, households,
+physical books, hauling, markets, governance, diplomacy or military logistics;
+those are specified as follow-on systems in docs/CIVILIZATION_SYSTEMS.md.
+
+REA setup and the evidence-based Songs of Syx/reference-game investigation
+workflow are documented in docs/REA_WORKFLOW.md. REA itself is a local MCP
+developer tool and must be installed on the developer workstation using its
+official setup process; this repository does not silently install or execute it.
+
 ## Run it
 
 ```sh
