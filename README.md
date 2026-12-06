@@ -124,6 +124,16 @@ workflow are documented in docs/REA_WORKFLOW.md. REA itself is a local MCP
 developer tool and must be installed on the developer workstation using its
 official setup process; this repository does not silently install or execute it.
 
+## NPC emotions, wants, discoveries and history
+
+The new daily social layer (`src/social.ts`) derives each person's emotional state from their real physical needs and personality: contentment, curiosity, fear, stress, loneliness, hope, anger and sadness. It ranks wants such as food, water, rest, warmth, safety, belonging, knowledge, recognition and comfort. Existing People needs still drive survival actions; the new emotional model is exposed for inspection and future action-planner integration.
+
+Real discoveries from the Knowledge system enter a shared discovery register only when a person actually reaches discovery level 3: stone cutting, wooden tools, fire, cooking, farming, mining, smelting, bronze and iron smelting. Breakthroughs and natural disasters become stories. Nearby people can pass rumours between one another; sociability affects sharing and memory affects how well details survive, so stories can become distorted.
+
+Culture progresses through gestures, language, storytelling, writing and bookmaking. As the community accumulates history, chroniclers create dated books from real events. These are currently structured in-world book records; physical paper, ink, libraries, copying and scribe jobs remain follow-on work. See `docs/NPC_MIND_AND_HISTORY.md`.
+
+Runtime inspection is available through `window.__lr.socialHistory()`, `personMind(id)`, `discoveryList()`, `rumours()` and `historyBooks()`. The social layer updates once per game day.
+
 ## Run it
 
 ```sh
