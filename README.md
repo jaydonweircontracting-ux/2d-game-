@@ -140,6 +140,16 @@ Wildlife is simulated as individual animals, not just map decorations. Each trac
 
 This is the first ecosystem pass: grazing does not yet remove plant biomass; aquatic and insect food webs, long-distance migration, packs/herds, disease, domestication and save/load persistence remain future work. See `docs/WILDLIFE_SIMULATION.md` and `docs/WORLDBOX_FEATURE_PARITY.md`.
 
+## Families, generations and kingdoms
+
+People now have deterministic ages, sexes and expected lifespans. Adults age naturally; children are real named NPCs with their own needs, traits, IDs and parent links. Children remain near a living parent, receive simplified household care and become independent at age 16. Their sprites scale with their life stage. The first pass supports family formation, up to four children per family, lineage records and family birth/death history.
+
+Settlements can form larger realms when their population and geographic grouping support it. Kingdoms select leaders from adult citizens, track capitals, member settlements, population, family count, territory radius and stability, and develop relations with other kingdoms through neutral, friendly, allied, rival and war states.
+
+Open **Society** in the game to inspect family lineages, births, deaths, kingdoms, leaders and recent history. Runtime hooks: `window.__lr.society()`, `families()`, `kingdoms()` and `familyOf(personId)`.
+
+This is a first social/political pass. Child care is simplified and does not yet consume a measured food allocation; relationships are not yet a full romance/consent system; territory is currently data rather than a drawn political border map; laws, succession, armies, conquest and rebellion remain future work. See `docs/FAMILIES_AND_KINGDOMS.md`.
+
 ## Run it
 
 ```sh
