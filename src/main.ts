@@ -241,7 +241,7 @@ function renderSocietyPanel(): void {
     '',
     `KINGDOMS (${snapshot.kingdoms.length})`,
     ...(snapshot.kingdoms.length ? snapshot.kingdoms.map(k =>
-      `• ${k.name} — ${k.population} people · ${k.government} · Leader: ${k.leaderName} · ${k.sites.length} settlements · stability ${k.stability}%`
+      `• ${k.name} — ${k.population} people · ${k.government} · Leader: ${k.leaderName} · ${k.sites.length} settlements · stability ${k.stability}%\n  Culture: ${k.culture} · Territory: ${k.territorySites.length} sites · Citizen levy: ${k.army} · strength ${k.armyStrength.toFixed(1)} · wars won/lost ${k.warsWon}/${k.warsLost}\n  Succession: ${k.succession.join(' → ')}`
       + (k.relations.length ? `\n  ${k.relations.map(r => `Realm ${r.kingdomId}: ${r.status} (${r.score})`).join(' · ')}` : '')
     ) : ['No kingdom has formed yet. Settlements need a stable population of at least 18.']),
     '',
@@ -2918,7 +2918,9 @@ function frame(now: number): void {
       const detail = people.personDetail(p.id);
       const traits = detail?.traits ?? { ambition:50, cooperation:50, sociability:50, intelligence:50, memory:50 };
       return { id:p.id,name:p.name,site:p.site,x:p.x,y:p.y,ageDays:p.ageDays,sex:p.sex,motherId:p.motherId,fatherId:p.fatherId,
-        state:p.state,needs:p.needs,traits:{ambition:traits.ambition,cooperation:traits.cooperation,sociability:traits.sociability,intelligence:traits.intelligence,memory:traits.memory} };
+        state:p.state,needs:p.needs,traits:{ambition:traits.ambition,cooperation:traits.cooperation,sociability:traits.sociability,intelligence:traits.intelligence,memory:traits.memory},
+        knowledge:(detail?.knowledge??[]).map(k=>({id:k.id,level:k.level})),tool:detail?.tool,
+        skills:(detail?.skills??[]).map(s=>({id:s.id,level:s.level})) };
     });
     const societySites = people.siteList().map((site, index) => ({
       ...site, population:societyCitizens.filter(p => p.site === index).length,
@@ -2929,7 +2931,8 @@ function frame(now: number): void {
       if (!child) return null;
       const societyChild: SocietyCitizen = { id:child.id,name:child.name,site:child.site,x:child.x,y:child.y,ageDays:child.ageDays,sex:child.sex,
         motherId:child.motherId,fatherId:child.fatherId,state:child.state,needs:child.needs,
-        traits:{ambition:child.traits.ambition,cooperation:child.traits.cooperation,sociability:child.traits.sociability,intelligence:child.traits.intelligence,memory:child.traits.memory} };
+        traits:{ambition:child.traits.ambition,cooperation:child.traits.cooperation,sociability:child.traits.sociability,intelligence:child.traits.intelligence,memory:child.traits.memory},
+        knowledge:child.knowledge.summary().map(k=>({id:k.id,level:k.level})),tool:child.tool };
       societyCitizens.push(societyChild);
       return societyChild;
     });
