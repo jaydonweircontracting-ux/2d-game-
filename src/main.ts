@@ -82,6 +82,8 @@ import type { PersonState } from './people';
 import { Civilization } from './civilization';
 import { SocialHistory } from './social';
 import { Disasters, scheduleForDay, disasterWindDir } from './disasters';
+import { Wildlife, ANIMAL_SPECIES } from './animals';
+import type { AnimalSpecies } from './animals';
 import type { DisasterEnv, DisasterKind, StormCell } from './disasters';
 
 // Seasons: 0 spring, 1 summer, 2 autumn, 3 winter. The palette
@@ -121,6 +123,17 @@ let world = new World(seedFromUrl() ?? Math.floor(Math.random() * 2147483647));
 // water and deposits, ticked one game-day at a time.
 let sim = new Sim(world.seed);
 let camera = world.startCenter();
+function makeWildlife(): Wildlife {
+  return new Wildlife(world.seed, {
+    terrainAt: (x, y) => world.tileAt(x, y),
+    biomeAt: (x, y) => biomeAt(x, y, world.seed),
+    temperatureAt: (x, y) => temperatureAt(x, y, world.seed),
+    plantAt: (x, y) => sim.plantAt(x, y),
+  }, camera.x, camera.y);
+}
+let wildlife = makeWildlife();
+let wildlifeVisible = !testMode;
+let activeAnimalSpawn: AnimalSpecies | null = null;
 // Place-names: seeded, deterministic — continents, areas and
 // chunks, from the same seed as the world.
 let names = new Names(world.seed, camera.x, camera.y);
@@ -208,19 +221,36 @@ document.getElementById('god-tools-btn')?.addEventListener('click', () => {
 });
 document.querySelectorAll<HTMLButtonElement>('[data-god-power]').forEach((button) => {
   button.addEventListener('click', () => {
+    activeAnimalSpawn = null;
+    document.querySelectorAll('[data-animal-spawn]').forEach((el) => el.classList.remove('active'));
     const power = button.dataset.godPower as typeof activeGodPower;
     activeGodPower = activeGodPower === power ? null : power;
     document.querySelectorAll('[data-god-power]').forEach((el) => el.classList.toggle('active', (el as HTMLButtonElement).dataset.godPower === activeGodPower));
     showEventToast(activeGodPower ? `Choose a place to use ${activeGodPower}` : 'God tool deselected');
   });
 });
+document.querySelectorAll<HTMLButtonElement>('[data-animal-spawn]').forEach((button) => {
+  button.addEventListener('click', () => {
+    activeGodPower = null;
+    document.querySelectorAll('[data-god-power]').forEach((el) => el.classList.remove('active'));
+    const species = button.dataset.animalSpawn as AnimalSpecies;
+    activeAnimalSpawn = activeAnimalSpawn === species ? null : species;
+    document.querySelectorAll('[data-animal-spawn]').forEach((el) => el.classList.toggle('active', (el as HTMLButtonElement).dataset.animalSpawn === activeAnimalSpawn));
+    showEventToast(activeAnimalSpawn ? `Tap land or water to spawn ${activeAnimalSpawn}` : 'Creature placement cancelled');
+  });
+});
 function useGodPowerAt(clientX: number, clientY: number): boolean {
-  if (!activeGodPower || zoom < PLANET_ZOOM) return false;
+  if ((!activeGodPower && !activeAnimalSpawn) || zoom < PLANET_ZOOM) return false;
   const rect = gameCanvas.getBoundingClientRect();
   const sx = (clientX - rect.left) * (viewW / rect.width);
   const sy = (clientY - rect.top) * (viewH / rect.height);
   const x = Math.floor(camera.x + (sx - viewW / 2) / (TILE * zoom));
   const y = Math.floor(camera.y + (sy - viewH / 2) / (TILE * zoom));
+  if (activeAnimalSpawn) {
+    const created = wildlife.spawn(activeAnimalSpawn, x, y);
+    showEventToast(created ? `Spawned ${activeAnimalSpawn} at ${x}, ${y}` : `${activeAnimalSpawn} cannot live on this terrain`);
+    return true;
+  }
   let result = true;
   switch (activeGodPower) {
     case 'rain': disasters.forceRain(x, y); break;
@@ -2846,6 +2876,7 @@ function advanceDays(n: number): void {
   }
   world.setYears(yearOfDay(day));
   sim.advanceToDay(day, camera.x, camera.y);
+  wildlife.advanceToDay(day);
   disasters.update(day, minutesOfDay);
   updateClockText();
 }
@@ -2858,6 +2889,7 @@ function advanceDays(n: number): void {
     world = new World(n);
     sim = new Sim(n);
     camera = world.startCenter();
+    wildlife = makeWildlife();
     names = new Names(n, camera.x, camera.y);
     people = makePeople();
     socialHistory = new SocialHistory();
@@ -2964,6 +2996,7 @@ function advanceDays(n: number): void {
     // every hook (a manual season tap does not survive a jump).
     setSeasonValue(seasonOfDay(day));
     world.setYears(yearOfDay(day));
+    wildlife.advanceToDay(day);
     disasters.update(day, minutesOfDay);
     updateClockText();
   },
