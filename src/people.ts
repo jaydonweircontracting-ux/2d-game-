@@ -3691,6 +3691,7 @@ export class People {
     const bread=this.farm.take(p.site,'bread',wanted);
     const fruit=this.farm.take(p.site,'fruit',wanted-bread);
     p.bread+=bread;p.food+=fruit;
+    if(bread+fruit>0)this.version++;
     return {bread,fruit};
   }
 
