@@ -4155,6 +4155,72 @@ const URL = 'http://localhost:8903/';
   const snowPx = hills.mtn ? await countPixels(page, 'game', [240, 244, 248], 14) : 0;
   check('mountains still read as rock/snow at ground zoom; 120 days move the plates a year on', !!hills.mtn && (rockPx + snowPx) > 50 && hills.years === hills.expectYear && hills.dayAfter === hills.dayBefore + 120, { hills, rockPx, snowPx });
 
+  // — Valdrin V2: races, life records, chronicle UI, society save/load. —
+  const races = await page.evaluate(() => {
+    const ps = window.__lr.people();
+    const elves = ps.filter((p) => p.race === 'elf');
+    const humans = ps.filter((p) => p.race === 'human');
+    return {
+      elves: elves.map((e) => ({ id: e.id, name: e.name, surname: e.surname, lifespanYears: e.lifespanDays / 120 })),
+      maxHumanYears: humans.length ? Math.max(...humans.map((h) => h.lifespanDays / 120)) : 0,
+      lives: window.__lr.lifeRecords().length,
+    };
+  });
+  check('an elf lives in the world and outlives every human', races.elves.length >= 1 && races.elves.every((e) => e.lifespanYears > races.maxHumanYears), races);
+  // Tap the elf: pause the clock first (a walking elf steps
+  // off the centre tile in the 300ms before the tap), then
+  // the person card shows race, surname and a life summary.
+  const elfCard = await page.evaluate(() => {
+    const elf = window.__lr.people().find((p) => p.race === 'elf');
+    if (!elf) return null;
+    window.__lr.setTimeScale(0);
+    window.__lr.panTo(elf.x, elf.y);
+    window.__lr.setZoom(2);
+    return { id: elf.id, name: elf.name, surname: elf.surname };
+  });
+  await sleep(300);
+  await page.touchscreen.tap(195, 422);
+  await sleep(400);
+  const cardV2 = await page.evaluate(() => ({
+    hidden: document.getElementById('person-info').hidden,
+    name: document.getElementById('person-name').textContent,
+    life: document.getElementById('person-life').textContent,
+  }));
+  check('tapping the elf shows race, surname and a life summary on the card', !!elfCard && !cardV2.hidden
+    && cardV2.name.includes(elfCard.name) && cardV2.name.includes(elfCard.surname) && cardV2.name.includes('Elf')
+    && cardV2.life.includes('Born Day'), { elfCard, cardV2 });
+  // Chronicle panel: opens, lists real events and lives, and a
+  // life opens into its full record.
+  await page.evaluate(() => { document.getElementById('chronicle-btn').click(); });
+  await sleep(300);
+  const chron = await page.evaluate(() => {
+    const panel = document.getElementById('chronicle-panel');
+    const readout = document.getElementById('chronicle-readout');
+    const full = readout.textContent;
+    return { hidden: panel.hidden, text: full.slice(0, 400), hasLives: full.includes('Lives'), entries: window.__lr.chronicle().length, lives: window.__lr.lifeRecords().length, buttons: readout.querySelectorAll('[data-person]').length };
+  });
+  check('the chronicle panel opens and lists real events and lives', !chron.hidden && chron.entries >= 1 && chron.lives >= 12 && chron.buttons >= 1 && chron.hasLives, chron);
+  const chronLife = await page.evaluate(() => {
+    const btn = document.querySelector('#chronicle-readout [data-person]');
+    if (!btn) return null;
+    btn.click();
+    return document.getElementById('chronicle-readout').textContent.slice(0, 300);
+  });
+  await sleep(200);
+  check('a life record opens from the chronicle', !!chronLife && chronLife.includes('Born Day'), { chronLife });
+  await page.evaluate(() => { document.getElementById('chronicle-close').click(); });
+  // Society save/load: snapshot, reload the page, restore, compare.
+  const savedState = await page.evaluate(() => window.__lr.societySave());
+  const beforeReload = await page.evaluate(() => ({ births: window.__lr.society().births, families: window.__lr.society().families.length, lives: window.__lr.lifeRecords().length }));
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForFunction(() => window.__lr, { timeout: 15000 });
+  await sleep(500);
+  const restored = await page.evaluate((json) => window.__lr.societyRestore(json), savedState);
+  const afterReload = await page.evaluate(() => ({ births: window.__lr.society().births, families: window.__lr.society().families.length, lives: window.__lr.lifeRecords().length }));
+  check('society state survives a reload', restored === true && afterReload.births === beforeReload.births
+    && afterReload.families === beforeReload.families && afterReload.lives === beforeReload.lives,
+    { beforeReload, afterReload });
+
   check('no page errors', errors.length === 0, { errors });
   const fails = results.filter((r) => !r.ok).length;
   console.log(`\n${results.length - fails}/${results.length} checks passed`);
