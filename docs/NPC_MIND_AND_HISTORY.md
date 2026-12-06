@@ -1,0 +1,33 @@
+# NPC minds, culture and history
+
+This system builds on the existing People and Knowledge modules. It does not replace the physical needs or the real discovery mechanics.
+
+## Individual minds
+
+Every living person receives a daily emotional profile derived from their actual hunger, thirst, energy, warmth and health, plus their personality traits. The profile tracks contentment, curiosity, fear, stress, loneliness, hope, anger and sadness. Each person also has ranked wants: food, water, rest, warmth, safety, belonging, knowledge, recognition and comfort. The strongest want includes a reason, so inspection and later AI decision-making can use it.
+
+Needs remain actionable in People: hunger, thirst, rest and warmth already drive eating, drinking, sleeping and seeking fire/shelter. The new emotional/want layer is currently an inspectable daily motivation model; it does not yet override the People action planner.
+
+## Discoveries
+
+The history layer watches individual Knowledge records. A discovery only enters the shared discovery register when a person reaches the actual discovered level (3 or above); merely observing or attempting something does not announce a breakthrough. The initial discovery tree comes from the existing game: stone cutting, wooden tools, fire, cooking, farming, mining, smelting, bronze and iron smelting. It records who first discovered it, when, how many people know it, and the highest community stage reached.
+
+## Oral tradition and rumours
+
+Discovery breakthroughs and natural disasters become witnessed stories. Nearby people at the same settlement can pass them on over time. Sociability improves the chance of sharing; memory helps retain detail. Retellings are deliberately imperfect: accuracy can decline and wording becomes uncertain after repeated generations. A rumour records its originator, latest teller, generation, confidence and who has heard it. Rumours are cultural memory, not automatically verified world facts.
+
+## Writing and books
+
+Culture progresses from gestures to language, storytelling, writing and bookmaking as population, discoveries and shared stories accumulate. When writing emerges, the chronicle is preserved as written records. A person with the strongest memory becomes the first chronicler; books contain dated pages drawn from actual chronicle events, including discoveries and disasters. Later books are produced as more history accumulates.
+
+This first pass stores books as structured in-world records. Physical paper, ink, libraries, dedicated scribe jobs, copying, book trade, literacy education and loss/damage of physical volumes are follow-on simulation work.
+
+## Runtime inspection
+
+The browser probe API exposes:
+- `window.__lr.socialHistory()` — culture stage, discovery register, rumours, books, minds and chronicle
+- `window.__lr.personMind(id)` — one person's emotions, ranked wants and known discoveries
+- `window.__lr.discoveryList()`, `rumours()`, `historyBooks()`
+- `window.__lr.recordStory(title, detail, site?)` — record a witnessed event and let nearby people pass it on
+
+The social layer updates once per game day, not every animation frame.

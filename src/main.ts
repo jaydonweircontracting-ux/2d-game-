@@ -80,6 +80,7 @@ import type { Wind, SwayKind } from './wind';
 import { People } from './people';
 import type { PersonState } from './people';
 import { Civilization } from './civilization';
+import { SocialHistory } from './social';
 import { Disasters, scheduleForDay, disasterWindDir } from './disasters';
 import type { DisasterEnv, DisasterKind, StormCell } from './disasters';
 
@@ -156,6 +157,7 @@ let people = makePeople();
 // Settlement-scale census, civic milestones and chronological history.
 // People/Farm/Industry remain the authoritative simulation systems.
 const civilization = new Civilization();
+let socialHistory = new SocialHistory();
 let civilizationDay = -1;
 
 // — Disasters: rain, tornadoes, volcanoes, tsunamis, fires,
@@ -190,7 +192,10 @@ function makeDisasters(): Disasters {
     lavaAt: (x, y) => world.lavaAt(x, y),
     removeHutAt: (x, y) => people.removeHutAt(x, y),
     huts: () => people.hutsList().map((h) => ({ x: h.x, y: h.y })),
-    onEvent: (_kind, text) => showEventToast(text),
+    onEvent: (kind, text) => {
+      showEventToast(text);
+      socialHistory.recordEvent(day, 0, `Natural event: ${kind}`, text, people.peopleList().slice(0, 5).map(p => ({ id: p.id, name: p.name })));
+    },
     invalidateGround: (x, y) =>
       ground.invalidateChunk(Math.floor(x / CHUNK_TILES), Math.floor(y / CHUNK_TILES)),
   });
@@ -2525,6 +2530,7 @@ const personNameEl = document.getElementById('person-name') as HTMLHeadingElemen
 const personStateEl = document.getElementById('person-state') as HTMLDivElement;
 const personNeedsEl = document.getElementById('person-needs') as HTMLDivElement;
 const personTraitsEl = document.getElementById('person-traits') as HTMLDivElement;
+const personMindEl = document.getElementById('person-mind') as HTMLDivElement;
 const personKnowEl = document.getElementById('person-know') as HTMLDivElement;
 document.getElementById('person-close')?.addEventListener('click', () => {
   personCard.hidden = true;
@@ -2550,6 +2556,10 @@ function showPersonCard(id: number): void {
     `Curious ${t.curiosity} · Smart ${t.intelligence} · Creative ${t.creativity} · Memory ${t.memory} · Strong ${t.strength} · Social ${t.sociability} · Cooperative ${t.cooperation} · Cautious ${t.caution} · Ambitious ${t.ambition}`;
   const know = d.knowledge.map((k) => `${k.name}: ${k.levelName}`).join(' · ') || 'Knows nothing yet.';
   const skills = d.skills.map((s) => `${s.id} Lv${s.level}`).join(' · ');
+  const mind = socialHistory.person(id);
+  personMindEl.textContent = mind
+    ? `🧠 ${mind.mood} · ${mind.emotions.slice(0, 3).map(e => `${e.name} ${e.strength}`).join(' · ')} | Wants: ${mind.wants.slice(0, 3).map(w => `${w.name} ${Math.round(w.urgency)}`).join(' · ')} | Stories heard: ${mind.knownStories}`
+    : '🧠 Mind forming…';
   personKnowEl.textContent = `${know} — ${skills}`;
   personCard.hidden = false;
 }
@@ -2723,10 +2733,20 @@ function frame(now: number): void {
   people.update(dt, TIME_SPEEDS[timeSpeedIdx], day, minutesOfDay);
   if (day !== civilizationDay) {
     civilizationDay = day;
-    civilization.update(day, people.peopleList().map((p) => {
+    const citizenList = people.peopleList().map((p) => {
       const detail = people.personDetail(p.id);
       return { ...p, skills: Object.fromEntries((detail?.skills ?? []).map((s) => [s.id, s.xp])), knowledge: (detail?.knowledge ?? []).map((k) => k.id) };
-    }), people.siteList());
+    });
+    civilization.update(day, citizenList, people.siteList());
+    socialHistory.update(day, people.peopleList().map((p) => {
+      const detail = people.personDetail(p.id);
+      return {
+        id: p.id, name: p.name, x: p.x, y: p.y, site: p.site, siteName: detail?.siteName,
+        state: p.state, needs: p.needs,
+        traits: detail?.traits ?? { curiosity:50, intelligence:50, creativity:50, memory:50, sociability:50, cooperation:50, caution:50, ambition:50 },
+        knowledge: detail?.knowledge ?? [],
+      };
+    }));
   }
   // Disasters tick on game time too — and stay paused in
   // testmode, so the probe's world stays still until it
@@ -2803,6 +2823,8 @@ function advanceDays(n: number): void {
     camera = world.startCenter();
     names = new Names(n, camera.x, camera.y);
     people = makePeople();
+    socialHistory = new SocialHistory();
+    civilizationDay = -1;
     disasters = makeDisasters();
     scheduleWarmup();
     showSeed();
@@ -3048,6 +3070,13 @@ function advanceDays(n: number): void {
   // world stays still until it turns them on; normal play has
   // them on from boot. —
   civilization: () => civilization.snapshot(),
+  // Emotional life, personal wants, cultural discoveries, oral rumours and books.
+  socialHistory: () => socialHistory.snapshot(),
+  personMind: (id: number) => socialHistory.person(id),
+  discoveryList: () => socialHistory.snapshot().discoveries,
+  rumours: () => socialHistory.snapshot().rumours,
+  historyBooks: () => socialHistory.snapshot().books,
+  recordStory: (title: string, detail: string, site = 0) => socialHistory.recordEvent(day, site, title, detail, people.peopleList().filter(p => p.site === site).slice(0, 5).map(p => ({ id: p.id, name: p.name }))),
   civilizationEras: () => civilization.eraDefinitions(),
   recordHistory: (kind: 'milestone' | 'population' | 'settlement' | 'crisis', title: string, detail: string) => civilization.recordEvent(day, kind, title, detail),
   peopleEnabled: (): boolean => people.enabled,
