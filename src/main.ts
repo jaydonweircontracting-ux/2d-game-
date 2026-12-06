@@ -79,6 +79,7 @@ import { Names } from './names';
 import type { Wind, SwayKind } from './wind';
 import { People } from './people';
 import type { PersonState } from './people';
+import { Civilization } from './civilization';
 import { Disasters, scheduleForDay, disasterWindDir } from './disasters';
 import type { DisasterEnv, DisasterKind, StormCell } from './disasters';
 
@@ -152,6 +153,10 @@ function makePeople(): People {
   return pp;
 }
 let people = makePeople();
+// Settlement-scale census, civic milestones and chronological history.
+// People/Farm/Industry remain the authoritative simulation systems.
+const civilization = new Civilization();
+let civilizationDay = -1;
 
 // — Disasters: rain, tornadoes, volcanoes, tsunamis, fires,
 // mudslides and quakes, on a deterministic schedule from the
@@ -2716,6 +2721,13 @@ function frame(now: number): void {
   // People step on game time: the clock speed drives them,
   // and a paused clock pauses them.
   people.update(dt, TIME_SPEEDS[timeSpeedIdx], day, minutesOfDay);
+  if (day !== civilizationDay) {
+    civilizationDay = day;
+    civilization.update(day, people.peopleList().map((p) => {
+      const detail = people.personDetail(p.id);
+      return { ...p, skills: Object.fromEntries((detail?.skills ?? []).map((s) => [s.id, s.xp])), knowledge: (detail?.knowledge ?? []).map((k) => k.id) };
+    }), people.siteList());
+  }
   // Disasters tick on game time too — and stay paused in
   // testmode, so the probe's world stays still until it
   // forces an event through a hook.
@@ -3035,6 +3047,9 @@ function advanceDays(n: number): void {
   // — People: the first NPCs. Paused in testmode so the probe's
   // world stays still until it turns them on; normal play has
   // them on from boot. —
+  civilization: () => civilization.snapshot(),
+  civilizationEras: () => civilization.eraDefinitions(),
+  recordHistory: (kind: 'milestone' | 'population' | 'settlement' | 'crisis', title: string, detail: string) => civilization.recordEvent(day, kind, title, detail),
   peopleEnabled: (): boolean => people.enabled,
   setPeopleEnabled: (on: boolean) => {
     people.enabled = on;
