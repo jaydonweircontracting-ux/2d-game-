@@ -160,6 +160,11 @@ export class SocialHistory {
     if(words.includes('discovery')) return 'Things We Have Learned';
     return 'The Chronicle of Our People';
   }
+  recordEvent(day:number,site:number,title:string,detail:string,witnesses:Array<{id:number;name:string}> = []):void {
+    if(!title.trim()||!detail.trim()) return;
+    if(!this.chronicle.some(c=>c.day===day&&c.title===title)) this.chronicle.push({day,title,detail});
+    for(const w of witnesses.slice(0,5)) this.addRumour(day,site,title,detail,w.name,w.name,0,95,[w.id]);
+  }
   person(id:number):PersonMind|null{return this.minds.find(m=>m.id===id)||null}
   snapshot():SocialSnapshot {
     return {day:this.lastDay,culture:this.culture,discoveries:this.discoveries.map(d=>({...d})),
