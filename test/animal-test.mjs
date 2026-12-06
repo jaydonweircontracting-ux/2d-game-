@@ -6,11 +6,11 @@ const { Wildlife, ANIMAL_SPECIES } = await import('/tmp/lr-animals-test.mjs');
 
 const mockWorld = {
   terrainAt(x, y) {
-    if (Math.abs(x) < 2 && Math.abs(y) < 2) return 'water';
+    if (Math.abs(x) <= 5 && Math.abs(y) <= 5) return 'water';
     return 'grass';
   },
   biomeAt(x, y) {
-    if (Math.abs(x) < 2 && Math.abs(y) < 2) return 'lake';
+    if (Math.abs(x) <= 5 && Math.abs(y) <= 5) return 'lake';
     return ((Math.floor(x / 10) + Math.floor(y / 10)) % 3 === 0) ? 'forest' : 'grassland';
   },
   temperatureAt() { return 0.55; },
