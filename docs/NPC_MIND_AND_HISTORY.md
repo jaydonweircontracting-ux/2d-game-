@@ -20,7 +20,7 @@ Discovery breakthroughs and natural disasters become witnessed stories. Nearby p
 
 Culture progresses from gestures to language, storytelling, writing and bookmaking as population, discoveries and shared stories accumulate. When writing emerges, the chronicle is preserved as written records. A person with the strongest memory becomes the first chronicler; books contain dated pages drawn from actual chronicle events, including discoveries and disasters. Later books are produced as more history accumulates.
 
-This first pass stores books as structured in-world records. Physical paper, ink, libraries, dedicated scribe jobs, copying, book trade, literacy education and loss/damage of physical volumes are follow-on simulation work.
+This first pass stores books as structured in-world records. The in-game Library panel lets the player read each book's dated pages and inspect the discovery register, oral rumours and recent chronicle. Books index the discoveries known when they were written. An adult at the book's settlement can study a topic: unknown knowledge is observed first, then experimentation and practice must still succeed under the normal prerequisite rules. Reading cannot bypass the underlying discovery system. Records are currently held in memory and are not yet persisted through world save/load. Physical paper, ink, physical library buildings, dedicated scribe jobs, copying, book trade, literacy education and loss/damage of physical volumes are follow-on simulation work.
 
 ## Runtime inspection
 

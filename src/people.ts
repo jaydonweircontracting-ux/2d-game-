@@ -90,6 +90,7 @@ export type PersonState =
   | 'build'
   | 'idle'
   | 'walk'
+  | 'guard'
   | 'toFood'
   | 'gather'
   | 'toWater'
@@ -178,6 +179,11 @@ export interface LifeRecord {
   deathCause: string | null;
 }
 
+/** Military equipment is separate from working tools. Gear is
+ * only issued when its materials and the maker's knowledge exist. */
+export type Weapon = 'none' | 'stone-spear' | 'copper-spear' | 'bronze-spear' | 'iron-spear';
+export type Armor = 'none' | 'bronze-mail' | 'iron-mail';
+
 /** Ore carried from a deposit (Milestone 6). */
 export interface OreCarried {
   copper: number;
@@ -228,6 +234,8 @@ export interface Person {
   doorY: number;
   site: number;
   state: PersonState;
+  /** Persistent rally/post; survival needs can interrupt it. */
+  militaryPost: { x: number; y: number } | null;
   path: Array<{ x: number; y: number }>;
   pathI: number;
   /** Tree tile being chopped, or the walk destination. */
@@ -277,6 +285,8 @@ export interface Person {
   skills: Record<SkillId, number>;
   knowledge: Knowledge;
   tool: Tool;
+  weapon: Weapon;
+  armor: Armor;
   /** The pick carried for mining (Milestone 6): metal only. */
   pick: Pick;
   /** Durability left on a metal axe / pick (0 for stone,
@@ -592,6 +602,7 @@ export class People {
       doorY: door.y,
       site: siteIdx,
       state: 'toTree',
+      militaryPost: null,
       path: [],
       pathI: 0,
       target: null,
@@ -622,6 +633,8 @@ export class People {
       skills: { gathering: 0, woodworking: 0, toolmaking: 0, cooking: 0, farming: 0, mining: 0, smelting: 0, smithing: 0 },
       knowledge: new Knowledge(),
       tool: 'none',
+      weapon: 'none',
+      armor: 'none',
       pick: 'none',
       toolWear: 0,
       pickWear: 0,
@@ -1226,8 +1239,12 @@ export class People {
         break;
       }
       case 'walk': {
-        p.state = 'idle';
+        p.state = p.militaryPost ? 'guard' : 'idle';
         if (p.wait <= 0) p.wait = 2;
+        break;
+      }
+      case 'guard': {
+        if (this.rng() < 0.08) { p.facingX = this.rng() < 0.5 ? 1 : -1; p.facingY = 0; }
         break;
       }
     }
@@ -1357,6 +1374,17 @@ export class People {
     }
     if (p.needs.energy < 25) {
       this.goRest(p);
+      return;
+    }
+    // Military orders never outrank survival needs. Once those are
+    // handled, the citizen returns to their assigned garrison post.
+    if (p.militaryPost) {
+      if (p.x !== p.militaryPost.x || p.y !== p.militaryPost.y) {
+        // This point in decide() is reached only after higher-priority
+        // needs have been handled, so resume the march from here.
+        p.state='idle';p.target=null;p.path=[];p.pathI=0;
+        this.orderPersonTo(p.id,p.militaryPost.x,p.militaryPost.y);
+      } else p.state = 'guard';
       return;
     }
     // Keep the fire fed if I carry wood.
@@ -2434,7 +2462,7 @@ export class People {
         break;
       }
       case 'walk': {
-        p.state = 'idle';
+        p.state = p.militaryPost ? 'guard' : 'idle';
         if (p.wait <= 0) p.wait = 2;
         break;
       }
@@ -3434,6 +3462,41 @@ export class People {
     return this.people.map((p) => ({ id: p.id, rx: p.rx, ry: p.ry, x: p.x, y: p.y, state: p.state }));
   }
 
+  /** Order an existing person to march to a world coordinate and
+   * hold it. Their real survival needs can interrupt the order. */
+  orderPersonTo(id:number,x:number,y:number):boolean {
+    const p=this.people.find(q=>q.id===id);
+    if(!p||!Number.isFinite(x)||!Number.isFinite(y))return false;
+    const destination=this.nearWalkable(Math.round(x),Math.round(y),4);
+    if(!destination)return false;
+    const samePost=!!p.militaryPost&&p.militaryPost.x===destination.x&&p.militaryPost.y===destination.y;
+    const careStates=['toFood','gather','toWater','drink','toRest','rest','eat','toFire','warm'];
+    if(samePost&&(p.state==='walk'||p.state==='guard'||careStates.includes(p.state)))return true;
+    p.militaryPost={...destination};
+    // Let urgent care finish before changing a person's route.
+    if(careStates.includes(p.state))return true;
+    if(p.target)this.claimed.delete(key(p.target.x,p.target.y));
+    const path=this.findPath({x:p.x,y:p.y},destination,30000);
+    if(!path)return false;
+    p.target={...destination};
+    p.path=path;p.pathI=0;p.wait=0;
+    p.state=path.length?'walk':'guard';
+    return true;
+  }
+
+  /** Release a citizen from their military post so their normal
+   * survival/work brain can choose their next activity. */
+  clearMilitaryPost(id:number):boolean {
+    const p=this.people.find(q=>q.id===id);
+    if(!p)return false;
+    p.militaryPost=null;
+    if(p.state==='walk'||p.state==='guard'){
+      if(p.target)this.claimed.delete(key(p.target.x,p.target.y));
+      p.target=null;p.path=[];p.pathI=0;p.state='idle';p.wait=0;
+    }
+    return true;
+  }
+
   /** Send a person wandering now (probe only). */
   wanderPerson(id: number): boolean {
     const p = this.people.find((q) => q.id === id);
@@ -3445,7 +3508,7 @@ export class People {
     return this.wander(p);
   }
 
-  peopleList(): Array<{ id: number; name: string; surname: string; race: Race; ageDays: number; lifespanDays: number; sex: 'female' | 'male'; motherId: number | null; fatherId: number | null; x: number; y: number; state: PersonState; carried: number; homeX: number; homeY: number; site: number; food: number; grain: number; flour: number; bread: number; seeds: { wheat: number; barley: number }; tool: Tool; pick: Pick; ore: OreCarried; stone: number; profession: string; needs: Needs }> {
+  peopleList(): Array<{ id: number; name: string; surname: string; race: Race; ageDays: number; lifespanDays: number; sex: 'female' | 'male'; motherId: number | null; fatherId: number | null; x: number; y: number; state: PersonState; carried: number; homeX: number; homeY: number; site: number; food: number; grain: number; flour: number; bread: number; seeds: { wheat: number; barley: number }; tool: Tool; weapon: Weapon; armor: Armor; pick: Pick; ore: OreCarried; stone: number; militaryPost: {x:number;y:number}|null; profession: string; needs: Needs }> {
     return this.people.map((p) => ({
       id: p.id,
       name: p.name,
@@ -3469,6 +3532,9 @@ export class People {
       bread: p.bread,
       seeds: { ...p.seeds },
       tool: p.tool,
+      weapon: p.weapon,
+      armor: p.armor,
+      militaryPost: p.militaryPost ? {...p.militaryPost} : null,
       pick: p.pick,
       ore: { ...p.ore },
       stone: p.stone,
@@ -3576,6 +3642,9 @@ export class People {
     seeds: { wheat: number; barley: number };
     fruitSeed: { species: string; n: number } | null;
     tool: Tool;
+    weapon: Weapon;
+    armor: Armor;
+    militaryPost: {x:number;y:number}|null;
     pick: Pick;
     toolWear: number;
     pickWear: number;
@@ -3623,6 +3692,9 @@ export class People {
       seeds: { ...p.seeds },
       fruitSeed: p.fruitSeed ? { ...p.fruitSeed } : null,
       tool: p.tool,
+      weapon: p.weapon,
+      armor: p.armor,
+      militaryPost: p.militaryPost ? {...p.militaryPost} : null,
       pick: p.pick,
       toolWear: p.toolWear,
       pickWear: p.pickWear,
@@ -3749,6 +3821,31 @@ export class People {
     return true;
   }
 
+  /** Equip an existing citizen levy member using real carried
+   * materials or ingots in their settlement store. One weapon and
+   * one armour piece per person; no equipment is conjured. */
+  armCitizen(id: number): { weapon: Weapon; armor: Armor } | null {
+    const p = this.people.find(q => q.id === id);
+    if (!p) return null;
+    const stone = p.knowledge.levelOf('stone-cutting');
+    const smelting = p.knowledge.levelOf('smelting');
+    const bronze = p.knowledge.levelOf('bronze');
+    const iron = p.knowledge.levelOf('iron-smelting');
+    const smithing = skillLevel(p.skills.smithing);
+    if (p.weapon === 'none') {
+      if (iron >= 4 && smithing >= 2 && this.industry.take(p.site, 'iron', 1) === 1) p.weapon = 'iron-spear';
+      else if (bronze >= 3 && smithing >= 1 && this.industry.take(p.site, 'bronze', 1) === 1) p.weapon = 'bronze-spear';
+      else if (smelting >= 3 && smithing >= 1 && this.industry.take(p.site, 'copper', 1) === 1) p.weapon = 'copper-spear';
+      else if (stone >= 3 && p.carried >= 2 && p.stone >= 1) { p.carried -= 2; p.stone -= 1; p.weapon = 'stone-spear'; }
+    }
+    if (p.armor === 'none') {
+      const stock=this.industry.summary().stores.find(s=>s.site===p.site)?.stock;
+      if (iron >= 4 && smithing >= 2 && (stock?.iron??0)>=2 && this.industry.take(p.site, 'iron', 2) === 2) p.armor = 'iron-mail';
+      else if (bronze >= 3 && smithing >= 1 && (stock?.bronze??0)>=2 && this.industry.take(p.site, 'bronze', 2) === 2) p.armor = 'bronze-mail';
+    }
+    return { weapon: p.weapon, armor: p.armor };
+  }
+
   /** Set a person's skill XP (probe only). */
   setPersonSkills(id: number, patch: Partial<Record<SkillId, number>>): boolean {
     const p = this.people.find((q) => q.id === id);
@@ -3766,6 +3863,60 @@ export class People {
     if (kind === 'grain' && !this.farm.granarySpot(site)) this.findGranarySpot(site);
     this.version++;
     return true;
+  }
+
+  /** Study a topic preserved in a written book. The reader must
+   * live at the book's settlement and satisfy the discovery's
+   * prerequisite; reading advances the same Knowledge engine
+   * used by observation, experimentation and practice. */
+  studyFromBook(id:number,discoveryId:string,bookSite:number):
+    {status:'observed'|'experimented'|'discovered'|'practiced'|'mastered'|'blocked'|'already-known'|'busy';level:number}|null {
+    const p=this.people.find(q=>q.id===id);
+    const def=DISCOVERIES.find(d=>d.id===discoveryId);
+    if(!p||!def)return null;
+    const level=p.knowledge.levelOf(discoveryId);
+    if(p.site!==bookSite)return {status:'blocked',level};
+    if(this.criticalNeed(p))return {status:'busy',level};
+    // A deliberate reading command can interrupt ordinary work,
+    // but never an urgent survival action.
+    if(!['idle','rest','guard'].includes(p.state)){
+      if(p.target)this.claimed.delete(key(p.target.x,p.target.y));
+      p.target=null;p.path=[];p.pathI=0;p.state='idle';p.wait=0;
+    }
+    if(def.prereq&&p.knowledge.levelOf(def.prereq.id)<def.prereq.level)return {status:'blocked',level};
+    if(level===0){
+      p.knowledge.observe(discoveryId);this.version++;
+      return {status:'observed',level:1};
+    }
+    if(level===1||level===2){
+      const result=p.knowledge.attempt(discoveryId,p.traits,skillLevel(p.skills.toolmaking),()=>this.rng());
+      this.version++;
+      return {status:result.success?'discovered':'experimented',level:result.level};
+    }
+    if(level===3||level===4){
+      const next=p.knowledge.practice(discoveryId,50+p.traits.memory*0.4);
+      this.version++;
+      return {status:next>level?(next>=5?'mastered':'practiced'):'practiced',level:next};
+    }
+    return {status:'already-known',level};
+  }
+
+  /** Load carried military rations from a real settlement granary.
+   * Only citizens close to their home granary can draw supplies;
+   * bread and fruit are removed from shared stores, not created. */
+  issueMilitaryRations(id:number,amount=2):{bread:number;fruit:number}|null {
+    const p=this.people.find(q=>q.id===id);
+    if(!p||!Number.isFinite(amount)||amount<=0)return null;
+    const spot=this.farm.granarySpot(p.site);
+    if(!spot||Math.hypot(p.x-spot.x,p.y-spot.y)>18)return {bread:0,fruit:0};
+    const room=Math.max(0,4-p.bread-p.food);
+    const wanted=Math.min(room,Math.max(0,Math.floor(amount)));
+    if(wanted<=0)return {bread:0,fruit:0};
+    const bread=this.farm.take(p.site,'bread',wanted);
+    const fruit=this.farm.take(p.site,'fruit',wanted-bread);
+    p.bread+=bread;p.food+=fruit;
+    if(bread+fruit>0)this.version++;
+    return {bread,fruit};
   }
 
   /** The farm's fields, granaries and orchards (probe/inspect). */

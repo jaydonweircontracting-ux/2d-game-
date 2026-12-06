@@ -226,9 +226,22 @@ function makeDisasters(): Disasters {
 }
 let disasters = makeDisasters();
 let activeGodPower: 'rain' | 'fire' | 'tornado' | 'volcano' | 'tsunami' | 'quake' | 'mudslide' | null = null;
+let activeCompanyOrderId: number | null = null;
 const godToolsPanel = document.getElementById('god-tools-panel') as HTMLDivElement | null;
 const societyPanel = document.getElementById('society-panel') as HTMLElement | null;
 const societyReadout = document.getElementById('society-readout') as HTMLPreElement | null;
+const militaryCompanySelect = document.getElementById('military-company-select') as HTMLSelectElement | null;
+const libraryPanel = document.getElementById('library-panel') as HTMLElement | null;
+const libraryCulture = document.getElementById('library-culture') as HTMLParagraphElement | null;
+const libraryBookSelect = document.getElementById('library-book-select') as HTMLSelectElement | null;
+const libraryBookPages = document.getElementById('library-book-pages') as HTMLPreElement | null;
+const libraryDiscoveries = document.getElementById('library-discoveries') as HTMLPreElement | null;
+const libraryRumours = document.getElementById('library-rumours') as HTMLPreElement | null;
+const libraryChronicle = document.getElementById('library-chronicle') as HTMLPreElement | null;
+const libraryReaderSelect = document.getElementById('library-reader-select') as HTMLSelectElement | null;
+const libraryKnowledgeSelect = document.getElementById('library-knowledge-select') as HTMLSelectElement | null;
+const libraryStudyStatus = document.getElementById('library-study-status') as HTMLParagraphElement | null;
+const libraryStudyButton = document.getElementById('library-study-btn') as HTMLButtonElement | null;
 document.getElementById('society-btn')?.addEventListener('click', () => {
   if (societyPanel) societyPanel.hidden = !societyPanel.hidden;
   renderSocietyPanel();
@@ -236,6 +249,115 @@ document.getElementById('society-btn')?.addEventListener('click', () => {
 document.getElementById('society-close')?.addEventListener('click', () => {
   if (societyPanel) societyPanel.hidden = true;
 });
+document.getElementById('library-btn')?.addEventListener('click',()=>{
+  if(libraryPanel)libraryPanel.hidden=!libraryPanel.hidden;
+  renderLibraryPanel();
+});
+document.getElementById('library-close')?.addEventListener('click',()=>{
+  if(libraryPanel)libraryPanel.hidden=true;
+});
+libraryBookSelect?.addEventListener('change',renderLibraryPanel);
+document.getElementById('library-study-btn')?.addEventListener('click',()=>{
+  const snapshot=socialHistory.snapshot();
+  const book=snapshot.books.find(b=>b.id===Number(libraryBookSelect?.value));
+  const readerValue=libraryReaderSelect?.value,readerId=Number(readerValue),discoveryId=libraryKnowledgeSelect?.value;
+  if(!book||!readerValue||!discoveryId){if(libraryStudyStatus)libraryStudyStatus.textContent='Choose a book, a reader and a topic first.';return;}
+  if(!book.knowledgeIds.includes(discoveryId)){if(libraryStudyStatus)libraryStudyStatus.textContent='This book does not contain that recorded topic.';return;}
+  const result=people.studyFromBook(readerId,discoveryId,book.site);
+  const reader=people.peopleList().find(p=>p.id===readerId);
+  let message='Study could not be completed.';
+  if(result){
+    const topic=snapshot.discoveries.find(d=>d.id===discoveryId)?.name??discoveryId;
+    switch(result.status){
+      case 'observed':message=`${reader?.name} read about ${topic} and observed the idea. They must experiment to discover it.`;break;
+      case 'experimented':message=`${reader?.name} experimented with ${topic}. More study and practice may be needed.`;break;
+      case 'discovered':message=`${reader?.name} independently discovered ${topic} from the book.`;break;
+      case 'practiced':message=`${reader?.name} practised ${topic}; knowledge is now level ${result.level}.`;break;
+      case 'mastered':message=`${reader?.name} mastered ${topic} through study.`;break;
+      case 'blocked':message=`Cannot study ${topic}: the reader needs the prerequisite knowledge and must be at the book's settlement.`;break;
+      case 'busy':message=`${reader?.name} needs to handle urgent survival needs before studying.`;break;
+      case 'already-known':message=`${reader?.name} already knows ${topic} as well as this book can teach it.`;break;
+    }
+  }
+  renderLibraryPanel();
+  if(libraryStudyStatus)libraryStudyStatus.textContent=message;
+  showEventToast(message);
+});
+document.getElementById('military-order-btn')?.addEventListener('click', () => {
+  const value=militaryCompanySelect?.value;
+  if(!value){showEventToast('No military company is available yet');return;}
+  const id=Number(value);
+  activeCompanyOrderId=activeCompanyOrderId===id?null:id;
+  showEventToast(activeCompanyOrderId===null?'Company order cancelled':'Tap the world to set the company rally point');
+});
+document.getElementById('military-recall-btn')?.addEventListener('click', () => {
+  const value=militaryCompanySelect?.value;if(!value)return;
+  const id=Number(value);
+  const company=society.snapshot().kingdoms.flatMap(k=>k.companies).find(co=>co.id===id);
+  if(!company||!society.recallCompany(id)){showEventToast('Company could not be recalled');return;}
+  for(const memberId of company.memberIds)people.clearMilitaryPost(memberId);
+  activeCompanyOrderId=null;renderSocietyPanel();showEventToast('Company recalled to civilian duties');
+});
+function renderLibraryPanel():void {
+  if(!libraryPanel||libraryPanel.hidden)return;
+  const snapshot=socialHistory.snapshot();
+  const cultureName=snapshot.culture==='gesture'?'Gestures':snapshot.culture==='language'?'Language':snapshot.culture==='storytelling'?'Storytelling':snapshot.culture==='writing'?'Writing':'Bookmaking';
+  if(libraryCulture)libraryCulture.textContent=`Culture: ${cultureName} · ${snapshot.books.length} books · ${snapshot.discoveries.length} discoveries · ${snapshot.rumours.length} oral records`;
+  if(libraryBookSelect){
+    const selected=libraryBookSelect.value;
+    libraryBookSelect.replaceChildren();
+    for(const book of snapshot.books){
+      const option=document.createElement('option');option.value=String(book.id);
+      option.textContent=`${book.title} — ${book.author} (Day ${book.day})`;
+      libraryBookSelect.appendChild(option);
+    }
+    if(!snapshot.books.length){
+      const option=document.createElement('option');option.value='';option.textContent='No books written yet';
+      libraryBookSelect.appendChild(option);
+    }else if(snapshot.books.some(book=>String(book.id)===selected))libraryBookSelect.value=selected;
+    else libraryBookSelect.value=String(snapshot.books[snapshot.books.length-1].id);
+  }
+  const selectedId=Number(libraryBookSelect?.value);
+  const book=snapshot.books.find(item=>item.id===selectedId)??snapshot.books[snapshot.books.length-1];
+  if(libraryReaderSelect){
+    const selectedReader=libraryReaderSelect.value;
+    const readers=book?people.peopleList().filter(p=>p.site===book.site&&p.ageDays>=16*120):[];
+    libraryReaderSelect.replaceChildren();
+    for(const reader of readers){
+      const option=document.createElement('option');option.value=String(reader.id);option.textContent=reader.name;
+      libraryReaderSelect.appendChild(option);
+    }
+    if(!readers.length){const option=document.createElement('option');option.value='';option.textContent='No adult readers at this settlement';libraryReaderSelect.appendChild(option);}
+    else if(readers.some(p=>String(p.id)===selectedReader))libraryReaderSelect.value=selectedReader;
+  }
+  if(libraryKnowledgeSelect){
+    const selectedKnowledge=libraryKnowledgeSelect.value;
+    const ids=book?.knowledgeIds??[];
+    libraryKnowledgeSelect.replaceChildren();
+    for(const id of ids){
+      const option=document.createElement('option');option.value=id;
+      option.textContent=snapshot.discoveries.find(d=>d.id===id)?.name??id;
+      libraryKnowledgeSelect.appendChild(option);
+    }
+    if(!ids.length){const option=document.createElement('option');option.value='';option.textContent='No discoveries recorded in this book';libraryKnowledgeSelect.appendChild(option);}
+    else if(ids.includes(selectedKnowledge))libraryKnowledgeSelect.value=selectedKnowledge;
+  }
+  if(libraryStudyButton)libraryStudyButton.disabled=!book||!book.knowledgeIds?.length||!libraryReaderSelect?.value;
+  if(libraryStudyStatus&&!book)libraryStudyStatus.textContent='Write a book before studying its recorded topics.';
+  if(libraryBookPages)libraryBookPages.textContent=book
+    ? `${book.title}\nWritten by ${book.author} · Day ${book.day} · Settlement ${book.site+1}\n\n${book.pages.map((page,index)=>`Page ${index+1}\n${page}`).join('\n\n')}`
+    : 'No books have been written yet. As discoveries and important events accumulate, people may develop writing and begin preserving their history here.';
+  if(libraryDiscoveries)libraryDiscoveries.textContent=snapshot.discoveries.length
+    ? snapshot.discoveries.slice(-14).reverse().map(d=>`• ${d.name} — ${d.stage}; first known by ${d.firstKnownBy} on day ${d.firstKnownDay}; known by ${d.populationKnowing}`).join('\n')
+    : 'No discoveries recorded yet. Knowledge spreads as people experiment and teach one another.';
+  if(libraryRumours)libraryRumours.textContent=snapshot.rumours.length
+    ? snapshot.rumours.slice(-10).reverse().map(r=>`• Day ${r.day}: ${r.subject} — ${r.story} (told by ${r.teller}; accuracy estimate ${r.accuracy}%)`).join('\n')
+    : 'No oral stories recorded yet.';
+  if(libraryChronicle)libraryChronicle.textContent=snapshot.chronicle.length
+    ? snapshot.chronicle.slice(-12).reverse().map(e=>`• Day ${e.day}: ${e.title}\n  ${e.detail}`).join('\n')
+    : 'The world has not recorded any major events yet.';
+}
+
 function renderSocietyPanel(): void {
   if (!societyReadout) return;
   const snapshot = society.snapshot();
@@ -251,14 +373,28 @@ function renderSocietyPanel(): void {
     '',
     `KINGDOMS (${snapshot.kingdoms.length})`,
     ...(snapshot.kingdoms.length ? snapshot.kingdoms.map(k =>
-      `• ${k.name} — ${k.population} people · ${k.government} · Leader: ${k.leaderName} · ${k.sites.length} settlements · stability ${k.stability}%\n  Culture: ${k.culture} · Territory: ${k.territorySites.length} sites · Citizen levy: ${k.army} · strength ${k.armyStrength.toFixed(1)} · wars won/lost ${k.warsWon}/${k.warsLost}\n  Levy members: ${people.peopleList().filter(p=>k.levyIds.includes(p.id)).map(p=>p.name).join(', ')||'none'}\n  Succession: ${k.succession.join(' → ')}`
+      `• ${k.name} — ${k.population} people · ${k.government} · Leader: ${k.leaderName} · ${k.sites.length} settlements · stability ${k.stability}%\n  Culture: ${k.culture} · Territory: ${k.territorySites.length} sites · Levy: ${k.army} · strength ${k.armyStrength.toFixed(1)}\n  Military: ${k.companies.length} companies · training ${k.training}% · readiness ${k.readiness}% · weapons ${k.weaponed}/${k.army} · armour ${k.armoured}/${k.army} · rations ${k.rations} · supply ${k.supply}%\n  Levy members: ${people.peopleList().filter(p=>k.levyIds.includes(p.id)).map(p=>{const d=people.personDetail(p.id);return p.name+' ['+(d?.weapon??'none')+', '+(d?.armor??'none')+']';}).join(', ')||'none'}\n  Companies: ${k.companies.map(co=>co.name+' — '+co.memberIds.map(id=>people.peopleList().find(p=>p.id===id)?.name||id).join(', ')+' · '+co.training+'% trained · morale '+co.morale+' · rations '+co.rations+' · supply '+co.supply+'% · '+co.status+(co.target?' → '+co.target.x+','+co.target.y:'')).join(' | ')||'not yet organised'}\n  Succession: ${k.succession.join(' → ')}`
       + (k.relations.length ? `\n  ${k.relations.map(r => `Realm ${r.kingdomId}: ${r.status} (${r.score})`).join(' · ')}` : '')
     ) : ['No kingdom has formed yet. Settlements need a stable population of at least 18.']),
     '',
-    'RECENT FAMILY & KINGDOM HISTORY',
+    'RECENT FAMILY, KINGDOM & MILITARY HISTORY',
     ...snapshot.events.slice(-6).reverse().map(e => `Day ${e.day}: ${e.title} — ${e.detail}`),
   ];
   societyReadout.textContent = lines.join('\n');
+  if(militaryCompanySelect){
+    const selected=militaryCompanySelect.value;
+    const companies=snapshot.kingdoms.flatMap(k=>k.companies.map(co=>({kingdom:k.name,company:co})));
+    militaryCompanySelect.replaceChildren();
+    for(const item of companies){
+      const option=document.createElement('option');option.value=String(item.company.id);
+      option.textContent=`${item.kingdom} — ${item.company.name} (${item.company.status})`;
+      militaryCompanySelect.appendChild(option);
+    }
+    if(!companies.length){
+      const option=document.createElement('option');option.value='';option.textContent='No companies formed yet';
+      militaryCompanySelect.appendChild(option);
+    }else if(companies.some(item=>String(item.company.id)===selected))militaryCompanySelect.value=selected;
+  }
 }
 
 // — The Chronicle (Valdrin V2): the readable history —
@@ -411,6 +547,20 @@ document.querySelectorAll<HTMLButtonElement>('[data-animal-spawn]').forEach((but
     showEventToast(activeAnimalSpawn ? `Tap land or water to spawn ${activeAnimalSpawn}` : 'Creature placement cancelled');
   });
 });
+function orderCompanyAt(clientX:number,clientY:number):boolean {
+  if(activeCompanyOrderId===null)return false;
+  if(zoom<PLANET_ZOOM){showEventToast('Zoom in to place a company rally point');return true;}
+  const rect=gameCanvas.getBoundingClientRect();
+  const sx=(clientX-rect.left)*(viewW/rect.width),sy=(clientY-rect.top)*(viewH/rect.height);
+  const x=Math.floor(camera.x+(sx-viewW/2)/(TILE*zoom));
+  const y=Math.floor(camera.y+(sy-viewH/2)/(TILE*zoom));
+  const id=activeCompanyOrderId;activeCompanyOrderId=null;
+  const ok=society.orderCompany(id,x,y);
+  if(ok)showEventToast(`Company ordered to rally at ${x}, ${y}`);
+  else showEventToast('Company order failed — choose an existing company');
+  renderSocietyPanel();return true;
+}
+
 function useGodPowerAt(clientX: number, clientY: number): boolean {
   if ((!activeGodPower && !activeAnimalSpawn) || zoom < PLANET_ZOOM) return false;
   const rect = gameCanvas.getBoundingClientRect();
@@ -720,7 +870,8 @@ function endPointer(e: PointerEvent): void {
   if (pointers.size < 2) pinchDist = 0;
   if (pointers.size === 0) dragging = false;
   if (wasLast && !dragMoved) {
-    if (!useGodPowerAt(e.clientX, e.clientY)) planetTap(e.clientX, e.clientY);
+    if(activeCompanyOrderId!==null) orderCompanyAt(e.clientX,e.clientY);
+    else if (!useGodPowerAt(e.clientX, e.clientY)) planetTap(e.clientX, e.clientY);
   }
   // A flick on the planet keeps it spinning: the release
   // velocity is the camera's movement over the drag's last
@@ -3452,13 +3603,15 @@ function showPersonCard(id: number): void {
   const toolName =
     d.tool === 'none' ? 'bare hands' : d.tool === 'stone' ? 'stone flakes' : d.tool === 'wood' ? 'wooden axe' : `${d.tool} axe`;
   const pickName = d.pick === 'none' ? 'no pick' : `${d.pick} pick`;
+  const weaponName = d.weapon === 'none' ? 'unarmed' : d.weapon;
+  const armourName = d.armor === 'none' ? 'no armour' : d.armor;
   const oreBits = [`Cu ${d.ore.copper}`, `Sn ${d.ore.tin}`, `Fe ${d.ore.iron}`, `C ${d.ore.coal}`].filter((b) => !b.endsWith(' 0')).join(' ');
   personNameEl.textContent = `${d.name} ${d.surname} — ${d.race === 'elf' ? '🧝 Elf' : '🧑 Human'} · ${d.state} · 👷 ${d.profession}`;
   const ageYears = Math.floor(d.ageDays / 120);
   const lifeStage = ageYears < 2 ? 'infant' : ageYears < 13 ? 'child' : ageYears < 18 ? 'teenager' : ageYears < 60 ? 'adult' : 'elder';
   const family = society.familyOf(id);
   const parentNames = people.peopleList().filter(p => p.id === d.motherId || p.id === d.fatherId).map(p => `${p.name} ${p.surname}`);
-  personStateEl.textContent = `👤 ${ageYears}-year-old ${lifeStage} · ${d.sex} · ${d.race} · 👪 ${family?.name ?? 'No family record'}${parentNames.length ? ` · Parents: ${parentNames.join(' & ')}` : ''} · 🏡 ${d.siteName ?? `Site ${d.site + 1}`} · 🪵 ${d.carried} wood · 🍎 ${d.food} food · 🌾 ${d.grain} grain · 🍞 ${d.bread} bread · 🌱 ${d.seeds.wheat + d.seeds.barley} seeds · 🔧 ${toolName} · ⛏️ ${pickName}${d.stone > 0 ? ` · 🪨 ${d.stone} stone` : ''}${oreBits ? ` · ⛏️ ${oreBits}` : ''}`;
+  personStateEl.textContent = `👤 ${ageYears}-year-old ${lifeStage} · ${d.sex} · ${d.race} · 👪 ${family?.name ?? 'No family record'}${parentNames.length ? ` · Parents: ${parentNames.join(' & ')}` : ''} · 🏡 ${d.siteName ?? `Site ${d.site + 1}`} · 🪵 ${d.carried} wood · 🍎 ${d.food} food · 🌾 ${d.grain} grain · 🍞 ${d.bread} bread · 🌱 ${d.seeds.wheat + d.seeds.barley} seeds · 🔧 ${toolName} · ⛏️ ${pickName} · ⚔️ ${weaponName} · 🛡️ ${armourName}${d.stone > 0 ? ` · 🪨 ${d.stone} stone` : ''}${oreBits ? ` · ⛏️ ${oreBits}` : ''}`;
   const n = d.needs;
   personNeedsEl.textContent =
     `🍗 ${Math.round(n.hunger)} · 💧 ${Math.round(n.thirst)} · ⚡ ${Math.round(n.energy)} · 🌡️ ${Math.round(n.warmth)} · ❤️ ${Math.round(n.health)}`;
@@ -3705,6 +3858,7 @@ function frameBody(now: number): void {
       return { id:p.id,name:p.name,site:p.site,x:p.x,y:p.y,ageDays:p.ageDays,sex:p.sex,motherId:p.motherId,fatherId:p.fatherId,
         state:p.state,needs:p.needs,race:p.race,surname:p.surname,traits:{ambition:traits.ambition,cooperation:traits.cooperation,sociability:traits.sociability,intelligence:traits.intelligence,memory:traits.memory},
         knowledge:(detail?.knowledge??[]).map(k=>({id:k.id,level:k.level})),tool:detail?.tool,
+        weapon:detail?.weapon,armor:detail?.armor,rations:p.food+p.bread,
         skills:(detail?.skills??[]).map(s=>({id:s.id,level:s.level})) };
     });
     const societySites = people.siteList().map((site, index) => ({
@@ -3717,20 +3871,47 @@ function frameBody(now: number): void {
       const societyChild: SocietyCitizen = { id:child.id,name:child.name,site:child.site,x:child.x,y:child.y,ageDays:child.ageDays,sex:child.sex,
         motherId:child.motherId,fatherId:child.fatherId,state:child.state,needs:child.needs,race:child.race,surname:child.surname,
         traits:{ambition:child.traits.ambition,cooperation:child.traits.cooperation,sociability:child.traits.sociability,intelligence:child.traits.intelligence,memory:child.traits.memory},
-        knowledge:child.knowledge.summary().map(k=>({id:k.id,level:k.level})),tool:child.tool };
+        knowledge:child.knowledge.summary().map(k=>({id:k.id,level:k.level})),tool:child.tool,weapon:child.weapon,armor:child.armor,rations:child.food+child.bread,
+        skills:(Object.keys(child.skills) as Array<keyof typeof child.skills>).map(id=>({id,level:Math.floor(child.skills[id]/100)})) };
       societyCitizens.push(societyChild);
       return societyChild;
+    },(id,damage) => {
+      const citizen=people.peopleList().find(p=>p.id===id);
+      if(!citizen)return null;
+      const health=Math.max(0,citizen.needs.health-damage);
+      people.setPersonNeeds(id,{health});
+      return health<=0?'fallen':'wounded';
     });
+    // Equip only actual levy members, consuming carried materials or
+    // ingots from their settlement's metal store; no gear is spawned.
+    const militaryState=society.snapshot();
+    for(const kingdom of militaryState.kingdoms)for(const company of kingdom.companies){
+      if(company.target){
+        const formation=[[0,0],[1,0],[0,1],[1,1],[-1,0],[0,-1],[2,0],[0,2]];
+        company.memberIds.forEach((id,index)=>{
+          const member=people.peopleList().find(p=>p.id===id);
+          // Load food only while the soldier is close enough to
+          // their own settlement granary; the stock is consumed.
+          if(member&&member.food+member.bread<2)people.issueMilitaryRations(id,2);
+          const offset=formation[index%formation.length];
+          people.orderPersonTo(id,company.target!.x+offset[0],company.target!.y+offset[1]);
+        });
+      }else{
+        for(const id of company.memberIds)people.clearMilitaryPost(id);
+      }
+    }
+    for(const kingdom of militaryState.kingdoms)for(const id of kingdom.levyIds)people.armCitizen(id);
     // Society save (Valdrin V2): families, kingdoms and life
     // records persist per seed — saveSocietyState is a no-op
     // in testmode, so probes stay deterministic.
     saveSocietyState();
     const newSocietyEvents = society.snapshot().events.slice(previousSocietyEventCount);
     for (const event of newSocietyEvents) {
-      const historyKind = event.kind === 'birth' ? 'population' : event.kind === 'death' ? 'crisis' : event.kind === 'kingdom' ? 'milestone' : 'settlement';
+      const historyKind = event.kind === 'birth' ? 'population' : event.kind === 'death' || event.kind === 'military' ? 'crisis' : event.kind === 'kingdom' ? 'milestone' : 'settlement';
       civilization.recordEvent(day,historyKind,event.title,event.detail);
       socialHistory.recordEvent(day,0,event.title,event.detail,people.peopleList().slice(0,5).map(p=>({id:p.id,name:p.name})));
     }
+    if(libraryPanel&&!libraryPanel.hidden)renderLibraryPanel();
   }
   // Disasters tick on game time too — and stay paused in
   // testmode, so the probe's world stays still until it
@@ -4094,6 +4275,12 @@ function advanceDays(n: number): void {
   families: () => society.snapshot().families,
   kingdoms: () => society.snapshot().kingdoms,
   kingdomAt: (x:number,y:number) => society.territoryAt(x,y,people.siteList()),
+  orderCompany: (companyId:number,x:number,y:number) => society.orderCompany(companyId,x,y),
+  recallCompany: (companyId:number) => society.recallCompany(companyId),
+  orderPersonTo: (id:number,x:number,y:number) => people.orderPersonTo(id,x,y),
+  clearMilitaryPost: (id:number) => people.clearMilitaryPost(id),
+  issueMilitaryRations: (id:number,amount=2) => people.issueMilitaryRations(id,amount),
+  studyFromBook: (personId:number,discoveryId:string,bookSite:number) => people.studyFromBook(personId,discoveryId,bookSite),
   familyOf: (personId:number) => society.familyOf(personId),
   societyHistory: () => society.snapshot().events,
   // Emotional life, personal wants, cultural discoveries, oral rumours and books.
