@@ -21,9 +21,11 @@ if(!['writing','bookmaking'].includes(snap.culture))throw new Error('a community
 if(snap.books.length<1)throw new Error('the community should produce a written history book');
 const book=snap.books[0];
 if(book.pages.length!==6||!book.author||!book.title)throw new Error('books should contain six authored historical pages');
+if(!['fire','farming','stone-cutting','cooking'].every(id=>book.knowledgeIds.includes(id)))throw new Error('written books should reference the real discoveries known when they were written');
 const title=book.title;
 snap.books[0].pages[0]='tampered';
-if(social.snapshot().books[0].pages[0]==='tampered')throw new Error('library snapshots must not mutate the underlying book record');
+snap.books[0].knowledgeIds[0]='tampered';
+if(social.snapshot().books[0].pages[0]==='tampered'||social.snapshot().books[0].knowledgeIds[0]==='tampered')throw new Error('library snapshots must not mutate the underlying book record or its knowledge index');
 const later=social.update(2,citizens,[{title:'A new season',detail:'The weather changed and the people adapted.'}]);
 if(later.books[0].title!==title)throw new Error('recorded books should persist across later social updates');
 console.log('PASS: learned discoveries and events unlock writing and create a real six-page history book');
