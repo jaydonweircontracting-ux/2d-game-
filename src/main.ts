@@ -81,6 +81,8 @@ import { People } from './people';
 import type { PersonState } from './people';
 import { Civilization } from './civilization';
 import { SocialHistory } from './social';
+import { Society } from './society';
+import type { SocietyCitizen } from './society';
 import { Disasters, scheduleForDay, disasterWindDir } from './disasters';
 import { Wildlife, ANIMAL_SPECIES } from './animals';
 import type { AnimalSpecies } from './animals';
@@ -173,6 +175,7 @@ let people = makePeople();
 // People/Farm/Industry remain the authoritative simulation systems.
 const civilization = new Civilization();
 let socialHistory = new SocialHistory();
+let society = new Society(world.seed);
 let civilizationDay = -1;
 
 // — Disasters: rain, tornadoes, volcanoes, tsunamis, fires,
@@ -2853,6 +2856,22 @@ function frame(now: number): void {
         knowledge: detail?.knowledge ?? [],
       };
     }));
+    const societyCitizens: SocietyCitizen[] = people.peopleList().map((p) => {
+      const detail = people.personDetail(p.id);
+      const traits = detail?.traits ?? { ambition:50, cooperation:50, sociability:50, intelligence:50, memory:50 };
+      return { id:p.id,name:p.name,site:p.site,x:p.x,y:p.y,ageDays:p.ageDays,sex:p.sex,motherId:p.motherId,fatherId:p.fatherId,
+        state:p.state,needs:p.needs,traits:{ambition:traits.ambition,cooperation:traits.cooperation,sociability:traits.sociability,intelligence:traits.intelligence,memory:traits.memory} };
+    });
+    const societySites = people.siteList().map((site, index) => ({
+      ...site, population:societyCitizens.filter(p => p.site === index).length,
+    }));
+    society.update(day,societyCitizens,societySites,(motherId,fatherId,birthDay) => {
+      const child = people.birthChild(motherId,fatherId,birthDay);
+      if (!child) return null;
+      return { id:child.id,name:child.name,site:child.site,x:child.x,y:child.y,ageDays:child.ageDays,sex:child.sex,
+        motherId:child.motherId,fatherId:child.fatherId,state:child.state,needs:child.needs,
+        traits:{ambition:child.traits.ambition,cooperation:child.traits.cooperation,sociability:child.traits.sociability,intelligence:child.traits.intelligence,memory:child.traits.memory} };
+    });
   }
   // Disasters tick on game time too — and stay paused in
   // testmode, so the probe's world stays still until it
@@ -2932,6 +2951,7 @@ function advanceDays(n: number): void {
     names = new Names(n, camera.x, camera.y);
     people = makePeople();
     socialHistory = new SocialHistory();
+    society = new Society(n);
     civilizationDay = -1;
     disasters = makeDisasters();
     scheduleWarmup();
@@ -3179,6 +3199,11 @@ function advanceDays(n: number): void {
   // world stays still until it turns them on; normal play has
   // them on from boot. —
   civilization: () => civilization.snapshot(),
+  society: () => society.snapshot(),
+  families: () => society.snapshot().families,
+  kingdoms: () => society.snapshot().kingdoms,
+  familyOf: (personId:number) => society.familyOf(personId),
+  societyHistory: () => society.snapshot().events,
   // Emotional life, personal wants, cultural discoveries, oral rumours and books.
   socialHistory: () => socialHistory.snapshot(),
   personMind: (id: number) => socialHistory.person(id),
