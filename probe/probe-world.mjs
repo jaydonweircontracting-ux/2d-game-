@@ -4475,7 +4475,7 @@ const URL = 'http://localhost:8903/';
   await page.evaluate(() => { window.__lr.setSeed(42); window.__lr.setTime(12 * 60); window.__lr.pause(); window.__lr.setPeopleEnabled(true); window.__lr.setPeopleSpeed(20); window.__lr.setTimeScale(0); });
   await sleep(500);
   let kingdomState = null;
-  for (let i = 0; i < 20; i++) {
+  for (let i = 0; i < 40; i++) {
     await page.evaluate(() => { window.__lr.setTimeScale(0); window.__lr.advanceDays(30); });
     await sleep(600);
     kingdomState = await page.evaluate(() => {
@@ -4519,7 +4519,12 @@ const URL = 'http://localhost:8903/';
     { k0, decreeSet, decreeState, restStates });
 
   // 2 — Regional markets: a glut of grain at a settlement
-  // drops its price.
+  // drops its price. Force a fresh daily update first so the
+  // snapshot lists the CURRENT sites — site indices shift
+  // when people migrate on the clock, and a stale index
+  // points at a settlement nobody lives in any more.
+  await page.evaluate(() => { window.__lr.setTimeScale(0); window.__lr.advanceDays(1); });
+  await sleep(600);
   const marketPick = await page.evaluate(() => {
     const ks = window.__lr.kingdom();
     let best = null;
@@ -4571,12 +4576,19 @@ const URL = 'http://localhost:8903/';
     { taxTarget, taxDay, taxAfter });
 
   // 4 — Faith: a believer spreads the hearth to neighbours.
+  // (people() has no traits — sociability comes from
+  // personDetail.)
   const faithSet = await page.evaluate(() => {
     const ps = window.__lr.people();
     const realm = window.__lr.kingdoms()[0];
     if (!realm) return null;
     const atSite = ps.filter((p) => realm.sites.includes(p.site));
-    const teacher = atSite.find((p) => p.traits.sociability >= 60) ?? atSite[0];
+    let teacher = null;
+    for (const p of atSite) {
+      const d = window.__lr.personDetail(p.id);
+      if (d && (d.traits?.sociability ?? 0) >= 60) { teacher = p; break; }
+    }
+    teacher = teacher ?? atSite[0];
     if (!teacher) return null;
     window.__lr.forceFaith(teacher.id, 'hearth');
     return { teacher: teacher.id, site: teacher.site };
@@ -4593,8 +4605,10 @@ const URL = 'http://localhost:8903/';
     !!faithSet && (faithAfter?.hearth ?? 0) >= 2 && (faithAfter?.card ?? '').includes('hearth'),
     { faithSet, faithAfter });
 
-  // 5a — Raids: a forced band marches and strikes.
-  const raidSite = k0?.sites[0] ?? 0;
+  // 5a — Raids: a forced band marches and strikes. Re-read
+  // the realm's sites fresh — the indices shifted when people
+  // migrated during the decree clock-run.
+  const raidSite = await page.evaluate(() => window.__lr.kingdoms()[0]?.sites[0] ?? 0);
   const raid = await page.evaluate((site) => window.__lr.forceRaid(site), raidSite);
   await page.evaluate(() => { window.__lr.setTimeScale(0); window.__lr.advanceDays(3); });
   await sleep(600);
@@ -4656,10 +4670,13 @@ const URL = 'http://localhost:8903/';
     !!burialTarget && burialAfter?.burial === 'grove' && (burialAfter?.fertility ?? 0) >= (burialTarget?.fertility ?? 0) + 0.1 && !!burialAfter?.event,
     { burialTarget, burialAfter });
 
-  // 7 — Justice: a hungry thief is caught and judged.
+  // 7 — Justice: a hungry thief is caught and judged. Pick
+  // a low-ambition candidate so the crime is theft (jailed),
+  // not murder (executed before the jail can be read).
   const crimeTarget = await page.evaluate(() => {
     const ps = window.__lr.people();
     const cand = ps.find((p) => p.ageDays >= 18 * 120
+      && (window.__lr.personDetail(p.id)?.traits?.ambition ?? 99) <= 70
       && ps.some((q) => q.id !== p.id && q.site === p.site && q.food > 0
         && Math.max(Math.abs(q.x - p.x), Math.abs(q.y - p.y)) <= 3));
     if (!cand) return null;
