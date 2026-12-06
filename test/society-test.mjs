@@ -48,6 +48,29 @@ function run(seed){
   if(!society.snapshot().kingdoms.some(k=>k.succession.length>1))throw new Error('succession history should retain the new ruler');
   return snap;
 }
+function runConflict(seed){
+  const society=new Society(seed);
+  let nextId=5000,damageCalls=0;
+  const people=Array.from({length:36},(_,i)=>({
+    id:i,name:`Guard${i}`,site:i<18?0:1,x:i<18?0:250,y:0,ageDays:25*120,sex:i%2===0?'female':'male',
+    motherId:null,fatherId:null,state:'idle',needs:{hunger:20,thirst:70,energy:80,warmth:80,health:100},
+    traits:{...traits},tool:'iron',weapon:'bronze-spear',armor:'bronze-mail',knowledge:[],
+  }));
+  const settlements=[{x:0,y:0,name:'Border North',population:18},{x:250,y:0,name:'Border South',population:18}];
+  for(let day=1;day<=1800;day++){
+    society.update(day,people,settlements,()=>null,(id,damage)=>{
+      const p=people.find(q=>q.id===id);if(!p)return null;
+      damageCalls++;p.needs.health=Math.max(0,p.needs.health-damage);
+      return p.needs.health===0?'fallen':'wounded';
+    });
+  }
+  const snap=society.snapshot();
+  if(snap.kingdoms.length!==2)throw new Error('nearby independent settlements should remain separate realms');
+  if(!snap.events.some(e=>e.title.includes('border battle')))throw new Error('persistent border tension should eventually produce a real battle');
+  if(damageCalls===0)throw new Error('border battles must apply injuries to actual citizen IDs');
+  return {snap,damageCalls};
+}
+const conflict=runConflict(9152);
 const a=run(7788),b=run(7788);
 if(JSON.stringify(a)!==JSON.stringify(b))throw new Error('same seed and day sequence must produce identical family and kingdom histories');
 console.log('PASS: compatible adults form persistent family lineages');
@@ -60,3 +83,4 @@ console.log('PASS: weapon and armour counts reflect real equipment on levy membe
 console.log('PASS: ruling-family succession is recorded when a leader dies');
 console.log('PASS: family deaths are retained without double-counting');
 console.log('PASS: same seed and daily inputs produce identical society history');
+console.log('PASS: nearby independent kingdoms develop border wars and battles injure actual levy members');
