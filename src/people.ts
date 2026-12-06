@@ -152,6 +152,11 @@ export interface OreCarried {
 export interface Person {
   id: number;
   name: string;
+  ageDays: number;
+  lifespanDays: number;
+  sex: 'female' | 'male';
+  motherId: number | null;
+  fatherId: number | null;
   /** Tile the person is standing on (integer). */
   x: number;
   y: number;
@@ -296,7 +301,7 @@ const FIRST_NAMES = [
 const TUNICS = ['#b8442e', '#2e5fb8', '#3f7d2c', '#c79a2e', '#7a4a21', '#6b3fa0', '#c96a1e', '#2e8a8a'];
 
 export const PEOPLE_START = 12;
-export const PEOPLE_MAX = 36;
+export const PEOPLE_MAX = 120;
 export const HUTS_PER_SITE = 4;
 export const HUT_WOOD = 5;
 export const HOME_RADIUS = 12;
@@ -486,6 +491,11 @@ export class People {
     const p: Person = {
       id,
       name: FIRST_NAMES[Math.floor(mulberry32(this.seed ^ (id * 2654435761))() * FIRST_NAMES.length) % FIRST_NAMES.length],
+      ageDays: (18 + Math.floor(mulberry32(this.seed ^ (id * 7919 + 11))() * 24)) * 120,
+      lifespanDays: (70 + Math.floor(mulberry32(this.seed ^ (id * 104729 + 19))() * 21)) * 120,
+      sex: mulberry32(this.seed ^ (id * 65537 + 31))() < 0.5 ? 'female' : 'male',
+      motherId: null,
+      fatherId: null,
       x: spot.x,
       y: spot.y,
       prevX: spot.x,
@@ -542,6 +552,42 @@ export class People {
     };
     this.people.push(p);
     return p;
+  }
+
+  /** Add a child to an existing household. Family pairing and birth timing are
+   * decided by Society; this method creates the real, inspectable world person. */
+  birthChild(motherId: number, fatherId: number, day: number): Person | null {
+    if (this.people.length >= PEOPLE_MAX) return null;
+    const mother = this.people.find(p => p.id === motherId);
+    const father = this.people.find(p => p.id === fatherId);
+    if (!mother || !father || mother.site !== father.site || mother.sex !== 'female' || father.sex !== 'male') return null;
+    const child = this.spawnPerson({ x: mother.homeX, y: mother.homeY }, mother.site);
+    if (!child) return null;
+    child.ageDays = 0;
+    const lifespanMutation = (mulberry32(this.seed ^ (child.id * 104729 + 19))() - 0.5) * 10 * 120;
+    child.lifespanDays = Math.max(60 * 120, Math.min(100 * 120, Math.round((mother.lifespanDays + father.lifespanDays) / 2 + lifespanMutation)));
+    child.sex = mulberry32(this.seed ^ (child.id * 65537 + 31))() < 0.5 ? 'female' : 'male';
+    const traitKeys: Array<keyof Traits> = ['curiosity','intelligence','creativity','memory','strength','sociability','cooperation','caution','ambition'];
+    const inheritedTraits = { ...child.traits };
+    for (let i = 0; i < traitKeys.length; i++) {
+      const trait = traitKeys[i];
+      const mutation = (mulberry32(this.seed ^ (child.id * 8191 + i * 131))() - 0.5) * 14;
+      inheritedTraits[trait] = Math.max(0, Math.min(100, Math.round((mother.traits[trait] + father.traits[trait]) / 2 + mutation)));
+    }
+    child.traits = inheritedTraits;
+    const inheritanceRng = mulberry32(this.seed ^ (child.id * 32452843 + 97));
+    child.knowledge.inheritFrom([mother.knowledge, father.knowledge], child.traits.memory, inheritanceRng);
+    child.motherId = motherId;
+    child.fatherId = fatherId;
+    child.x = mother.x + (child.id % 2 ? 1 : -1);
+    child.y = mother.y;
+    child.prevX = child.x; child.prevY = child.y; child.rx = child.x; child.ry = child.y;
+    child.homeX = mother.homeX; child.homeY = mother.homeY;
+    child.site = mother.site;
+    child.state = 'idle'; child.path = []; child.pathI = 0; child.target = null;
+    child.needs = { hunger: 80, thirst: 80, energy: 90, warmth: 85, health: 100 };
+    child.tool = 'none'; child.pick = 'none'; child.carried = 0; child.food = 0;
+    return child;
   }
 
   /** A person's own doorstep: a random walkable tile within
@@ -693,8 +739,30 @@ export class People {
     if (!this.enabled) return;
     this.minutesOfDay = minutesOfDay;
     if (day !== this.lastDay) {
+      const elapsed = Math.max(1, day - this.lastDay);
       this.lastDay = day;
       this.decayTrails();
+      for (const p of this.people) {
+        p.ageDays += elapsed;
+        if (p.ageDays >= p.lifespanDays) p.needs.health = 0;
+        if (p.ageDays < 16 * 120) {
+          const caregiver = (p.motherId !== null ? this.people.find(q => q.id === p.motherId) : null)
+            ?? (p.fatherId !== null ? this.people.find(q => q.id === p.fatherId) : null);
+          if (caregiver) {
+            p.needs.hunger = Math.min(85, p.needs.hunger + 0.8 * elapsed);
+            p.needs.thirst = Math.min(85, p.needs.thirst + 0.8 * elapsed);
+            p.needs.warmth = Math.min(90, p.needs.warmth + 0.5 * elapsed);
+            if (Math.hypot(p.x - caregiver.x, p.y - caregiver.y) > 5) {
+              p.x = caregiver.x + (p.id % 2 ? 1 : -1); p.y = caregiver.y;
+              p.prevX = p.x; p.prevY = p.y; p.rx = p.x; p.ry = p.y;
+            }
+          } else {
+            p.needs.hunger = Math.max(0, p.needs.hunger - 0.8 * elapsed);
+            p.needs.thirst = Math.max(0, p.needs.thirst - 0.8 * elapsed);
+          }
+          if (p.ageDays >= 16 * 120) { p.state = 'idle'; p.timer = STEP_MINUTES; }
+        }
+      }
     }
     // Campfires burn on game time: 1 fuel per game-hour while
     // lit, even if nobody is standing by them.
@@ -734,6 +802,7 @@ export class People {
     this.nameSettlements(day);
     if (gameMinutesPerSecond <= 0) return;
     for (const p of this.people) {
+      if (p.ageDays < 16 * 120) continue;
       p.timer += dt * gameMinutesPerSecond;
       const interval = this.stepInterval(p);
       if (p.timer >= interval) {
@@ -3161,8 +3230,8 @@ export class People {
   /** Render list: the gliding render positions (rx/ry) for
    * the live pass, y-sorted by the caller like the plants.
    * bob drives the continuous leg swing. */
-  renderList(): Array<{ x: number; y: number; facingX: number; tunic: string; name: string; state: PersonState; bob: number }> {
-    const out: Array<{ x: number; y: number; facingX: number; tunic: string; name: string; state: PersonState; bob: number }> = [];
+  renderList(): Array<{ x: number; y: number; facingX: number; tunic: string; name: string; state: PersonState; bob: number; ageDays: number; sex: 'female' | 'male' }> {
+    const out: Array<{ x: number; y: number; facingX: number; tunic: string; name: string; state: PersonState; bob: number; ageDays: number; sex: 'female' | 'male' }> = [];
     for (const p of this.people) {
       out.push({
         x: p.rx,
@@ -3172,6 +3241,8 @@ export class People {
         name: p.name,
         state: p.state,
         bob: p.bob,
+        ageDays: p.ageDays,
+        sex: p.sex,
       });
     }
     return out;
@@ -3194,10 +3265,15 @@ export class People {
     return this.wander(p);
   }
 
-  peopleList(): Array<{ id: number; name: string; x: number; y: number; state: PersonState; carried: number; homeX: number; homeY: number; site: number; food: number; grain: number; flour: number; bread: number; seeds: { wheat: number; barley: number }; tool: Tool; pick: Pick; ore: OreCarried; stone: number; profession: string; needs: Needs }> {
+  peopleList(): Array<{ id: number; name: string; ageDays: number; lifespanDays: number; sex: 'female' | 'male'; motherId: number | null; fatherId: number | null; x: number; y: number; state: PersonState; carried: number; homeX: number; homeY: number; site: number; food: number; grain: number; flour: number; bread: number; seeds: { wheat: number; barley: number }; tool: Tool; pick: Pick; ore: OreCarried; stone: number; profession: string; needs: Needs }> {
     return this.people.map((p) => ({
       id: p.id,
       name: p.name,
+      ageDays: p.ageDays,
+      lifespanDays: p.lifespanDays,
+      sex: p.sex,
+      motherId: p.motherId,
+      fatherId: p.fatherId,
       x: p.x,
       y: p.y,
       state: p.state,
@@ -3296,6 +3372,11 @@ export class People {
   personDetail(id: number): {
     id: number;
     name: string;
+    ageDays: number;
+    lifespanDays: number;
+    sex: 'female' | 'male';
+    motherId: number | null;
+    fatherId: number | null;
     x: number;
     y: number;
     state: PersonState;
@@ -3335,6 +3416,11 @@ export class People {
     return {
       id: p.id,
       name: p.name,
+      ageDays: p.ageDays,
+      lifespanDays: p.lifespanDays,
+      sex: p.sex,
+      motherId: p.motherId,
+      fatherId: p.fatherId,
       x: p.x,
       y: p.y,
       state: p.state,

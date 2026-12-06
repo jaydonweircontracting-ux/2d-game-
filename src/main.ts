@@ -1,15 +1,11 @@
-// The Long Run — the world only. A seeded, chunk-based 2D land
-// on a canvas: elevation with hills, mountains and plateaus,
-// rivers with tributaries flowing to sea and lake, biomes driven
-// by temperature/rainfall/humidity, ore veins and rock layers
-// under every tile, tree species per biome, and seasons that
-// shift the palette — plus a living layer on top (src/sim.ts):
-// plants that grow, spread and die, soil that wets and dries,
-// rain, and deposits that hold ore and can be mined out. Drag
-// (or WASD/arrows) to pan the view. The circular minimap shows
-// the land around the view; the Map button opens the world map
-// of every chunk generated so far. No character, no NPCs, no
-// gameplay yet — this pass is the land, and getting it right.
+// The Long Run — a seeded 2D living-world civilization sandbox.
+// Procedural terrain, rivers, biomes, geology, elements, seasons,
+// plants, soil, weather and disasters form the natural world.
+// Named people have needs, traits, knowledge, jobs, tools, farms,
+// families, children and ageing. Wildlife has individual needs and
+// food-web behaviour. Settlements can develop into kingdoms with
+// leaders, territory and diplomacy. The simulation is day-stepped;
+// the map and minimap show the world as it changes.
 import {
   World,
   TILE,
@@ -89,7 +85,13 @@ import {
   torchSites,
 } from './valdrin';
 import type { ShipRoute, Bridge } from './valdrin';
+import { Civilization } from './civilization';
+import { SocialHistory } from './social';
+import { Society } from './society';
+import type { SocietyCitizen } from './society';
 import { Disasters, scheduleForDay, disasterWindDir } from './disasters';
+import { Wildlife, ANIMAL_SPECIES } from './animals';
+import type { AnimalSpecies } from './animals';
 import type { DisasterEnv, DisasterKind, StormCell } from './disasters';
 
 // Seasons: 0 spring, 1 summer, 2 autumn, 3 winter. The palette
@@ -129,6 +131,18 @@ let world = new World(seedFromUrl() ?? Math.floor(Math.random() * 2147483647));
 // water and deposits, ticked one game-day at a time.
 let sim = new Sim(world.seed);
 let camera = world.startCenter();
+function makeWildlife(): Wildlife {
+  return new Wildlife(world.seed, {
+    terrainAt: (x, y) => world.tileAt(x, y),
+    biomeAt: (x, y) => biomeAt(x, y, world.seed),
+    temperatureAt: (x, y) => temperatureAt(x, y, world.seed),
+    plantAt: (x, y) => sim.plantAt(x, y),
+  }, camera.x, camera.y);
+}
+let wildlife = makeWildlife();
+let wildlifeVisible = true;
+let activeAnimalSpawn: AnimalSpecies | null = null;
+const wildlifeCountsEl = document.getElementById('wildlife-counts') as HTMLDivElement | null;
 // Place-names: seeded, deterministic — continents, areas and
 // chunks, from the same seed as the world.
 let names = new Names(world.seed, camera.x, camera.y);
@@ -137,6 +151,7 @@ let names = new Names(world.seed, camera.x, camera.y);
 // paths they walk wear into dirt. Paused in testmode so the
 // probe's world stays still until it turns them on.
 const testMode = new URLSearchParams(location.search).get('testmode') === '1';
+wildlifeVisible = !testMode;
 function makePeople(): People {
   const start = world.startCenter();
   const pp = new People(world.seed, {
@@ -162,6 +177,12 @@ function makePeople(): People {
   return pp;
 }
 let people = makePeople();
+// Settlement-scale census, civic milestones and chronological history.
+// People/Farm/Industry remain the authoritative simulation systems.
+const civilization = new Civilization();
+let socialHistory = new SocialHistory();
+let society = new Society(world.seed);
+let civilizationDay = -1;
 
 // — Disasters: rain, tornadoes, volcanoes, tsunamis, fires,
 // mudslides and quakes, on a deterministic schedule from the
@@ -195,12 +216,100 @@ function makeDisasters(): Disasters {
     lavaAt: (x, y) => world.lavaAt(x, y),
     removeHutAt: (x, y) => people.removeHutAt(x, y),
     huts: () => people.hutsList().map((h) => ({ x: h.x, y: h.y })),
-    onEvent: (_kind, text) => showEventToast(text),
+    onEvent: (kind, text) => {
+      showEventToast(text);
+      socialHistory.recordEvent(day, 0, `Natural event: ${kind}`, text, people.peopleList().slice(0, 5).map(p => ({ id: p.id, name: p.name })));
+    },
     invalidateGround: (x, y) =>
       ground.invalidateChunk(Math.floor(x / CHUNK_TILES), Math.floor(y / CHUNK_TILES)),
   });
 }
 let disasters = makeDisasters();
+let activeGodPower: 'rain' | 'fire' | 'tornado' | 'volcano' | 'tsunami' | 'quake' | 'mudslide' | null = null;
+const godToolsPanel = document.getElementById('god-tools-panel') as HTMLDivElement | null;
+const societyPanel = document.getElementById('society-panel') as HTMLElement | null;
+const societyReadout = document.getElementById('society-readout') as HTMLPreElement | null;
+document.getElementById('society-btn')?.addEventListener('click', () => {
+  if (societyPanel) societyPanel.hidden = !societyPanel.hidden;
+  renderSocietyPanel();
+});
+document.getElementById('society-close')?.addEventListener('click', () => {
+  if (societyPanel) societyPanel.hidden = true;
+});
+function renderSocietyPanel(): void {
+  if (!societyReadout) return;
+  const snapshot = society.snapshot();
+  const lines = [
+    `Day ${day} · ${snapshot.population} family members · ${snapshot.births} births · ${snapshot.deaths} deaths`,
+    '',
+    `FAMILIES (${snapshot.families.length})`,
+    ...snapshot.families.slice(0, 12).map(f => {
+      const living = f.members.filter(m => m.alive);
+      const children = living.filter(m => m.role === 'child');
+      return `• ${f.name} — ${living.length} living, ${children.length} children · Site ${f.site + 1}`;
+    }),
+    '',
+    `KINGDOMS (${snapshot.kingdoms.length})`,
+    ...(snapshot.kingdoms.length ? snapshot.kingdoms.map(k =>
+      `• ${k.name} — ${k.population} people · ${k.government} · Leader: ${k.leaderName} · ${k.sites.length} settlements · stability ${k.stability}%\n  Culture: ${k.culture} · Territory: ${k.territorySites.length} sites · Citizen levy: ${k.army} · strength ${k.armyStrength.toFixed(1)} · wars won/lost ${k.warsWon}/${k.warsLost}\n  Levy members: ${people.peopleList().filter(p=>k.levyIds.includes(p.id)).map(p=>p.name).join(', ')||'none'}\n  Succession: ${k.succession.join(' → ')}`
+      + (k.relations.length ? `\n  ${k.relations.map(r => `Realm ${r.kingdomId}: ${r.status} (${r.score})`).join(' · ')}` : '')
+    ) : ['No kingdom has formed yet. Settlements need a stable population of at least 18.']),
+    '',
+    'RECENT FAMILY & KINGDOM HISTORY',
+    ...snapshot.events.slice(-6).reverse().map(e => `Day ${e.day}: ${e.title} — ${e.detail}`),
+  ];
+  societyReadout.textContent = lines.join('\n');
+}
+document.getElementById('god-tools-btn')?.addEventListener('click', () => {
+  if (godToolsPanel) godToolsPanel.hidden = !godToolsPanel.hidden;
+});
+document.querySelectorAll<HTMLButtonElement>('[data-god-power]').forEach((button) => {
+  button.addEventListener('click', () => {
+    activeAnimalSpawn = null;
+    document.querySelectorAll('[data-animal-spawn]').forEach((el) => el.classList.remove('active'));
+    const power = button.dataset.godPower as typeof activeGodPower;
+    activeGodPower = activeGodPower === power ? null : power;
+    document.querySelectorAll('[data-god-power]').forEach((el) => el.classList.toggle('active', (el as HTMLButtonElement).dataset.godPower === activeGodPower));
+    showEventToast(activeGodPower ? `Choose a place to use ${activeGodPower}` : 'God tool deselected');
+  });
+});
+document.querySelectorAll<HTMLButtonElement>('[data-animal-spawn]').forEach((button) => {
+  button.addEventListener('click', () => {
+    activeGodPower = null;
+    document.querySelectorAll('[data-god-power]').forEach((el) => el.classList.remove('active'));
+    const species = button.dataset.animalSpawn as AnimalSpecies;
+    activeAnimalSpawn = activeAnimalSpawn === species ? null : species;
+    document.querySelectorAll('[data-animal-spawn]').forEach((el) => el.classList.toggle('active', (el as HTMLButtonElement).dataset.animalSpawn === activeAnimalSpawn));
+    showEventToast(activeAnimalSpawn ? `Tap land or water to spawn ${activeAnimalSpawn}` : 'Creature placement cancelled');
+  });
+});
+function useGodPowerAt(clientX: number, clientY: number): boolean {
+  if ((!activeGodPower && !activeAnimalSpawn) || zoom < PLANET_ZOOM) return false;
+  const rect = gameCanvas.getBoundingClientRect();
+  const sx = (clientX - rect.left) * (viewW / rect.width);
+  const sy = (clientY - rect.top) * (viewH / rect.height);
+  const x = Math.floor(camera.x + (sx - viewW / 2) / (TILE * zoom));
+  const y = Math.floor(camera.y + (sy - viewH / 2) / (TILE * zoom));
+  if (activeAnimalSpawn) {
+    const created = wildlife.spawn(activeAnimalSpawn, x, y);
+    showEventToast(created ? `Spawned ${activeAnimalSpawn} at ${x}, ${y}` : `${activeAnimalSpawn} cannot live on this terrain`);
+    return true;
+  }
+  let result = true;
+  switch (activeGodPower) {
+    case 'rain': disasters.forceRain(x, y); break;
+    case 'fire': result = disasters.forceFire(x, y) !== null; break;
+    case 'tornado': disasters.forceTornado(x, y, minutesOfDay); break;
+    case 'volcano': disasters.forceEruption(x, y); break;
+    case 'tsunami': result = disasters.forceTsunami(x, y) !== null; break;
+    case 'quake': disasters.forceQuake(x, y); break;
+    case 'mudslide': result = disasters.forceMudslide(x, y) !== null; break;
+  }
+  if (!result) showEventToast(`No suitable terrain nearby for ${activeGodPower}`);
+  else showEventToast(`${activeGodPower} unleashed at ${x}, ${y}`);
+  return true;
+}
+
 
 // — Valdrin V1 placements: ships, bridges, piers, windmills,
 // stalls and torches are pure functions of the world, the
@@ -476,7 +585,9 @@ function endPointer(e: PointerEvent): void {
   pointers.delete(e.pointerId);
   if (pointers.size < 2) pinchDist = 0;
   if (pointers.size === 0) dragging = false;
-  if (wasLast && !dragMoved) planetTap(e.clientX, e.clientY);
+  if (wasLast && !dragMoved) {
+    if (!useGodPowerAt(e.clientX, e.clientY)) planetTap(e.clientX, e.clientY);
+  }
   // A flick on the planet keeps it spinning: the release
   // velocity is the camera's movement over the drag's last
   // 250ms, capped so a wild flick stays sane. Flat view
@@ -552,7 +663,7 @@ interface DrawFigure {
   granary: boolean;
   /** Drawn mirrored when true (hut sprite is asymmetric). */
   flip: boolean;
-  person: { facingX: number; tunic: string; bob: number } | null;
+  person: { facingX: number; tunic: string; bob: number; ageDays: number } | null;
   /** A campfire: drawn procedurally (stone ring, logs, a
    * flickering flame) so it can animate with the clock. */
   fire: { id: number; lit: boolean; fuel: number } | null;
@@ -590,8 +701,9 @@ interface DrawFigure {
 
 /** One person, drawn as a ~10px blocky figure (single-colour
  * tunic, like the video's people), feet at (baseX, baseY). */
-function drawPersonFigure(baseX: number, baseY: number, person: { facingX: number; tunic: string; bob: number }, zoom: number): void {
-  const z = zoom;
+function drawPersonFigure(baseX: number, baseY: number, person: { facingX: number; tunic: string; bob: number; ageDays: number }, zoom: number): void {
+  const lifeScale = person.ageDays < 16 * 120 ? 0.62 : person.ageDays < 21 * 120 ? 0.84 : 1;
+  const z = zoom * lifeScale;
   // Legs: two dark rects, swinging continuously with the
   // distance walked (one full swing per tile) — no discrete
   // flip, so the walk reads as a walk, not a flash.
@@ -1360,7 +1472,7 @@ function drawMain(): void {
     }
     for (const r of people.renderList()) {
       if (r.x < x0 - 1 || r.x > x1 + 1 || r.y < y0 - 1 || r.y > y1 + 1) continue;
-      figures.push({ baseX: ox + (r.x + 0.5) * s, baseY: oy + (r.y + 1) * s, hut: false, granary: false, flip: false, person: { facingX: r.facingX, tunic: r.tunic, bob: r.bob }, fire: null, furnace: null, sturdy: false, shadowRx: 4 });
+      figures.push({ baseX: ox + (r.x + 0.5) * s, baseY: oy + (r.y + 1) * s, hut: false, granary: false, flip: false, person: { facingX: r.facingX, tunic: r.tunic, bob: r.bob, ageDays: r.ageDays }, fire: null, furnace: null, sturdy: false, shadowRx: 4 });
     }
   }
 
@@ -1717,6 +1829,38 @@ function drawMain(): void {
     gameCtx.restore();
   }
   while (fi < figures.length) drawFigure(figures[fi++]);
+
+  // Individual wildlife is rendered as small, readable pixel creatures.
+  // It shares world coordinates with plants and people and is hidden on the planet overview.
+  if (wildlifeVisible && zoom >= PLANET_ZOOM) {
+    for (const a of wildlife.list()) {
+      if (a.x < x0 || a.x > x1 || a.y < y0 || a.y > y1) continue;
+      const info = ANIMAL_SPECIES[a.species];
+      const ax = ox + (a.x + 0.5) * s;
+      const ay = oy + (a.y + 0.72) * s;
+      const r = Math.max(1.1, info.size * 4.2 * zoom);
+      gameCtx.save();
+      gameCtx.translate(ax, ay);
+      gameCtx.fillStyle = info.color;
+      if (a.species === 'fish') {
+        gameCtx.beginPath(); gameCtx.ellipse(0, 0, r * 1.45, r * 0.65, 0, 0, Math.PI * 2); gameCtx.fill();
+        gameCtx.beginPath(); gameCtx.moveTo(-r, 0); gameCtx.lineTo(-r * 1.8, -r * 0.8); gameCtx.lineTo(-r * 1.8, r * 0.8); gameCtx.closePath(); gameCtx.fill();
+      } else if (a.species === 'bird') {
+        gameCtx.beginPath(); gameCtx.ellipse(0, 0, r, r * 0.58, 0, 0, Math.PI * 2); gameCtx.fill();
+        gameCtx.beginPath(); gameCtx.moveTo(r * 0.5, -r * 0.1); gameCtx.lineTo(r * 1.6, -r * 0.5); gameCtx.lineTo(r * 1.1, r * 0.35); gameCtx.closePath(); gameCtx.fill();
+      } else if (a.species === 'insect') {
+        gameCtx.fillRect(-r, -r * 0.5, r * 2, r);
+        gameCtx.strokeStyle = '#403b22'; gameCtx.lineWidth = Math.max(0.6, zoom * 0.7);
+        gameCtx.beginPath(); gameCtx.moveTo(-r * 0.4, 0); gameCtx.lineTo(-r, r); gameCtx.moveTo(r * 0.4, 0); gameCtx.lineTo(r, r); gameCtx.stroke();
+      } else {
+        gameCtx.beginPath(); gameCtx.ellipse(0, 0, r * 1.35, r * 0.75, 0, 0, Math.PI * 2); gameCtx.fill();
+        gameCtx.beginPath(); gameCtx.arc(r * 0.95, -r * 0.22, r * 0.52, 0, Math.PI * 2); gameCtx.fill();
+        gameCtx.strokeStyle = '#35291f'; gameCtx.lineWidth = Math.max(0.7, zoom * 0.8);
+        gameCtx.beginPath(); gameCtx.moveTo(-r * 0.6, r * 0.3); gameCtx.lineTo(-r * 0.8, r); gameCtx.moveTo(r * 0.25, r * 0.3); gameCtx.lineTo(r * 0.35, r); gameCtx.stroke();
+      }
+      gameCtx.restore();
+    }
+  }
 
   // Fruit on fruiting trees, drawn over the canopies.
   for (const d of fruitDots) {
@@ -2497,6 +2641,71 @@ function drawMap(): void {
     mapCtx.fillStyle = `rgba(6, 10, 32, ${mapDark.toFixed(3)})`;
     mapCtx.fillRect(0, 0, tiles * scale, tiles * scale);
   }
+  // Political territory: translucent owned land with crisp borders.
+  // Ownership is a nearest-settlement influence field, constrained by each
+  // kingdom's current territory radius. This is a real tile overlay, not only
+  // decorative rings around settlement centres.
+  const territoryColors = ['#ffd166','#7bdff2','#b2f7ef','#f7aef8','#caffbf','#ffadad'];
+  const societySnapshot = society.snapshot();
+  const knownSites = people.siteList();
+  const territoryOwners = new Int32Array(tiles * tiles);
+  territoryOwners.fill(-1);
+  mapCtx.save();
+  mapCtx.globalAlpha = 0.18;
+  for (let ty = 0; ty < tiles; ty++) {
+    for (let tx = 0; tx < tiles; tx++) {
+      const kingdomId = society.territoryAt(ox + tx + 0.5, oy + ty + 0.5, knownSites);
+      if (kingdomId === null) continue;
+      const ownerIndex = societySnapshot.kingdoms.findIndex(k => k.id === kingdomId);
+      if (ownerIndex < 0) continue;
+      territoryOwners[ty * tiles + tx] = ownerIndex;
+      mapCtx.fillStyle = territoryColors[ownerIndex % territoryColors.length];
+      mapCtx.fillRect(tx * scale, ty * scale, scale, scale);
+    }
+  }
+  mapCtx.restore();
+  // Draw the actual border where an owned tile meets another realm or
+  // unclaimed land. The dashed settlement rings remain as local influence cues.
+  mapCtx.save();
+  mapCtx.lineWidth = Math.max(1, scale * 0.7);
+  mapCtx.setLineDash([]);
+  for (let ownerIndex = 0; ownerIndex < societySnapshot.kingdoms.length; ownerIndex++) {
+    mapCtx.strokeStyle = territoryColors[ownerIndex % territoryColors.length];
+    mapCtx.beginPath();
+    for (let ty = 0; ty < tiles; ty++) {
+      for (let tx = 0; tx < tiles; tx++) {
+        if (territoryOwners[ty * tiles + tx] !== ownerIndex) continue;
+        const left = tx > 0 ? territoryOwners[ty * tiles + tx - 1] : -1;
+        const right = tx + 1 < tiles ? territoryOwners[ty * tiles + tx + 1] : -1;
+        const up = ty > 0 ? territoryOwners[(ty - 1) * tiles + tx] : -1;
+        const down = ty + 1 < tiles ? territoryOwners[(ty + 1) * tiles + tx] : -1;
+        if (left !== ownerIndex) { mapCtx.moveTo(tx * scale, ty * scale); mapCtx.lineTo(tx * scale, (ty + 1) * scale); }
+        if (right !== ownerIndex) { mapCtx.moveTo((tx + 1) * scale, ty * scale); mapCtx.lineTo((tx + 1) * scale, (ty + 1) * scale); }
+        if (up !== ownerIndex) { mapCtx.moveTo(tx * scale, ty * scale); mapCtx.lineTo((tx + 1) * scale, ty * scale); }
+        if (down !== ownerIndex) { mapCtx.moveTo(tx * scale, (ty + 1) * scale); mapCtx.lineTo((tx + 1) * scale, (ty + 1) * scale); }
+      }
+    }
+    mapCtx.stroke();
+  }
+  mapCtx.restore();
+  for (const kingdom of societySnapshot.kingdoms) {
+    mapCtx.save();
+    mapCtx.strokeStyle = territoryColors[(kingdom.id - 1) % territoryColors.length];
+    mapCtx.lineWidth = Math.max(1.5, scale * 0.55);
+    mapCtx.setLineDash([Math.max(3, scale * 2), Math.max(2, scale * 1.2)]);
+    for (const siteId of kingdom.sites) {
+      const site = knownSites[siteId];
+      if (!site) continue;
+      const cx = (site.x - ox + 0.5) * scale;
+      const cy = (site.y - oy + 0.5) * scale;
+      mapCtx.beginPath();
+      mapCtx.arc(cx, cy, kingdom.territoryRadius * scale, 0, Math.PI * 2);
+      mapCtx.stroke();
+    }
+    mapCtx.restore();
+    const capital = knownSites[kingdom.capitalSite];
+    if (capital) chip(kingdom.name, (capital.x - ox) * scale, (capital.y - oy - 5) * scale, 'bold 10px Georgia, serif');
+  }
   // Settlements that have been named show their name too —
   // drawn BEFORE the huts, so a hut dot never hides under
   // the settlement's own name chip.
@@ -3061,6 +3270,7 @@ const personNameEl = document.getElementById('person-name') as HTMLHeadingElemen
 const personStateEl = document.getElementById('person-state') as HTMLDivElement;
 const personNeedsEl = document.getElementById('person-needs') as HTMLDivElement;
 const personTraitsEl = document.getElementById('person-traits') as HTMLDivElement;
+const personMindEl = document.getElementById('person-mind') as HTMLDivElement;
 const personKnowEl = document.getElementById('person-know') as HTMLDivElement;
 document.getElementById('person-close')?.addEventListener('click', () => {
   personCard.hidden = true;
@@ -3077,7 +3287,11 @@ function showPersonCard(id: number): void {
   const pickName = d.pick === 'none' ? 'no pick' : `${d.pick} pick`;
   const oreBits = [`Cu ${d.ore.copper}`, `Sn ${d.ore.tin}`, `Fe ${d.ore.iron}`, `C ${d.ore.coal}`].filter((b) => !b.endsWith(' 0')).join(' ');
   personNameEl.textContent = `${d.name} — ${d.state} · 👷 ${d.profession}`;
-  personStateEl.textContent = `🏡 ${d.siteName ?? `Site ${d.site + 1}`} · 🪵 ${d.carried} wood · 🍎 ${d.food} food · 🌾 ${d.grain} grain · 🍞 ${d.bread} bread · 🌱 ${d.seeds.wheat + d.seeds.barley} seeds · 🔧 ${toolName} · ⛏️ ${pickName}${d.stone > 0 ? ` · 🪨 ${d.stone} stone` : ''}${oreBits ? ` · ⛏️ ${oreBits}` : ''}`;
+  const ageYears = Math.floor(d.ageDays / 120);
+  const lifeStage = ageYears < 2 ? 'infant' : ageYears < 13 ? 'child' : ageYears < 18 ? 'teenager' : ageYears < 60 ? 'adult' : 'elder';
+  const family = society.familyOf(id);
+  const parentNames = people.peopleList().filter(p => p.id === d.motherId || p.id === d.fatherId).map(p => p.name);
+  personStateEl.textContent = `👤 ${ageYears}-year-old ${lifeStage} · ${d.sex} · 👪 ${family?.name ?? 'No family record'}${parentNames.length ? ` · Parents: ${parentNames.join(' & ')}` : ''} · 🏡 ${d.siteName ?? `Site ${d.site + 1}`} · 🪵 ${d.carried} wood · 🍎 ${d.food} food · 🌾 ${d.grain} grain · 🍞 ${d.bread} bread · 🌱 ${d.seeds.wheat + d.seeds.barley} seeds · 🔧 ${toolName} · ⛏️ ${pickName}${d.stone > 0 ? ` · 🪨 ${d.stone} stone` : ''}${oreBits ? ` · ⛏️ ${oreBits}` : ''}`;
   const n = d.needs;
   personNeedsEl.textContent =
     `🍗 ${Math.round(n.hunger)} · 💧 ${Math.round(n.thirst)} · ⚡ ${Math.round(n.energy)} · 🌡️ ${Math.round(n.warmth)} · ❤️ ${Math.round(n.health)}`;
@@ -3086,6 +3300,10 @@ function showPersonCard(id: number): void {
     `Curious ${t.curiosity} · Smart ${t.intelligence} · Creative ${t.creativity} · Memory ${t.memory} · Strong ${t.strength} · Social ${t.sociability} · Cooperative ${t.cooperation} · Cautious ${t.caution} · Ambitious ${t.ambition}`;
   const know = d.knowledge.map((k) => `${k.name}: ${k.levelName}`).join(' · ') || 'Knows nothing yet.';
   const skills = d.skills.map((s) => `${s.id} Lv${s.level}`).join(' · ');
+  const mind = socialHistory.person(id);
+  personMindEl.textContent = mind
+    ? `🧠 ${mind.mood} · ${mind.emotions.slice(0, 3).map(e => `${e.name} ${e.strength}`).join(' · ')} | Wants: ${mind.wants.slice(0, 3).map(w => `${w.name} ${Math.round(w.urgency)}`).join(' · ')} | Stories heard: ${mind.knownStories}`
+    : '🧠 Mind forming…';
   personKnowEl.textContent = `${know} — ${skills}`;
   personCard.hidden = false;
 }
@@ -3268,9 +3486,60 @@ function frameBody(now: number): void {
   // The sim ticks one game-day at a time, budgeted so a big
   // catch-up never stalls a frame.
   sim.sync(day, camera.x, camera.y);
+  wildlife.advanceToDay(day);
+  if (wildlifeCountsEl && frameCount % 30 === 0) {
+    const w = wildlife.stats();
+    wildlifeCountsEl.textContent = `Alive: ${w.total} · Rabbits ${w.bySpecies.rabbit} · Deer ${w.bySpecies.deer} · Predators ${w.bySpecies.fox + w.bySpecies.wolf + w.bySpecies.bear}`;
+  }
+  if (societyPanel && !societyPanel.hidden && frameCount % 30 === 0) renderSocietyPanel();
   // People step on game time: the clock speed drives them,
   // and a paused clock pauses them.
   people.update(dt, TIME_SPEEDS[timeSpeedIdx], day, minutesOfDay);
+  if (day !== civilizationDay) {
+    civilizationDay = day;
+    const citizenList = people.peopleList().map((p) => {
+      const detail = people.personDetail(p.id);
+      return { ...p, skills: Object.fromEntries((detail?.skills ?? []).map((s) => [s.id, s.xp])), knowledge: (detail?.knowledge ?? []).map((k) => k.id) };
+    });
+    civilization.update(day, citizenList, people.siteList());
+    socialHistory.update(day, people.peopleList().map((p) => {
+      const detail = people.personDetail(p.id);
+      return {
+        id: p.id, name: p.name, x: p.x, y: p.y, site: p.site, siteName: detail?.siteName,
+        state: p.state, needs: p.needs,
+        traits: detail?.traits ?? { curiosity:50, intelligence:50, creativity:50, memory:50, sociability:50, cooperation:50, caution:50, ambition:50 },
+        knowledge: detail?.knowledge ?? [],
+      };
+    }));
+    const societyCitizens: SocietyCitizen[] = people.peopleList().map((p) => {
+      const detail = people.personDetail(p.id);
+      const traits = detail?.traits ?? { ambition:50, cooperation:50, sociability:50, intelligence:50, memory:50 };
+      return { id:p.id,name:p.name,site:p.site,x:p.x,y:p.y,ageDays:p.ageDays,sex:p.sex,motherId:p.motherId,fatherId:p.fatherId,
+        state:p.state,needs:p.needs,traits:{ambition:traits.ambition,cooperation:traits.cooperation,sociability:traits.sociability,intelligence:traits.intelligence,memory:traits.memory},
+        knowledge:(detail?.knowledge??[]).map(k=>({id:k.id,level:k.level})),tool:detail?.tool,
+        skills:(detail?.skills??[]).map(s=>({id:s.id,level:s.level})) };
+    });
+    const societySites = people.siteList().map((site, index) => ({
+      ...site, population:societyCitizens.filter(p => p.site === index).length,
+    }));
+    const previousSocietyEventCount = society.snapshot().events.length;
+    society.update(day,societyCitizens,societySites,(motherId,fatherId,birthDay) => {
+      const child = people.birthChild(motherId,fatherId,birthDay);
+      if (!child) return null;
+      const societyChild: SocietyCitizen = { id:child.id,name:child.name,site:child.site,x:child.x,y:child.y,ageDays:child.ageDays,sex:child.sex,
+        motherId:child.motherId,fatherId:child.fatherId,state:child.state,needs:child.needs,
+        traits:{ambition:child.traits.ambition,cooperation:child.traits.cooperation,sociability:child.traits.sociability,intelligence:child.traits.intelligence,memory:child.traits.memory},
+        knowledge:child.knowledge.summary().map(k=>({id:k.id,level:k.level})),tool:child.tool };
+      societyCitizens.push(societyChild);
+      return societyChild;
+    });
+    const newSocietyEvents = society.snapshot().events.slice(previousSocietyEventCount);
+    for (const event of newSocietyEvents) {
+      const historyKind = event.kind === 'birth' ? 'population' : event.kind === 'death' ? 'crisis' : event.kind === 'kingdom' ? 'milestone' : 'settlement';
+      civilization.recordEvent(day,historyKind,event.title,event.detail);
+      socialHistory.recordEvent(day,0,event.title,event.detail,people.peopleList().slice(0,5).map(p=>({id:p.id,name:p.name})));
+    }
+  }
   // Disasters tick on game time too — and stay paused in
   // testmode, so the probe's world stays still until it
   // forces an event through a hook.
@@ -3349,6 +3618,7 @@ function advanceDays(n: number): void {
   // trails undecayed. dt 0 / speed 0: just the day-change
   // bookkeeping, no steps.
   people.update(0, 0, day, minutesOfDay);
+  wildlife.advanceToDay(day);
   disasters.update(day, minutesOfDay);
   updateClockText();
 }
@@ -3361,8 +3631,12 @@ function advanceDays(n: number): void {
     world = new World(n);
     sim = new Sim(n);
     camera = world.startCenter();
+    wildlife = makeWildlife();
     names = new Names(n, camera.x, camera.y);
     people = makePeople();
+    socialHistory = new SocialHistory();
+    society = new Society(n);
+    civilizationDay = -1;
     disasters = makeDisasters();
     scheduleWarmup();
     showSeed();
@@ -3465,6 +3739,7 @@ function advanceDays(n: number): void {
     // every hook (a manual season tap does not survive a jump).
     setSeasonValue(seasonOfDay(day));
     world.setYears(yearOfDay(day));
+    wildlife.advanceToDay(day);
     disasters.update(day, minutesOfDay);
     updateClockText();
   },
@@ -3611,6 +3886,22 @@ function advanceDays(n: number): void {
   // — People: the first NPCs. Paused in testmode so the probe's
   // world stays still until it turns them on; normal play has
   // them on from boot. —
+  civilization: () => civilization.snapshot(),
+  society: () => society.snapshot(),
+  families: () => society.snapshot().families,
+  kingdoms: () => society.snapshot().kingdoms,
+  kingdomAt: (x:number,y:number) => society.territoryAt(x,y,people.siteList()),
+  familyOf: (personId:number) => society.familyOf(personId),
+  societyHistory: () => society.snapshot().events,
+  // Emotional life, personal wants, cultural discoveries, oral rumours and books.
+  socialHistory: () => socialHistory.snapshot(),
+  personMind: (id: number) => socialHistory.person(id),
+  discoveryList: () => socialHistory.snapshot().discoveries,
+  rumours: () => socialHistory.snapshot().rumours,
+  historyBooks: () => socialHistory.snapshot().books,
+  recordStory: (title: string, detail: string, site = 0) => socialHistory.recordEvent(day, site, title, detail, people.peopleList().filter(p => p.site === site).slice(0, 5).map(p => ({ id: p.id, name: p.name }))),
+  civilizationEras: () => civilization.eraDefinitions(),
+  recordHistory: (kind: 'milestone' | 'population' | 'settlement' | 'crisis', title: string, detail: string) => civilization.recordEvent(day, kind, title, detail),
   peopleEnabled: (): boolean => people.enabled,
   setPeopleEnabled: (on: boolean) => {
     people.enabled = on;
@@ -3618,6 +3909,12 @@ function advanceDays(n: number): void {
   setPeopleSpeed: (n: number) => {
     people.speedMul = Math.max(0.1, Math.min(100, n));
   },
+  wildlife: () => wildlife.list(),
+  wildlifeStats: () => wildlife.stats(),
+  spawnAnimal: (species: AnimalSpecies, x: number, y: number) => wildlife.spawn(species, x, y),
+  healAnimalAt: (x: number, y: number) => wildlife.healAt(x, y),
+  setWildlifeVisible: (on: boolean) => { wildlifeVisible = on; },
+  animalSpecies: () => Object.entries(ANIMAL_SPECIES).map(([id, info]) => ({ id, ...info })),
   people: () => people.peopleList(),
   huts: () => people.hutsList(),
   peopleSites: () => people.siteList(),

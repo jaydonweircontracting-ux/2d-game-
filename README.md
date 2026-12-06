@@ -26,12 +26,11 @@ and a different seed builds genuinely different geography:
   (🍂 button, bottom right).
 - **Geology** — ore veins (copper, iron, tin, coal, gold,
   silver) and surface rock layers, queryable per tile
-  (`window.__lr.ore(x, y)`). No mining gameplay yet.
+  (`window.__lr.ore(x, y)`). People can mine deposits, smelt ores and make tools through the settlement simulation.
 - **Vegetation and wildlife** — tree species per biome (oak,
   birch, pine, spruce, palm, willow), grass tufts, bushes,
   flowers, cacti, forest density with natural clearings, and a
-  habitat class per tile (distribution data only — no animals
-  yet).
+  habitat classes that seed the living wildlife simulation.
 - **Seeds** — `test/seed-test.mjs` compares real generated data
   (elevation grids, water masks, river paths, biome maps):
   36/36 pass. `probe/probe-world.mjs` verifies it in a real
@@ -103,8 +102,53 @@ and deposit remaining. Harvesting is modelled
 (`harvestAt`: a mature oak yields 12 wood and clears the
 ground) but has no gameplay UI yet — same for mining.
 
-No character, no animals, no civilisation yet — the sim is
-built to expand into those next. No save/load in this version.
+The world now contains people, settlements, wildlife and a growing civilization layer. Save/load and world sharing are not implemented yet.
+
+## Civilization layer and REA research
+
+The first settlement-scale civic layer is now wired into the daily world loop
+(src/civilization.ts). It observes the existing individual people and settlement
+systems once per world day, produces a settlement census, tracks workforce and
+wellbeing, records population/settlement changes, and exposes evidence-gated
+civilization eras and a world chronicle through window.__lr.civilization().
+
+This is an additive overview layer: People, Knowledge, Farm and Industry remain
+the authoritative systems. It does not yet implement births, households,
+physical books, hauling, markets, governance, diplomacy or military logistics;
+those are specified as follow-on systems in docs/CIVILIZATION_SYSTEMS.md.
+
+REA setup and the evidence-based Songs of Syx/reference-game investigation
+workflow are documented in docs/REA_WORKFLOW.md. REA itself is a local MCP
+developer tool and must be installed on the developer workstation using its
+official setup process; this repository does not silently install or execute it.
+
+## NPC emotions, wants, discoveries and history
+
+The new daily social layer (`src/social.ts`) derives each person's emotional state from their real physical needs and personality: contentment, curiosity, fear, stress, loneliness, hope, anger and sadness. It ranks wants such as food, water, rest, warmth, safety, belonging, knowledge, recognition and comfort. Existing People needs still drive survival actions; the new emotional model is exposed for inspection and future action-planner integration.
+
+Real discoveries from the Knowledge system enter a shared discovery register only when a person actually reaches discovery level 3: stone cutting, wooden tools, fire, cooking, farming, mining, smelting, bronze and iron smelting. Breakthroughs and natural disasters become stories. Nearby people can pass rumours between one another; sociability affects sharing and memory affects how well details survive, so stories can become distorted.
+
+Culture progresses through gestures, language, storytelling, writing and bookmaking. As the community accumulates history, chroniclers create dated books from real events. These are currently structured in-world book records; physical paper, ink, libraries, copying and scribe jobs remain follow-on work. See `docs/NPC_MIND_AND_HISTORY.md`.
+
+Runtime inspection is available through `window.__lr.socialHistory()`, `personMind(id)`, `discoveryList()`, `rumours()` and `historyBooks()`. The social layer updates once per game day.
+
+## God sandbox and living wildlife
+
+The God tools panel lets you trigger rain, fire, tornadoes, volcanoes, tsunamis, earthquakes and mudslides at a selected world location. It also places individual rabbits, deer, boars, foxes, wolves, bears, birds, fish and insects on valid habitat.
+
+Wildlife is simulated as individual animals, not just map decorations. Each tracks age, sex, hunger, thirst, health, energy, habitat and behaviour. Herbivores forage, predators hunt, prey flee, animals seek water, rest, reproduce and die. The world renderer draws visible creatures and the God tools panel reports live population counts. The simulation is deterministic for a fixed seed and day sequence.
+
+This is the first ecosystem pass: grazing does not yet remove plant biomass; aquatic and insect food webs, long-distance migration, packs/herds, disease, domestication and save/load persistence remain future work. See `docs/WILDLIFE_SIMULATION.md` and `docs/WORLDBOX_FEATURE_PARITY.md`.
+
+## Families, generations and kingdoms
+
+People now have deterministic ages, sexes and expected lifespans. Adults age naturally; children are real named NPCs with their own needs, traits, IDs and parent links. Children remain near a living parent, receive simplified household care and become independent at age 16. Their sprites scale with their life stage. The first pass supports family formation, up to four children per family, lineage records and family birth/death history.
+
+Settlements can form larger realms when their population and geographic grouping support it. Kingdoms track capitals, member settlements, population, culture, territory influence, stability and diplomatic relations. Growing realms can absorb nearby populated outposts into their sphere of influence. When a ruler dies or leaves, succession favours an eligible member of the ruling family before selecting another adult. Kingdoms can raise citizen levies from existing adult tool-holders; levy strength reflects available tools and leadership rather than creating free soldiers or weapons. Hostile realms can resolve abstracted clashes that affect stability and war records.
+
+Open **Society** in the game to inspect family lineages, births, deaths, kingdoms, leaders and recent history. The world map now shades each kingdom's claimed influence and draws political borders; unclaimed land stays uncoloured. Runtime hooks: `window.__lr.society()`, `families()`, `kingdoms()` and `familyOf(personId)`.
+
+This remains a staged social/political simulation. Children inherit fragments of parental knowledge as experimentation, not instant mastery; they must still practise and discover independently. Kingdom culture is inferred from the discoveries actually known across its population. Succession, territory influence, citizen levies and abstracted border clashes are now represented, but levies are not yet individual animated soldiers, tools are not a true weapon inventory, and there are no supply lines, tactics, detailed polygon borders, laws, taxes, rebellion or persistent save/load. Child care is simplified and partnerships are not a full relationship/consent model. See `docs/FAMILIES_AND_KINGDOMS.md`.
 
 ## Run it
 

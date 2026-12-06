@@ -137,6 +137,36 @@
         border-radius: 8px; z-index: 10; pointer-events: none; white-space: nowrap;
         opacity: 0; transition: opacity 0.6s; max-width: 92vw; overflow: hidden; text-overflow: ellipsis;
       }
+      #god-tools-btn {
+        position: fixed; right: 10px; bottom: max(12px, env(safe-area-inset-bottom));
+        z-index: 12; padding: 11px 14px; border-radius: 10px;
+        color: #fff; background: rgba(26, 35, 58, 0.88); border: 1px solid rgba(255,255,255,.5);
+        font-size: 14px; font-weight: 700;
+      }
+      #god-tools-panel {
+        position: fixed; right: 10px; bottom: calc(max(12px, env(safe-area-inset-bottom)) + 54px);
+        z-index: 13; width: min(290px, calc(100vw - 20px)); padding: 12px;
+        background: rgba(12, 20, 36, .94); color: #fff; border: 1px solid rgba(255,255,255,.35);
+        border-radius: 12px; box-shadow: 0 8px 28px rgba(0,0,0,.45);
+      }
+      #god-tools-panel[hidden] { display:none; }
+      #god-tools-panel h3 { margin: 0 0 8px; font-size: 14px; }
+      #god-tools-panel p { margin: 0 0 9px; color: #cbd5e1; font-size: 11px; line-height: 1.4; }
+      #god-tool-list { display:grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap:6px; }
+      #god-tool-list button { padding:9px 6px; border-radius:8px; color:#fff; background:#29364f; border:1px solid #718096; font-size:12px; }
+      #god-tool-list button.active { background:#8b5a18; border-color:#ffd27a; }
+      #wildlife-tools { margin-top:12px; border-top:1px solid rgba(255,255,255,.2); padding-top:10px; }
+      #wildlife-tools h4 { margin:0 0 7px; font-size:12px; color:#cbd5e1; }
+      #animal-spawn-list { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:5px; }
+      #animal-spawn-list button { padding:7px 4px; border-radius:7px; color:#fff; background:#304b45; border:1px solid #78958b; font-size:11px; }
+      #animal-spawn-list button.active { background:#8b5a18; border-color:#ffd27a; }
+      #wildlife-counts { margin-top:8px; color:#dbeafe; font-size:11px; line-height:1.5; }
+      #society-btn { position:fixed; left:10px; bottom:max(12px,env(safe-area-inset-bottom)); z-index:12; padding:11px 14px; border-radius:10px; color:#fff; background:rgba(55,42,22,.92); border:1px solid rgba(255,220,140,.65); font-size:14px; font-weight:700; }
+      #society-panel { position:fixed; left:10px; top:calc(max(8px,env(safe-area-inset-top)) + 54px); z-index:16; width:min(350px,calc(100vw - 20px)); max-height:58vh; overflow:auto; padding:12px; color:#f8fafc; background:rgba(18,27,39,.96); border:1px solid rgba(255,220,140,.55); border-radius:12px; box-shadow:0 8px 28px rgba(0,0,0,.45); white-space:pre-wrap; font-size:12px; line-height:1.5; }
+      #society-panel[hidden] { display:none; }
+      #society-panel h3 { margin:0 0 8px; font-size:14px; color:#ffe2a3; }
+      #society-close { float:right; border:0; background:transparent; color:#fff; font-size:18px; padding:0 4px; }
+      #society-readout { margin:0; white-space:pre-wrap; font:inherit; }
       #person-close {
         position: absolute; top: 6px; right: 8px; padding: 2px 8px;
         font-size: 14px; font-weight: 700; color: #1e40af;
@@ -151,6 +181,41 @@
     <div id="event-toast"></div>
     <button id="map-btn">🗺️ Map</button>
     <button id="elements-hud-btn" title="Elements overlay">⛏️</button>
+    <button id="god-tools-btn">✨ God tools</button>
+    <button id="society-btn">👑 Society</button>
+    <section id="society-panel" hidden>
+      <button id="society-close" aria-label="Close">✕</button>
+      <h3>Families & kingdoms</h3>
+      <pre id="society-readout">Society is forming…</pre>
+    </section>
+    <section id="god-tools-panel" hidden>
+      <h3>World powers</h3>
+      <p>Choose a power, then tap the world to use it. Select the same power again to exit.</p>
+      <div id="god-tool-list">
+        <button data-god-power="rain">🌧 Rain</button>
+        <button data-god-power="fire">🔥 Fire</button>
+        <button data-god-power="tornado">🌪 Tornado</button>
+        <button data-god-power="volcano">🌋 Volcano</button>
+        <button data-god-power="tsunami">🌊 Tsunami</button>
+        <button data-god-power="quake">🌎 Earthquake</button>
+        <button data-god-power="mudslide">⛰ Mudslide</button>
+      </div>
+      <div id="wildlife-tools">
+        <h4>Place living creatures</h4>
+        <div id="animal-spawn-list">
+          <button data-animal-spawn="rabbit">🐇 Rabbit</button>
+          <button data-animal-spawn="deer">🦌 Deer</button>
+          <button data-animal-spawn="boar">🐗 Boar</button>
+          <button data-animal-spawn="fox">🦊 Fox</button>
+          <button data-animal-spawn="wolf">🐺 Wolf</button>
+          <button data-animal-spawn="bear">🐻 Bear</button>
+          <button data-animal-spawn="bird">🐦 Bird</button>
+          <button data-animal-spawn="fish">🐟 Fish</button>
+          <button data-animal-spawn="insect">🐞 Insect</button>
+        </div>
+        <div id="wildlife-counts">Wildlife populations loading…</div>
+      </div>
+    </section>
     <button id="zoom-in" aria-label="Zoom in">＋</button>
     <button id="zoom-out" aria-label="Zoom out">−</button>
     <div id="seed-label"></div>
@@ -160,6 +225,7 @@
       <div id="person-state"></div>
       <div id="person-needs" class="needs"></div>
       <div id="person-traits" class="traits"></div>
+      <div id="person-mind" class="mind"></div>
       <div id="person-know" class="know"></div>
     </div>
     <div id="map-panel" hidden>

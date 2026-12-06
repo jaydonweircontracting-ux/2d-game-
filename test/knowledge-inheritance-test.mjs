@@ -1,0 +1,14 @@
+import { build } from 'esbuild';
+await build({ entryPoints:['src/knowledge.ts'],bundle:true,format:'esm',outfile:'/tmp/lr-knowledge-inheritance.mjs',logLevel:'silent' });
+const { Knowledge } = await import('/tmp/lr-knowledge-inheritance.mjs');
+const mother=new Knowledge(),father=new Knowledge(),child=new Knowledge();
+mother.setLevel('farming',5);
+father.setLevel('fire',4);
+const inherited=child.inheritFrom([mother,father],100,()=>0);
+if(!inherited.includes('farming')||!inherited.includes('fire'))throw new Error('children should inherit a chance to retain practical family knowledge');
+if(child.levelOf('farming')!==2||child.levelOf('fire')!==2)throw new Error('inherited knowledge must begin as experimentation, not mastery');
+const noParents=new Knowledge();
+const none=noParents.inheritFrom([],100,()=>0);
+if(none.length!==0)throw new Error('knowledge cannot appear without a knowledgeable parent');
+console.log('PASS: family knowledge can be inherited with deterministic memory-based transmission');
+console.log('PASS: inherited knowledge starts as experimentation and must be learned further');
