@@ -29,3 +29,14 @@ if(inventory?.carried!==0||inventory.stone!==0)throw new Error('primitive weapon
 console.log('PASS: bronze weapons and armour consume real settlement ingots and require learned smithing');
 console.log('PASS: primitive spears consume real carried wood and stone');
 console.log('PASS: weapons and armour persist on existing citizen records');
+const marchers=new People(8831,world,0,0,false);
+marchers.enabled=true;
+const marcher=marchers.peopleList()[0];
+if(!marchers.orderPersonTo(marcher.id,8,8))throw new Error('a real citizen should pathfind to a company rally point');
+marchers.update(1,60,1,720);
+const arrived=marchers.peopleList().find(p=>p.id===marcher.id);
+if(arrived?.x!==8||arrived.y!==8||arrived.state!=='guard')throw new Error('a marching citizen should physically reach and hold the ordered garrison post');
+if(!marchers.clearMilitaryPost(marcher.id))throw new Error('a garrisoned citizen should be releasable');
+const released=marchers.peopleList().find(p=>p.id===marcher.id);
+if(released?.militaryPost!==null||released.state!=='idle')throw new Error('recall should release the citizen back to normal life');
+console.log('PASS: ordered citizens physically pathfind to a garrison and can be recalled');
