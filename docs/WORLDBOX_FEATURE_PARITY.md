@@ -65,7 +65,7 @@ WorldBox publicly describes a living sandbox with creatures that have traits and
 ## Development order and acceptance gates
 
 1. **Sandbox tools:** current seven powers, then terrain/biome/forest brushes, creature placement and inspect/move/heal tools. Every action must change actual world state and appear in the event history.
-2. **Wildlife simulation:** implement persistent animal populations and food webs. Test births, deaths, predation, starvation, seasonal migration and deterministic replay.
+2. **Wildlife simulation:** first playable ecosystem is implemented in `src/animals.ts`: individual rabbits, deer, boars, foxes, wolves, bears, birds, fish and insects; daily needs, habitats, movement, foraging, predation, fleeing, reproduction, deaths, placement tools and population stats. Next: biomass depletion, full insect/aquatic food webs, seasonal migration, packs/herds, disease, domestication and persistence.
 3. **Creature/person life cycles:** families, relationships, ageing, inheritance and social memory. Test that individuals have unique histories and behaviours.
 4. **Kingdoms and settlements:** connect existing people/sites to households, stockpiles, buildings, production and political identity. Test independent settlement growth and collapse.
 5. **Diplomacy and war:** relationships, grievances, armies, logistics, rebellion and peace. Test supply, morale and political outcomes.
@@ -76,5 +76,6 @@ WorldBox publicly describes a living sandbox with creatures that have traits and
 
 - Existing terrain, ecology, humans, learning, farming, mining, metallurgy, disasters, emotions and oral/written history: implemented to varying depths in their own modules.
 - God powers panel: implemented for rain, fire, tornado, volcano, tsunami, earthquake and mudslide, using the existing real disaster engine.
-- Still not implemented: full brush-based world editor, lightning as a selectable power, meteor impacts, nuclear/radiation effects, plague, animal populations, fantasy races/creatures, households and lineage, kingdoms, colonization/ships, full diplomacy, armies, rebellion, religion, full technology effects, world save/load and map sharing.
+- Wildlife first pass: implemented and under automated regression tests; see `docs/WILDLIFE_SIMULATION.md`. It is not yet a complete food-web model or persistent across reloads.
+- Still not implemented: full brush-based world editor, lightning as a selectable power, meteor impacts, nuclear/radiation effects, plague, fantasy races/creatures, households and lineage, kingdoms, colonization/ships, full diplomacy, armies, rebellion, religion, full technology effects, world save/load and map sharing.
 - The WorldBoxUnlocked upload is a small third-party .NET trait-unlock mod, not a WorldBox game build or a reusable implementation of these systems.

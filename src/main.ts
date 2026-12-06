@@ -82,6 +82,8 @@ import type { PersonState } from './people';
 import { Civilization } from './civilization';
 import { SocialHistory } from './social';
 import { Disasters, scheduleForDay, disasterWindDir } from './disasters';
+import { Wildlife, ANIMAL_SPECIES } from './animals';
+import type { AnimalSpecies } from './animals';
 import type { DisasterEnv, DisasterKind, StormCell } from './disasters';
 
 // Seasons: 0 spring, 1 summer, 2 autumn, 3 winter. The palette
@@ -121,6 +123,18 @@ let world = new World(seedFromUrl() ?? Math.floor(Math.random() * 2147483647));
 // water and deposits, ticked one game-day at a time.
 let sim = new Sim(world.seed);
 let camera = world.startCenter();
+function makeWildlife(): Wildlife {
+  return new Wildlife(world.seed, {
+    terrainAt: (x, y) => world.tileAt(x, y),
+    biomeAt: (x, y) => biomeAt(x, y, world.seed),
+    temperatureAt: (x, y) => temperatureAt(x, y, world.seed),
+    plantAt: (x, y) => sim.plantAt(x, y),
+  }, camera.x, camera.y);
+}
+let wildlife = makeWildlife();
+let wildlifeVisible = true;
+let activeAnimalSpawn: AnimalSpecies | null = null;
+const wildlifeCountsEl = document.getElementById('wildlife-counts') as HTMLDivElement | null;
 // Place-names: seeded, deterministic — continents, areas and
 // chunks, from the same seed as the world.
 let names = new Names(world.seed, camera.x, camera.y);
@@ -129,6 +143,7 @@ let names = new Names(world.seed, camera.x, camera.y);
 // paths they walk wear into dirt. Paused in testmode so the
 // probe's world stays still until it turns them on.
 const testMode = new URLSearchParams(location.search).get('testmode') === '1';
+wildlifeVisible = !testMode;
 function makePeople(): People {
   const start = world.startCenter();
   const pp = new People(world.seed, {
@@ -208,19 +223,36 @@ document.getElementById('god-tools-btn')?.addEventListener('click', () => {
 });
 document.querySelectorAll<HTMLButtonElement>('[data-god-power]').forEach((button) => {
   button.addEventListener('click', () => {
+    activeAnimalSpawn = null;
+    document.querySelectorAll('[data-animal-spawn]').forEach((el) => el.classList.remove('active'));
     const power = button.dataset.godPower as typeof activeGodPower;
     activeGodPower = activeGodPower === power ? null : power;
     document.querySelectorAll('[data-god-power]').forEach((el) => el.classList.toggle('active', (el as HTMLButtonElement).dataset.godPower === activeGodPower));
     showEventToast(activeGodPower ? `Choose a place to use ${activeGodPower}` : 'God tool deselected');
   });
 });
+document.querySelectorAll<HTMLButtonElement>('[data-animal-spawn]').forEach((button) => {
+  button.addEventListener('click', () => {
+    activeGodPower = null;
+    document.querySelectorAll('[data-god-power]').forEach((el) => el.classList.remove('active'));
+    const species = button.dataset.animalSpawn as AnimalSpecies;
+    activeAnimalSpawn = activeAnimalSpawn === species ? null : species;
+    document.querySelectorAll('[data-animal-spawn]').forEach((el) => el.classList.toggle('active', (el as HTMLButtonElement).dataset.animalSpawn === activeAnimalSpawn));
+    showEventToast(activeAnimalSpawn ? `Tap land or water to spawn ${activeAnimalSpawn}` : 'Creature placement cancelled');
+  });
+});
 function useGodPowerAt(clientX: number, clientY: number): boolean {
-  if (!activeGodPower || zoom < PLANET_ZOOM) return false;
+  if ((!activeGodPower && !activeAnimalSpawn) || zoom < PLANET_ZOOM) return false;
   const rect = gameCanvas.getBoundingClientRect();
   const sx = (clientX - rect.left) * (viewW / rect.width);
   const sy = (clientY - rect.top) * (viewH / rect.height);
   const x = Math.floor(camera.x + (sx - viewW / 2) / (TILE * zoom));
   const y = Math.floor(camera.y + (sy - viewH / 2) / (TILE * zoom));
+  if (activeAnimalSpawn) {
+    const created = wildlife.spawn(activeAnimalSpawn, x, y);
+    showEventToast(created ? `Spawned ${activeAnimalSpawn} at ${x}, ${y}` : `${activeAnimalSpawn} cannot live on this terrain`);
+    return true;
+  }
   let result = true;
   switch (activeGodPower) {
     case 'rain': disasters.forceRain(x, y); break;
@@ -1385,6 +1417,38 @@ function drawMain(): void {
     gameCtx.restore();
   }
   while (fi < figures.length) drawFigure(figures[fi++]);
+
+  // Individual wildlife is rendered as small, readable pixel creatures.
+  // It shares world coordinates with plants and people and is hidden on the planet overview.
+  if (wildlifeVisible && zoom >= PLANET_ZOOM) {
+    for (const a of wildlife.list()) {
+      if (a.x < x0 || a.x > x1 || a.y < y0 || a.y > y1) continue;
+      const info = ANIMAL_SPECIES[a.species];
+      const ax = ox + (a.x + 0.5) * s;
+      const ay = oy + (a.y + 0.72) * s;
+      const r = Math.max(1.1, info.size * 4.2 * zoom);
+      gameCtx.save();
+      gameCtx.translate(ax, ay);
+      gameCtx.fillStyle = info.color;
+      if (a.species === 'fish') {
+        gameCtx.beginPath(); gameCtx.ellipse(0, 0, r * 1.45, r * 0.65, 0, 0, Math.PI * 2); gameCtx.fill();
+        gameCtx.beginPath(); gameCtx.moveTo(-r, 0); gameCtx.lineTo(-r * 1.8, -r * 0.8); gameCtx.lineTo(-r * 1.8, r * 0.8); gameCtx.closePath(); gameCtx.fill();
+      } else if (a.species === 'bird') {
+        gameCtx.beginPath(); gameCtx.ellipse(0, 0, r, r * 0.58, 0, 0, Math.PI * 2); gameCtx.fill();
+        gameCtx.beginPath(); gameCtx.moveTo(r * 0.5, -r * 0.1); gameCtx.lineTo(r * 1.6, -r * 0.5); gameCtx.lineTo(r * 1.1, r * 0.35); gameCtx.closePath(); gameCtx.fill();
+      } else if (a.species === 'insect') {
+        gameCtx.fillRect(-r, -r * 0.5, r * 2, r);
+        gameCtx.strokeStyle = '#403b22'; gameCtx.lineWidth = Math.max(0.6, zoom * 0.7);
+        gameCtx.beginPath(); gameCtx.moveTo(-r * 0.4, 0); gameCtx.lineTo(-r, r); gameCtx.moveTo(r * 0.4, 0); gameCtx.lineTo(r, r); gameCtx.stroke();
+      } else {
+        gameCtx.beginPath(); gameCtx.ellipse(0, 0, r * 1.35, r * 0.75, 0, 0, Math.PI * 2); gameCtx.fill();
+        gameCtx.beginPath(); gameCtx.arc(r * 0.95, -r * 0.22, r * 0.52, 0, Math.PI * 2); gameCtx.fill();
+        gameCtx.strokeStyle = '#35291f'; gameCtx.lineWidth = Math.max(0.7, zoom * 0.8);
+        gameCtx.beginPath(); gameCtx.moveTo(-r * 0.6, r * 0.3); gameCtx.lineTo(-r * 0.8, r); gameCtx.moveTo(r * 0.25, r * 0.3); gameCtx.lineTo(r * 0.35, r); gameCtx.stroke();
+      }
+      gameCtx.restore();
+    }
+  }
 
   // Fruit on fruiting trees, drawn over the canopies.
   for (const d of fruitDots) {
@@ -2765,6 +2829,11 @@ function frame(now: number): void {
   // The sim ticks one game-day at a time, budgeted so a big
   // catch-up never stalls a frame.
   sim.sync(day, camera.x, camera.y);
+  wildlife.advanceToDay(day);
+  if (wildlifeCountsEl && frameCount % 30 === 0) {
+    const w = wildlife.stats();
+    wildlifeCountsEl.textContent = `Alive: ${w.total} · Rabbits ${w.bySpecies.rabbit} · Deer ${w.bySpecies.deer} · Predators ${w.bySpecies.fox + w.bySpecies.wolf + w.bySpecies.bear}`;
+  }
   // People step on game time: the clock speed drives them,
   // and a paused clock pauses them.
   people.update(dt, TIME_SPEEDS[timeSpeedIdx], day, minutesOfDay);
@@ -2846,6 +2915,7 @@ function advanceDays(n: number): void {
   }
   world.setYears(yearOfDay(day));
   sim.advanceToDay(day, camera.x, camera.y);
+  wildlife.advanceToDay(day);
   disasters.update(day, minutesOfDay);
   updateClockText();
 }
@@ -2858,6 +2928,7 @@ function advanceDays(n: number): void {
     world = new World(n);
     sim = new Sim(n);
     camera = world.startCenter();
+    wildlife = makeWildlife();
     names = new Names(n, camera.x, camera.y);
     people = makePeople();
     socialHistory = new SocialHistory();
@@ -2964,6 +3035,7 @@ function advanceDays(n: number): void {
     // every hook (a manual season tap does not survive a jump).
     setSeasonValue(seasonOfDay(day));
     world.setYears(yearOfDay(day));
+    wildlife.advanceToDay(day);
     disasters.update(day, minutesOfDay);
     updateClockText();
   },
@@ -3123,6 +3195,12 @@ function advanceDays(n: number): void {
   setPeopleSpeed: (n: number) => {
     people.speedMul = Math.max(0.1, Math.min(100, n));
   },
+  wildlife: () => wildlife.list(),
+  wildlifeStats: () => wildlife.stats(),
+  spawnAnimal: (species: AnimalSpecies, x: number, y: number) => wildlife.spawn(species, x, y),
+  healAnimalAt: (x: number, y: number) => wildlife.healAt(x, y),
+  setWildlifeVisible: (on: boolean) => { wildlifeVisible = on; },
+  animalSpecies: () => Object.entries(ANIMAL_SPECIES).map(([id, info]) => ({ id, ...info })),
   people: () => people.peopleList(),
   huts: () => people.hutsList(),
   peopleSites: () => people.siteList(),
