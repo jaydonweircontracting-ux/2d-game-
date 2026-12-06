@@ -7,6 +7,8 @@ export interface SocietyCitizen {
   traits:{ambition:number;cooperation:number;sociability:number;intelligence:number;memory:number};
   knowledge?:Array<{id:string;level:number}>;
   tool?:string;
+  weapon?:string;
+  armor?:string;
   skills?:Array<{id:string;level:number}>;
 }
 export interface SocietySettlement { x:number;y:number;name:string|null;population:number }
@@ -19,12 +21,14 @@ export interface FamilyRecord {
   members:FamilyMember[];children:number;lastBirthDay:number;
 }
 export interface KingdomRelation { kingdomId:number;score:number;status:'neutral'|'friendly'|'allied'|'rival'|'war' }
+export interface MilitaryCompany {id:number;name:string;captainId:number;memberIds:number[];training:number;morale:number;weaponed:number;armoured:number}
 export interface KingdomRecord {
   id:number;name:string;foundedDay:number;capitalSite:number;leaderId:number;leaderName:string;
   sites:number[];population:number;families:number;territoryRadius:number;stability:number;
   government:'clan council'|'chiefdom'|'kingdom';relations:KingdomRelation[];
   culture:string;army:number;armyStrength:number;levyIds:number[];territorySites:number[];succession:number[];
   warsWon:number;warsLost:number;
+  companies:MilitaryCompany[];training:number;readiness:number;weaponed:number;armoured:number;
 }
 export interface SocietyEvent {day:number;kind:'family'|'birth'|'death'|'kingdom'|'diplomacy'|'succession'|'military'|'expansion';title:string;detail:string}
 export interface SocietySnapshot {
@@ -32,6 +36,8 @@ export interface SocietySnapshot {
   population:number;births:number;deaths:number;
 }
 const clamp=(v:number,min=0,max=100)=>Math.max(min,Math.min(max,v));
+const aliveCitizenById=(citizens:SocietyCitizen[],id:number):SocietyCitizen|undefined=>citizens.find(p=>p.id===id);
+const kingdomMoraleBonus=(members:SocietyCitizen[]):number=>members.length?members.reduce((n,p)=>n+p.traits.cooperation*0.18+p.traits.sociability*0.08,0)/members.length:0;
 const hash=(a:number,b:number,c:number):number=>{
   let x=(a*0x9e3779b1)^(b*0x85ebca6b)^(c*0xc2b2ae35);
   x=Math.imul(x^(x>>>16),0x7feb352d);x=Math.imul(x^(x>>>15),0x846ca68b);
@@ -50,13 +56,15 @@ export class Society {
   private births=0;
   private deaths=0;
   private recordedDeaths=new Set<number>();
+  private trainingXP=new Map<number,number>();
   constructor(private seed:number){}
   private event(day:number,kind:SocietyEvent['kind'],title:string,detail:string):void {
     this.events.push({day,kind,title,detail});if(this.events.length>300)this.events.shift();
   }
   private pairKey(a:number,b:number):string{return a<b?`${a}:${b}`:`${b}:${a}`;}
   update(day:number,citizens:SocietyCitizen[],settlements:SocietySettlement[],
-    birthChild:(motherId:number,fatherId:number,day:number)=>SocietyCitizen|null):SocietySnapshot {
+    birthChild:(motherId:number,fatherId:number,day:number)=>SocietyCitizen|null,
+    damageCitizen?:(id:number,damage:number)=>'fallen'|'wounded'|null):SocietySnapshot {
     if(day===this.lastDay)return this.snapshot();
     const elapsed=this.lastDay<0?1:Math.max(1,day-this.lastDay);this.lastDay=day;
     const alive=new Map(citizens.map(p=>[p.id,p]));
@@ -110,7 +118,7 @@ export class Society {
       const currentSite=[...siteCounts.entries()].sort((a,b)=>b[1]-a[1]||a[0]-b[0])[0];
       if(currentSite)family.site=currentSite[0];
     }
-    this.updateKingdoms(day,citizens,settlements);
+    this.updateKingdoms(day,citizens,settlements,elapsed,damageCitizen);
     return this.snapshot();
   }
   private related(a:SocietyCitizen,b:SocietyCitizen):boolean {
@@ -133,7 +141,7 @@ export class Society {
     if(b){family.members.push({id:b.id,name:b.name,role:'partner',birthDay:Math.max(1,day-b.ageDays),motherId:b.motherId,fatherId:b.fatherId,alive:true,deathDay:null});this.familyByPerson.set(b.id,id);}
     this.families.set(id,family);return family;
   }
-  private updateKingdoms(day:number,citizens:SocietyCitizen[],settlements:SocietySettlement[]):void {
+  private updateKingdoms(day:number,citizens:SocietyCitizen[],settlements:SocietySettlement[],elapsed:number,damageCitizen?:(id:number,damage:number)=>'fallen'|'wounded'|null):void {
     const counts=new Map<number,number>();
     for(const p of citizens)counts.set(p.site,(counts.get(p.site)||0)+1);
     const occupied=settlements.map((s,i)=>({site:i,x:s.x,y:s.y,name:s.name||`Settlement ${i+1}`,population:counts.get(i)||0}))
@@ -170,6 +178,35 @@ export class Society {
       const levyIds=equipped.slice().sort((a,b)=>toolTier(b.tool)-toolTier(a.tool)||b.traits.cooperation-a.traits.cooperation||a.id-b.id).slice(0,maxLevy).map(p=>p.id);
       const army=levyIds.length;
       const avgTier=levyIds.length?levyIds.reduce((n,id)=>n+toolTier(equipped.find(p=>p.id===id)?.tool),0)/levyIds.length:0;
+      const levyPeople=levyIds.map(id=>realmCitizens.find(p=>p.id===id)!).filter(Boolean);
+      // Training is persistent per actual citizen. Healthy people can
+      // practise while resting or idle; urgent needs and exhaustion pause it.
+      for(const p of levyPeople){
+        const healthy=p.needs.health>=55&&p.needs.hunger>=30&&p.needs.thirst>=30&&p.needs.energy>=35;
+        if(healthy&&(p.state==='idle'||p.state==='rest'||p.state==='warm')){
+          this.trainingXP.set(p.id,Math.min(100,(this.trainingXP.get(p.id)||0)+elapsed*(0.65+p.traits.cooperation/200)));
+        }
+      }
+      const avgTraining=levyPeople.length?levyPeople.reduce((n,p)=>n+(this.trainingXP.get(p.id)||0),0)/levyPeople.length:0;
+      const weaponTier:Record<string,number>={'stone-spear':1,'copper-spear':2,'bronze-spear':3,'iron-spear':4};
+      const armorTier:Record<string,number>={'bronze-mail':3,'iron-mail':4};
+      const weaponed=levyPeople.filter(p=>p.weapon&&p.weapon!=='none').length;
+      const armoured=levyPeople.filter(p=>p.armor&&p.armor!=='none').length;
+      const avgWeapon=levyPeople.length?levyPeople.reduce((n,p)=>n+(weaponTier[p.weapon||'']||0),0)/levyPeople.length:0;
+      const avgArmor=levyPeople.length?levyPeople.reduce((n,p)=>n+(armorTier[p.armor||'']||0),0)/levyPeople.length:0;
+      const companies:MilitaryCompany[]=[];
+      const orderedLevy=[...levyPeople].sort((a,b)=>(this.trainingXP.get(b.id)||0)-(this.trainingXP.get(a.id)||0)||a.id-b.id);
+      for(let i=0;i<orderedLevy.length;i+=4){
+        const members=orderedLevy.slice(i,i+4);if(members.length<2)continue;
+        const training=Math.round(members.reduce((n,p)=>n+(this.trainingXP.get(p.id)||0),0)/members.length);
+        const morale=Math.round(clamp(45+kingdomMoraleBonus(members)+((this.kingdoms.get(id)?.stability??60)-60)*0.25));
+        const captain=[...members].sort((a,b)=>(this.trainingXP.get(b.id)||0)-(this.trainingXP.get(a.id)||0)||this.leadership(b)-this.leadership(a))[0];
+        companies.push({id:id*100+i/4+1,name:`${i/4+1===1?'First':i/4+1===2?'Second':i/4+1===3?'Third':i/4+1+'th'} Company`,
+          captainId:captain.id,memberIds:members.map(p=>p.id),training,morale,
+          weaponed:members.filter(p=>p.weapon&&p.weapon!=='none').length,
+          armoured:members.filter(p=>p.armor&&p.armor!=='none').length});
+      }
+      const readiness=Math.round(clamp(avgTraining*0.55+(levyPeople.length?levyPeople.reduce((n,p)=>n+(p.needs.energy+p.needs.health)/2,0)/levyPeople.length*0.45:0)));
       const leaderCandidate=candidates[0];
       const culture=this.cultureOf(realmCitizens);
       const previousSites=kingdom?.sites.length??0;
@@ -178,8 +215,9 @@ export class Society {
         kingdom={id,name:`${capital.name} Realm`,foundedDay:day,capitalSite:capital.site,leaderId:leaderCandidate.id,leaderName:leaderCandidate.name,
           sites:siteIds,population:pop,families:0,territoryRadius:18+Math.sqrt(pop)*5,stability:65,
           government:pop>=50?'kingdom':pop>=30?'chiefdom':'clan council',relations:[],
-          culture,army,armyStrength:army*(1+avgTier*0.12+leaderCandidate.traits.ambition/700),
-          levyIds:[...levyIds],territorySites:[...siteIds],succession:[leaderCandidate.id],warsWon:0,warsLost:0};
+          culture,army,armyStrength:army*(1+avgTier*0.08+avgTraining/100*0.2+avgWeapon*0.12+avgArmor*0.1+leaderCandidate.traits.ambition/900),
+          levyIds:[...levyIds],territorySites:[...siteIds],succession:[leaderCandidate.id],warsWon:0,warsLost:0,
+          companies,training:Math.round(avgTraining),readiness,weaponed,armoured};
         this.kingdoms.set(id,kingdom);
         this.event(day,'kingdom',`The ${kingdom.name} is founded`,`${leaderCandidate.name} becomes the first leader of a realm uniting ${siteIds.length} settlement(s).`);
         if(army>0)this.event(day,'military',`${kingdom.name} raises its first levy`,`${army} adult citizens with working tools are available for defence; this is a citizen levy, not a standing professional army.`);
@@ -208,7 +246,8 @@ export class Society {
         if(oldCulture!==culture)this.event(day,'kingdom',`${kingdom.name} develops a new tradition`,`Its shared knowledge now centres on ${culture.toLowerCase()}.`);
         if(army>oldArmy&&army>0&&day%30===0)this.event(day,'military',`${kingdom.name} strengthens its levy`,`The available citizen levy grows to ${army} adults as more people gain working tools.`);
         kingdom.culture=culture;kingdom.army=army;kingdom.levyIds=[...levyIds];
-        kingdom.armyStrength=army*(1+avgTier*0.12+(leaderCandidate?.traits.ambition??50)/700);
+        kingdom.companies=companies;kingdom.training=Math.round(avgTraining);kingdom.readiness=readiness;kingdom.weaponed=weaponed;kingdom.armoured=armoured;
+        kingdom.armyStrength=army*(1+avgTier*0.08+avgTraining/100*0.2+avgWeapon*0.12+avgArmor*0.1+(leaderCandidate?.traits.ambition??50)/900);
         kingdom.territoryRadius=18+Math.sqrt(pop)*5+Math.max(0,siteIds.length-1)*12;
         kingdom.government=pop>=50?'kingdom':pop>=30?'chiefdom':'clan council';
       }
@@ -233,8 +272,25 @@ export class Society {
           const powerB=b.armyStrength*(0.8+hash(this.seed,day,b.id)*0.4);
           if(powerA>=powerB){a.warsWon++;b.warsLost++;a.stability=clamp(a.stability+2);b.stability=clamp(b.stability-5);score=clamp(score+8,-100,100);}
           else{b.warsWon++;a.warsLost++;b.stability=clamp(b.stability+2);a.stability=clamp(a.stability-5);score=clamp(score+8,-100,100);}
+          const winner=powerA>=powerB?a:b,loser=powerA>=powerB?b:a;
+          const wounded:string[]=[],fallen:string[]=[];
+          if(damageCitizen&&loser.levyIds.length){
+            const count=Math.min(loser.levyIds.length,Math.max(1,Math.ceil(loser.levyIds.length*0.05)));
+            const targets=[...loser.levyIds].sort((x,y)=>hash(this.seed,day,x)-hash(this.seed,day,y)).slice(0,count);
+            for(const personId of targets){
+              const person=aliveCitizenById(citizens,personId);if(!person)continue;
+              const outcome=damageCitizen(personId,45+Math.floor(hash(this.seed,day,personId+71)*31));
+              if(outcome==='fallen')fallen.push(person.name);else if(outcome==='wounded')wounded.push(person.name);
+            }
+          }
+          if(damageCitizen&&winner.levyIds.length>8){
+            const target=[...winner.levyIds].sort((x,y)=>hash(this.seed,day,x+19)-hash(this.seed,day,y+19))[0];
+            const person=aliveCitizenById(citizens,target);
+            if(person){const outcome=damageCitizen(target,15+Math.floor(hash(this.seed,day,target+97)*16));
+              if(outcome==='fallen')fallen.push(person.name);else if(outcome==='wounded')wounded.push(person.name);}
+          }
           this.event(day,'military',`A border battle between ${a.name} and ${b.name}`,
-            `${powerA>=powerB?a.name:b.name} wins an abstracted clash of citizen levies. No individual casualties or equipment are fabricated; supply and tactical combat remain future systems.`);
+            `${winner.name} wins. ${wounded.length} citizen(s) wounded${wounded.length?': '+wounded.join(', '):''}; ${fallen.length} fallen${fallen.length?': '+fallen.join(', '):''}. Injuries affect the real People records; fallen citizens leave the world through the normal death system.`);
         }
         this.relations.set(key,score);
       }
@@ -269,7 +325,7 @@ export class Society {
   }
   snapshot():SocietySnapshot {
     return {day:this.lastDay<0?1:this.lastDay,families:[...this.families.values()].map(f=>({...f,parents:[...f.parents],members:f.members.map(m=>({...m}))})),
-      kingdoms:[...this.kingdoms.values()].map(k=>({...k,sites:[...k.sites],relations:[...k.relations],territorySites:[...k.territorySites],succession:[...k.succession],levyIds:[...k.levyIds]})),events:this.events.slice(-120).map(e=>({...e})),
+      kingdoms:[...this.kingdoms.values()].map(k=>({...k,sites:[...k.sites],relations:[...k.relations],territorySites:[...k.territorySites],succession:[...k.succession],levyIds:[...k.levyIds],companies:k.companies.map(c=>({...c,memberIds:[...c.memberIds]}))})),events:this.events.slice(-120).map(e=>({...e})),
       population:new Set([...this.families.values()].flatMap(f=>f.members.filter(m=>m.alive).map(m=>m.id))).size,births:this.births,deaths:this.deaths};
   }
   familyOf(personId:number):FamilyRecord|null {const id=this.familyByPerson.get(personId);const f=id===undefined?null:this.families.get(id);return f?{...f,members:f.members.map(m=>({...m})),parents:[...f.parents]}:null;}
