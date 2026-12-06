@@ -8,7 +8,7 @@ function run(seed){
   const people=Array.from({length:40},(_,i)=>({
     id:i,name:`Citizen${i}`,site:i<18?0:i<36?1:2,x:i<18?0:i<36?1000:240,y:0,ageDays:25*120+i,sex:i%2===0?'female':'male',
     motherId:null,fatherId:null,state:'idle',needs:{hunger:75,thirst:75,energy:80,warmth:80,health:100},
-    traits:{...traits,ambition:traits.ambition+(i%5)},tool:i%3===0?'iron':i%2===0?'stone':'none',
+    traits:{...traits,ambition:traits.ambition+(i%5)},tool:i%3===0?'iron':i%2===0?'stone':'none',weapon:i%4===0?'iron-spear':i%3===0?'stone-spear':'none',armor:i%5===0?'bronze-mail':'none',
     knowledge:i%4===0?[{id:'farming',level:3}]:[],
   }));
   const settlements=[{x:0,y:0,name:'First Vale',population:18},{x:1000,y:0,name:'Far Meadow',population:18},{x:3000,y:0,name:'New Outpost',population:4}];
@@ -36,6 +36,9 @@ function run(seed){
   if(!snap.kingdoms.some(k=>k.territorySites.includes(2))||!snap.kingdoms.some(k=>k.sites.length>1))throw new Error('territory should include an outpost absorbed after the realm was founded');
   if(!snap.kingdoms.every(k=>k.army>0&&k.armyStrength>0&&k.levyIds.length===k.army))throw new Error('citizen levies should track actual tool-holding people');
   if(!snap.kingdoms.every(k=>k.levyIds.every(id=>people.some(p=>p.id===id))))throw new Error('levy membership must reference real citizens, not spawned units');
+  if(!snap.kingdoms.every(k=>k.training>0&&k.readiness>0&&k.companies.length>0))throw new Error('levy members should train and organise into real-citizen companies');
+  if(!snap.kingdoms.every(k=>k.companies.every(co=>co.memberIds.length>=2&&co.memberIds.every(id=>k.levyIds.includes(id)))))throw new Error('company rosters must be formed from the kingdom levy');
+  if(!snap.kingdoms.every(k=>k.weaponed>0&&k.armoured>0))throw new Error('military readiness should count actual citizen weapons and armour');
   if(!snap.families.some(f=>f.members.some(m=>m.role==='child')))throw new Error('children must be recorded in family lineages');
   const formerLeader=snap.kingdoms[0].leaderId;
   const withoutLeader=people.filter(p=>p.id!==formerLeader);
@@ -52,6 +55,8 @@ console.log('PASS: children are born and recorded with both parents');
 console.log('PASS: settlements form kingdoms with leaders and populations');
 console.log('PASS: nearby outposts enter a growing realm and territory expands');
 console.log('PASS: citizen levies are grounded in existing adult tool holders');
+console.log('PASS: levy members train and form companies from actual citizens');
+console.log('PASS: weapon and armour counts reflect real equipment on levy members');
 console.log('PASS: ruling-family succession is recorded when a leader dies');
 console.log('PASS: family deaths are retained without double-counting');
 console.log('PASS: same seed and daily inputs produce identical society history');
