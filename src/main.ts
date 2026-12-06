@@ -1,15 +1,11 @@
-// The Long Run — the world only. A seeded, chunk-based 2D land
-// on a canvas: elevation with hills, mountains and plateaus,
-// rivers with tributaries flowing to sea and lake, biomes driven
-// by temperature/rainfall/humidity, ore veins and rock layers
-// under every tile, tree species per biome, and seasons that
-// shift the palette — plus a living layer on top (src/sim.ts):
-// plants that grow, spread and die, soil that wets and dries,
-// rain, and deposits that hold ore and can be mined out. Drag
-// (or WASD/arrows) to pan the view. The circular minimap shows
-// the land around the view; the Map button opens the world map
-// of every chunk generated so far. No character, no NPCs, no
-// gameplay yet — this pass is the land, and getting it right.
+// The Long Run — a seeded 2D living-world civilization sandbox.
+// Procedural terrain, rivers, biomes, geology, elements, seasons,
+// plants, soil, weather and disasters form the natural world.
+// Named people have needs, traits, knowledge, jobs, tools, farms,
+// families, children and ageing. Wildlife has individual needs and
+// food-web behaviour. Settlements can develop into kingdoms with
+// leaders, territory and diplomacy. The simulation is day-stepped;
+// the map and minimap show the world as it changes.
 import {
   World,
   TILE,
