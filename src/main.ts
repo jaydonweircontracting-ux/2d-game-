@@ -74,7 +74,7 @@ import { windAt, swayAt } from './wind';
 import { Names } from './names';
 import type { Wind, SwayKind } from './wind';
 import { People } from './people';
-import type { PersonState } from './people';
+import type { PersonState, Race, LifeRecord } from './people';
 import {
   shipRoutes,
   shipAt,
@@ -88,7 +88,7 @@ import type { ShipRoute, Bridge } from './valdrin';
 import { Civilization } from './civilization';
 import { SocialHistory } from './social';
 import { Society } from './society';
-import type { SocietyCitizen } from './society';
+import type { SocietyCitizen, SocietySave } from './society';
 import { Disasters, scheduleForDay, disasterWindDir } from './disasters';
 import { Wildlife, ANIMAL_SPECIES } from './animals';
 import type { AnimalSpecies } from './animals';
@@ -259,6 +259,134 @@ function renderSocietyPanel(): void {
     ...snapshot.events.slice(-6).reverse().map(e => `Day ${e.day}: ${e.title} — ${e.detail}`),
   ];
   societyReadout.textContent = lines.join('\n');
+}
+
+// — The Chronicle (Valdrin V2): the readable history —
+// births, deaths, discoveries, foundings and wars from
+// every record the game keeps, plus every life it remembers.
+const chroniclePanel = document.getElementById('chronicle-panel') as HTMLElement | null;
+const chronicleReadout = document.getElementById('chronicle-readout') as HTMLDivElement | null;
+let chroniclePersonId: number | null = null;
+document.getElementById('chronicle-btn')?.addEventListener('click', () => {
+  if (chroniclePanel) chroniclePanel.hidden = !chroniclePanel.hidden;
+  renderChroniclePanel();
+});
+document.getElementById('chronicle-close')?.addEventListener('click', () => {
+  if (chroniclePanel) chroniclePanel.hidden = true;
+});
+chronicleReadout?.addEventListener('click', (ev) => {
+  const target = (ev.target as HTMLElement).closest('[data-person]') as HTMLElement | null;
+  if (target) {
+    chroniclePersonId = Number(target.dataset.person);
+    renderChroniclePanel();
+    return;
+  }
+  const back = (ev.target as HTMLElement).closest('[data-back]') as HTMLElement | null;
+  if (back) {
+    chroniclePersonId = null;
+    renderChroniclePanel();
+  }
+});
+
+/** All chronicle entries from every record, newest first,
+ * deduped — society events are also fed into the
+ * civilization and social-history chronicles, so the same
+ * event appears in three places; the merge keeps one copy
+ * (society's detail wins, it is listed first). */
+function mergedChronicle(): Array<{ day: number; title: string; detail: string }> {
+  const seen = new Set<string>();
+  const out: Array<{ day: number; title: string; detail: string }> = [];
+  const push = (dayN: number, title: string, detail: string) => {
+    const k = `${dayN}|${title}`;
+    if (seen.has(k)) return;
+    seen.add(k);
+    out.push({ day: dayN, title, detail });
+  };
+  for (const e of society.snapshot().events) push(e.day, e.title, e.detail);
+  for (const c of socialHistory.snapshot().chronicle) push(c.day, c.title, c.detail);
+  for (const c of civilization.snapshot().chronicle) push(c.day, c.title, c.detail);
+  return out.sort((a, b) => b.day - a.day);
+}
+
+function renderChroniclePanel(): void {
+  if (!chronicleReadout) return;
+  const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const lives = people.lifeRecords();
+  const aliveIds = new Set(people.peopleList().map((p) => p.id));
+  const nameOf = (id: number) => {
+    const r = lives.find((l) => l.id === id);
+    return r ? `${r.name} ${r.surname}` : `#${id}`;
+  };
+  if (chroniclePersonId !== null) {
+    const rec = lives.find((l) => l.id === chroniclePersonId);
+    if (!rec) {
+      chroniclePersonId = null;
+      renderChroniclePanel();
+      return;
+    }
+    const siteName = people.siteList()[rec.birthSite]?.name ?? `Site ${rec.birthSite + 1}`;
+    const fate = rec.deathDay !== null
+      ? `Died Day ${rec.deathDay} — ${esc(rec.deathCause ?? '')}`
+      : aliveIds.has(rec.id)
+        ? `Alive — ${Math.floor((people.personDetail(rec.id)?.ageDays ?? 0) / 120)} years old`
+        : 'Fate unknown after the last session';
+    chronicleReadout.innerHTML = [
+      `<h4>${esc(rec.name)} ${esc(rec.surname)} — ${rec.race === 'elf' ? '🧝 Elf' : '🧑 Human'}</h4>`,
+      `<p>Born Day ${rec.birthDay} at ${esc(siteName)}</p>`,
+      `<p>Parents: ${rec.motherId !== null ? esc(nameOf(rec.motherId)) : '—'} &amp; ${rec.fatherId !== null ? esc(nameOf(rec.fatherId)) : '—'}</p>`,
+      `<p>Partner: ${rec.partnerId !== null ? esc(nameOf(rec.partnerId)) : 'none'}</p>`,
+      `<p>Children: ${rec.children.map((c) => esc(nameOf(c))).join(', ') || 'none'}</p>`,
+      `<p>Jobs: ${rec.jobs.map((j) => `${esc(j.profession)} (Day ${j.day})`).join(', ') || 'no trade yet'}</p>`,
+      `<p>Discoveries: ${rec.discoveries.map((k) => `${esc(k.name)} (Day ${k.day})`).join(', ') || 'none yet'}</p>`,
+      `<p>${fate}</p>`,
+      `<button data-back>← Back to the chronicle</button>`,
+    ].join('');
+    return;
+  }
+  const entries = mergedChronicle();
+  chronicleReadout.innerHTML = [
+    `<p>Day ${day} · ${lives.length} lives remembered · ${entries.length} events recorded</p>`,
+    '<h4>History</h4>',
+    ...(entries.length
+      ? entries.slice(0, 40).map((e) => `<p>Day ${e.day}: <b>${esc(e.title)}</b> — ${esc(e.detail)}</p>`)
+      : ['<p>Nothing has happened yet — the first days are still being written.</p>']),
+    '<h4>Lives</h4>',
+    ...lives.map((r) => {
+      const fate = r.deathDay !== null ? `d. Day ${r.deathDay} (${esc(r.deathCause ?? '')})`
+        : aliveIds.has(r.id) ? 'alive' : 'remembered';
+      return `<p><button data-person="${r.id}">${esc(r.name)} ${esc(r.surname)}</button> ${r.race === 'elf' ? '🧝' : '🧑'} · b. Day ${r.birthDay} · ${fate}</p>`;
+    }),
+  ].join('');
+}
+
+// — Society save/load (Valdrin V2): families, kingdoms,
+// life records and chronicle events persist per seed in
+// localStorage, and come back when the same seed loads.
+// Disabled in testmode so probes stay deterministic;
+// the hooks below let the probe drive a round-trip explicitly.
+const SOCIETY_SAVE_KEY = (seed: number) => `longrun-society-v1:${seed}`;
+function societySavePayload(): { seed: number; day: number; society: SocietySave; lives: LifeRecord[] } {
+  return { seed: world.seed, day, society: society.serialize(), lives: people.serializeLives() };
+}
+function saveSocietyState(): void {
+  if (testMode) return;
+  try {
+    localStorage.setItem(SOCIETY_SAVE_KEY(world.seed), JSON.stringify(societySavePayload()));
+  } catch { /* storage unavailable — play continues without persistence */ }
+}
+function restoreSocietyState(data: { seed: number; day: number; society: SocietySave; lives: LifeRecord[] }): boolean {
+  if (!data || data.seed !== world.seed || !data.society || !Array.isArray(data.lives)) return false;
+  people.restoreLives(data.lives);
+  society.restore(data.society, new Set(people.peopleList().map((p) => p.id)), day);
+  return true;
+}
+function loadSocietyState(): boolean {
+  if (testMode) return false;
+  try {
+    const raw = localStorage.getItem(SOCIETY_SAVE_KEY(world.seed));
+    if (!raw) return false;
+    return restoreSocietyState(JSON.parse(raw));
+  } catch { return false; }
 }
 document.getElementById('god-tools-btn')?.addEventListener('click', () => {
   if (godToolsPanel) godToolsPanel.hidden = !godToolsPanel.hidden;
@@ -680,7 +808,7 @@ interface DrawFigure {
   granary: boolean;
   /** Drawn mirrored when true (hut sprite is asymmetric). */
   flip: boolean;
-  person: { facingX: number; tunic: string; bob: number; ageDays: number } | null;
+  person: { facingX: number; tunic: string; bob: number; ageDays: number; race: Race } | null;
   /** A campfire: drawn procedurally (stone ring, logs, a
    * flickering flame) so it can animate with the clock. */
   fire: { id: number; lit: boolean; fuel: number } | null;
@@ -717,30 +845,33 @@ interface DrawFigure {
 }
 
 /** One person, drawn as a ~10px blocky figure (single-colour
- * tunic, like the video's people), feet at (baseX, baseY). */
-function drawPersonFigure(baseX: number, baseY: number, person: { facingX: number; tunic: string; bob: number; ageDays: number }, zoom: number): void {
+ * tunic, like the video's people), feet at (baseX, baseY).
+ * Elves (Valdrin V2) read taller and slimmer, with paler skin. */
+function drawPersonFigure(baseX: number, baseY: number, person: { facingX: number; tunic: string; bob: number; ageDays: number; race: Race }, zoom: number): void {
   const lifeScale = person.ageDays < 16 * 120 ? 0.62 : person.ageDays < 21 * 120 ? 0.84 : 1;
-  const z = zoom * lifeScale;
+  const elf = person.race === 'elf';
+  const z = zoom * lifeScale * (elf ? 1.18 : 1);
+  const w = elf ? 0.8 : 1;
   // Legs: two dark rects, swinging continuously with the
   // distance walked (one full swing per tile) — no discrete
   // flip, so the walk reads as a walk, not a flash.
   const swing = Math.sin(person.bob * Math.PI);
   const step = swing * 1.5 * z;
   gameCtx.fillStyle = '#3a2a18';
-  gameCtx.fillRect(baseX - 3 * z + step, baseY - 4 * z, 2 * z, 4 * z);
-  gameCtx.fillRect(baseX + z - step, baseY - 4 * z, 2 * z, 4 * z);
+  gameCtx.fillRect(baseX - 3 * z * w + step, baseY - 4 * z, 2 * z * w, 4 * z);
+  gameCtx.fillRect(baseX + z * w - step, baseY - 4 * z, 2 * z * w, 4 * z);
   // Tunic: one flat colour. Arms at the sides, same colour.
   gameCtx.fillStyle = person.tunic;
-  gameCtx.fillRect(baseX - 3 * z, baseY - 10 * z, 6 * z, 6 * z);
-  gameCtx.fillRect(baseX - 4 * z, baseY - 9 * z, z, 4 * z);
-  gameCtx.fillRect(baseX + 3 * z, baseY - 9 * z, z, 4 * z);
+  gameCtx.fillRect(baseX - 3 * z * w, baseY - 10 * z, 6 * z * w, 6 * z);
+  gameCtx.fillRect(baseX - 4 * z * w, baseY - 9 * z, z * w, 4 * z);
+  gameCtx.fillRect(baseX + 3 * z * w, baseY - 9 * z, z * w, 4 * z);
   // Head: skin, dark hair on top, shifted a pixel toward the
-  // facing direction.
+  // facing direction. Elves are paler.
   const hx = baseX + person.facingX * z;
-  gameCtx.fillStyle = '#e8b88a';
-  gameCtx.fillRect(hx - 2 * z, baseY - 14 * z, 4 * z, 4 * z);
+  gameCtx.fillStyle = elf ? '#f2cba6' : '#e8b88a';
+  gameCtx.fillRect(hx - 2 * z * w, baseY - 14 * z, 4 * z * w, 4 * z);
   gameCtx.fillStyle = '#3a2a18';
-  gameCtx.fillRect(hx - 2 * z, baseY - 14 * z, 4 * z, 2 * z);
+  gameCtx.fillRect(hx - 2 * z * w, baseY - 14 * z, 4 * z * w, 2 * z);
 }
 
 /** One campfire, drawn procedurally (stone ring, crossed
@@ -1489,7 +1620,7 @@ function drawMain(): void {
     }
     for (const r of people.renderList()) {
       if (r.x < x0 - 1 || r.x > x1 + 1 || r.y < y0 - 1 || r.y > y1 + 1) continue;
-      figures.push({ baseX: ox + (r.x + 0.5) * s, baseY: oy + (r.y + 1) * s, hut: false, granary: false, flip: false, person: { facingX: r.facingX, tunic: r.tunic, bob: r.bob, ageDays: r.ageDays }, fire: null, furnace: null, sturdy: false, shadowRx: 4 });
+      figures.push({ baseX: ox + (r.x + 0.5) * s, baseY: oy + (r.y + 1) * s, hut: false, granary: false, flip: false, person: { facingX: r.facingX, tunic: r.tunic, bob: r.bob, ageDays: r.ageDays, race: r.race }, fire: null, furnace: null, sturdy: false, shadowRx: 4 });
     }
   }
 
@@ -3307,6 +3438,7 @@ const personNeedsEl = document.getElementById('person-needs') as HTMLDivElement;
 const personTraitsEl = document.getElementById('person-traits') as HTMLDivElement;
 const personMindEl = document.getElementById('person-mind') as HTMLDivElement;
 const personKnowEl = document.getElementById('person-know') as HTMLDivElement;
+const personLifeEl = document.getElementById('person-life') as HTMLDivElement;
 document.getElementById('person-close')?.addEventListener('click', () => {
   personCard.hidden = true;
 });
@@ -3321,12 +3453,12 @@ function showPersonCard(id: number): void {
     d.tool === 'none' ? 'bare hands' : d.tool === 'stone' ? 'stone flakes' : d.tool === 'wood' ? 'wooden axe' : `${d.tool} axe`;
   const pickName = d.pick === 'none' ? 'no pick' : `${d.pick} pick`;
   const oreBits = [`Cu ${d.ore.copper}`, `Sn ${d.ore.tin}`, `Fe ${d.ore.iron}`, `C ${d.ore.coal}`].filter((b) => !b.endsWith(' 0')).join(' ');
-  personNameEl.textContent = `${d.name} — ${d.state} · 👷 ${d.profession}`;
+  personNameEl.textContent = `${d.name} ${d.surname} — ${d.race === 'elf' ? '🧝 Elf' : '🧑 Human'} · ${d.state} · 👷 ${d.profession}`;
   const ageYears = Math.floor(d.ageDays / 120);
   const lifeStage = ageYears < 2 ? 'infant' : ageYears < 13 ? 'child' : ageYears < 18 ? 'teenager' : ageYears < 60 ? 'adult' : 'elder';
   const family = society.familyOf(id);
-  const parentNames = people.peopleList().filter(p => p.id === d.motherId || p.id === d.fatherId).map(p => p.name);
-  personStateEl.textContent = `👤 ${ageYears}-year-old ${lifeStage} · ${d.sex} · 👪 ${family?.name ?? 'No family record'}${parentNames.length ? ` · Parents: ${parentNames.join(' & ')}` : ''} · 🏡 ${d.siteName ?? `Site ${d.site + 1}`} · 🪵 ${d.carried} wood · 🍎 ${d.food} food · 🌾 ${d.grain} grain · 🍞 ${d.bread} bread · 🌱 ${d.seeds.wheat + d.seeds.barley} seeds · 🔧 ${toolName} · ⛏️ ${pickName}${d.stone > 0 ? ` · 🪨 ${d.stone} stone` : ''}${oreBits ? ` · ⛏️ ${oreBits}` : ''}`;
+  const parentNames = people.peopleList().filter(p => p.id === d.motherId || p.id === d.fatherId).map(p => `${p.name} ${p.surname}`);
+  personStateEl.textContent = `👤 ${ageYears}-year-old ${lifeStage} · ${d.sex} · ${d.race} · 👪 ${family?.name ?? 'No family record'}${parentNames.length ? ` · Parents: ${parentNames.join(' & ')}` : ''} · 🏡 ${d.siteName ?? `Site ${d.site + 1}`} · 🪵 ${d.carried} wood · 🍎 ${d.food} food · 🌾 ${d.grain} grain · 🍞 ${d.bread} bread · 🌱 ${d.seeds.wheat + d.seeds.barley} seeds · 🔧 ${toolName} · ⛏️ ${pickName}${d.stone > 0 ? ` · 🪨 ${d.stone} stone` : ''}${oreBits ? ` · ⛏️ ${oreBits}` : ''}`;
   const n = d.needs;
   personNeedsEl.textContent =
     `🍗 ${Math.round(n.hunger)} · 💧 ${Math.round(n.thirst)} · ⚡ ${Math.round(n.energy)} · 🌡️ ${Math.round(n.warmth)} · ❤️ ${Math.round(n.health)}`;
@@ -3340,6 +3472,26 @@ function showPersonCard(id: number): void {
     ? `🧠 ${mind.mood} · ${mind.emotions.slice(0, 3).map(e => `${e.name} ${e.strength}`).join(' · ')} | Wants: ${mind.wants.slice(0, 3).map(w => `${w.name} ${Math.round(w.urgency)}`).join(' · ')} | Stories heard: ${mind.knownStories}`
     : '🧠 Mind forming…';
   personKnowEl.textContent = `${know} — ${skills}`;
+  // Life summary (Valdrin V2): born, jobs, discoveries,
+  // partner and children, death — the record the chronicle
+  // keeps even after the person is gone.
+  if (personLifeEl) {
+    const life = d.life;
+    if (life) {
+      const names = new Map(people.lifeRecords().map((r) => [r.id, `${r.name} ${r.surname}`]));
+      const siteName = people.siteList()[life.birthSite]?.name ?? `Site ${life.birthSite + 1}`;
+      const jobs = life.jobs.map((j) => `${j.profession} (Day ${j.day})`).join(', ') || 'no trade yet';
+      const discs = life.discoveries.map((k) => `${k.name} (Day ${k.day})`).join(', ') || 'none yet';
+      const partner = life.partnerId !== null ? (names.get(life.partnerId) ?? 'unknown') : 'none';
+      const kids = life.children.map((c) => names.get(c) ?? `#${c}`).join(', ') || 'none';
+      const fate = life.deathDay !== null
+        ? `Died Day ${life.deathDay} (${life.deathCause})`
+        : `Alive, ${ageYears} years old`;
+      personLifeEl.textContent = `📖 Born Day ${life.birthDay} at ${siteName} · Jobs: ${jobs} · Discoveries: ${discs} · Partner: ${partner} · Children: ${kids} · ${fate}`;
+    } else {
+      personLifeEl.textContent = '';
+    }
+  }
   personCard.hidden = false;
 }
 
@@ -3527,6 +3679,7 @@ function frameBody(now: number): void {
     wildlifeCountsEl.textContent = `Alive: ${w.total} · Rabbits ${w.bySpecies.rabbit} · Deer ${w.bySpecies.deer} · Predators ${w.bySpecies.fox + w.bySpecies.wolf + w.bySpecies.bear}`;
   }
   if (societyPanel && !societyPanel.hidden && frameCount % 30 === 0) renderSocietyPanel();
+  if (chroniclePanel && !chroniclePanel.hidden && frameCount % 30 === 0) renderChroniclePanel();
   // People step on game time: the clock speed drives them,
   // and a paused clock pauses them.
   people.update(dt, TIME_SPEEDS[timeSpeedIdx], day, minutesOfDay);
@@ -3541,7 +3694,7 @@ function frameBody(now: number): void {
       const detail = people.personDetail(p.id);
       return {
         id: p.id, name: p.name, x: p.x, y: p.y, site: p.site, siteName: detail?.siteName,
-        state: p.state, needs: p.needs,
+        state: p.state, needs: p.needs, race: p.race,
         traits: detail?.traits ?? { curiosity:50, intelligence:50, creativity:50, memory:50, sociability:50, cooperation:50, caution:50, ambition:50 },
         knowledge: detail?.knowledge ?? [],
       };
@@ -3550,7 +3703,7 @@ function frameBody(now: number): void {
       const detail = people.personDetail(p.id);
       const traits = detail?.traits ?? { ambition:50, cooperation:50, sociability:50, intelligence:50, memory:50 };
       return { id:p.id,name:p.name,site:p.site,x:p.x,y:p.y,ageDays:p.ageDays,sex:p.sex,motherId:p.motherId,fatherId:p.fatherId,
-        state:p.state,needs:p.needs,traits:{ambition:traits.ambition,cooperation:traits.cooperation,sociability:traits.sociability,intelligence:traits.intelligence,memory:traits.memory},
+        state:p.state,needs:p.needs,race:p.race,surname:p.surname,traits:{ambition:traits.ambition,cooperation:traits.cooperation,sociability:traits.sociability,intelligence:traits.intelligence,memory:traits.memory},
         knowledge:(detail?.knowledge??[]).map(k=>({id:k.id,level:k.level})),tool:detail?.tool,
         skills:(detail?.skills??[]).map(s=>({id:s.id,level:s.level})) };
     });
@@ -3562,12 +3715,16 @@ function frameBody(now: number): void {
       const child = people.birthChild(motherId,fatherId,birthDay);
       if (!child) return null;
       const societyChild: SocietyCitizen = { id:child.id,name:child.name,site:child.site,x:child.x,y:child.y,ageDays:child.ageDays,sex:child.sex,
-        motherId:child.motherId,fatherId:child.fatherId,state:child.state,needs:child.needs,
+        motherId:child.motherId,fatherId:child.fatherId,state:child.state,needs:child.needs,race:child.race,surname:child.surname,
         traits:{ambition:child.traits.ambition,cooperation:child.traits.cooperation,sociability:child.traits.sociability,intelligence:child.traits.intelligence,memory:child.traits.memory},
         knowledge:child.knowledge.summary().map(k=>({id:k.id,level:k.level})),tool:child.tool };
       societyCitizens.push(societyChild);
       return societyChild;
     });
+    // Society save (Valdrin V2): families, kingdoms and life
+    // records persist per seed — saveSocietyState is a no-op
+    // in testmode, so probes stay deterministic.
+    saveSocietyState();
     const newSocietyEvents = society.snapshot().events.slice(previousSocietyEventCount);
     for (const event of newSocietyEvents) {
       const historyKind = event.kind === 'birth' ? 'population' : event.kind === 'death' ? 'crisis' : event.kind === 'kingdom' ? 'milestone' : 'settlement';
@@ -3624,6 +3781,14 @@ function frameBody(now: number): void {
   if (!mapPanel.hidden && frameCount % 30 === 0) drawMap();
 }
 showSeed();
+// Restore a saved society for this seed (Valdrin V2) —
+// a returning player finds their families, kingdoms and
+// remembered lives where they left them. No-op in testmode
+// and when no save exists for the seed.
+loadSocietyState();
+// Save again when the page goes away, so the latest day is
+// the one that comes back.
+window.addEventListener('pagehide', saveSocietyState);
 // Warm the globe bake for the start centre, budgeted over
 // the first frames — so the planet is already painted when
 // the user first zooms out, instead of baking on demand.
@@ -3675,6 +3840,9 @@ function advanceDays(n: number): void {
     disasters = makeDisasters();
     scheduleWarmup();
     showSeed();
+    // A save for the new seed comes back with it (Valdrin
+    // V2) — no-op in testmode and when no save exists.
+    loadSocietyState();
   },
   tileAt: (x: number, y: number): Terrain => world.tileAt(x, y),
   terrainAt: (x: number, y: number): Terrain => world.tileAt(x, y),
@@ -3931,6 +4099,21 @@ function advanceDays(n: number): void {
   // Emotional life, personal wants, cultural discoveries, oral rumours and books.
   socialHistory: () => socialHistory.snapshot(),
   personMind: (id: number) => socialHistory.person(id),
+  // Lives and the chronicle (Valdrin V2): per-person life
+  // records, the merged chronicle, and an explicit society
+  // save/restore round-trip for the probe (auto save/load is
+  // off in testmode).
+  lifeRecord: (id: number) => people.lifeRecord(id),
+  lifeRecords: () => people.lifeRecords(),
+  chronicle: () => mergedChronicle(),
+  societySave: () => JSON.stringify(societySavePayload()),
+  societyRestore: (json: string): boolean => {
+    try {
+      return restoreSocietyState(JSON.parse(json));
+    } catch {
+      return false;
+    }
+  },
   discoveryList: () => socialHistory.snapshot().discoveries,
   rumours: () => socialHistory.snapshot().rumours,
   historyBooks: () => socialHistory.snapshot().books,

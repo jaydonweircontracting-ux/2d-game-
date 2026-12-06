@@ -141,6 +141,43 @@ export type Tool = 'none' | 'stone' | 'wood' | 'copper' | 'bronze' | 'iron';
  * copper, ore is chipped out by hand, slowly. */
 export type Pick = 'none' | 'copper' | 'bronze' | 'iron';
 
+/** Races (Valdrin V2): humans live ~70–90 years; elves live
+ * ~4x as long and favour woodcraft and knowledge, while
+ * humans favour farming, cooking and metalcraft. */
+export type Race = 'human' | 'elf';
+export const RACE_LIFESPAN: Record<Race, number> = { human: 1, elf: 4 };
+export const ELF_FRACTION = 0.25;
+
+/** Skill XP multipliers by race (Valdrin V2 trade
+ * affinities): elves favour woodcraft and gathering,
+ * humans favour farming, cooking and metalcraft.
+ * Exported for tests; gainSkill applies them. */
+export const SKILL_AFFINITY: Record<Race, Partial<Record<SkillId, number>>> = {
+  elf: { woodworking: 1.5, gathering: 1.5 },
+  human: { farming: 1.5, cooking: 1.5, toolmaking: 1.25, smithing: 1.25 },
+};
+
+/** One person's life, kept forever — the chronicle never
+ * forgets a life, even after the person is gone. */
+export interface LifeRecord {
+  id: number;
+  name: string;
+  surname: string;
+  race: Race;
+  birthDay: number;
+  birthSite: number;
+  birthX: number;
+  birthY: number;
+  motherId: number | null;
+  fatherId: number | null;
+  partnerId: number | null;
+  children: number[];
+  jobs: Array<{ profession: string; day: number }>;
+  discoveries: Array<{ id: string; name: string; day: number }>;
+  deathDay: number | null;
+  deathCause: string | null;
+}
+
 /** Ore carried from a deposit (Milestone 6). */
 export interface OreCarried {
   copper: number;
@@ -152,6 +189,11 @@ export interface OreCarried {
 export interface Person {
   id: number;
   name: string;
+  /** Family surname (Valdrin V2): a founder's surname is
+   * their own first name; a child inherits the father's. */
+  surname: string;
+  /** Race (Valdrin V2): 'human' or 'elf'. */
+  race: Race;
   ageDays: number;
   lifespanDays: number;
   sex: 'female' | 'male';
@@ -418,6 +460,37 @@ export class People {
   huts: Hut[] = [];
   fires: Fire[] = [];
   bones: Bones[] = [];
+  /** Life records (Valdrin V2): one per person, kept
+   * forever — the chronicle never forgets a life, even
+   * after the person dies or leaves the live sim. */
+  private lives = new Map<number, LifeRecord>();
+
+  /** One person's life record, or null if unknown. */
+  lifeRecord(id: number): LifeRecord | null {
+    const rec = this.lives.get(id);
+    return rec ? { ...rec, children: [...rec.children], jobs: rec.jobs.map((j) => ({ ...j })), discoveries: rec.discoveries.map((d) => ({ ...d })) } : null;
+  }
+
+  /** Every life record the game remembers, oldest first. */
+  lifeRecords(): LifeRecord[] {
+    return [...this.lives.values()].sort((a, b) => a.id - b.id).map((r) => this.lifeRecord(r.id)!);
+  }
+
+  /** Serialise life records for a save (Valdrin V2). */
+  serializeLives(): LifeRecord[] {
+    return this.lifeRecords();
+  }
+
+  /** Restore life records from a save; records for people
+   * who are not in the live sim stay as remembered history. */
+  restoreLives(records: LifeRecord[]): void {
+    this.lives = new Map(records.map((r) => [r.id, {
+      ...r,
+      children: [...(r.children ?? [])],
+      jobs: (r.jobs ?? []).map((j) => ({ ...j })),
+      discoveries: (r.discoveries ?? []).map((d) => ({ ...d })),
+    }]));
+  }
   /** Place-names (src/names.ts): people create names by
    * settling and travelling, and spread them by gossip.
    * Set by main.ts after construction — null in stub-world
@@ -488,11 +561,18 @@ export class People {
     const spot = this.nearWalkable(site.x, site.y, 3) ?? { x: site.x, y: site.y };
     const id = this.nextPerson++;
     const door = this.doorstepFor(site.x, site.y);
+    const name = FIRST_NAMES[Math.floor(mulberry32(this.seed ^ (id * 2654435761))() * FIRST_NAMES.length) % FIRST_NAMES.length];
+    // Race (Valdrin V2): ~1 in 4 founders is an elf; elves
+    // live ~4x as long as humans (lifespan is in days, 120
+    // days to a year). A founder's surname is their own name.
+    const race: Race = mulberry32(this.seed ^ (id * 97531 + 53))() < ELF_FRACTION ? 'elf' : 'human';
     const p: Person = {
       id,
-      name: FIRST_NAMES[Math.floor(mulberry32(this.seed ^ (id * 2654435761))() * FIRST_NAMES.length) % FIRST_NAMES.length],
+      name,
+      surname: name,
+      race,
       ageDays: (18 + Math.floor(mulberry32(this.seed ^ (id * 7919 + 11))() * 24)) * 120,
-      lifespanDays: (70 + Math.floor(mulberry32(this.seed ^ (id * 104729 + 19))() * 21)) * 120,
+      lifespanDays: (70 + Math.floor(mulberry32(this.seed ^ (id * 104729 + 19))() * 21)) * 120 * RACE_LIFESPAN[race],
       sex: mulberry32(this.seed ^ (id * 65537 + 31))() < 0.5 ? 'female' : 'male',
       motherId: null,
       fatherId: null,
@@ -551,6 +631,25 @@ export class People {
       teaches: 0,
     };
     this.people.push(p);
+    // The life record opens at birth and is kept forever.
+    this.lives.set(id, {
+      id,
+      name: p.name,
+      surname: p.surname,
+      race: p.race,
+      birthDay: 1,
+      birthSite: siteIdx,
+      birthX: spot.x,
+      birthY: spot.y,
+      motherId: null,
+      fatherId: null,
+      partnerId: null,
+      children: [],
+      jobs: [],
+      discoveries: [],
+      deathDay: null,
+      deathCause: null,
+    });
     return p;
   }
 
@@ -564,8 +663,22 @@ export class People {
     const child = this.spawnPerson({ x: mother.homeX, y: mother.homeY }, mother.site);
     if (!child) return null;
     child.ageDays = 0;
+    // Race (Valdrin V2): same-race parents pass their race
+    // on; a mixed-race child takes one parent's race,
+    // deterministically by child id.
+    child.race = mother.race === father.race ? mother.race
+      : (mulberry32(this.seed ^ (child.id * 97531 + 53))() < 0.5 ? mother.race : father.race);
+    // Lifespan: average the parents' human-equivalent
+    // lifespans, mutate, then scale to the child's race and
+    // clamp to that race's band (humans 60–100 years, elves
+    // 240–400 years).
+    const humanEquiv = (p: Person) => p.lifespanDays / RACE_LIFESPAN[p.race];
     const lifespanMutation = (mulberry32(this.seed ^ (child.id * 104729 + 19))() - 0.5) * 10 * 120;
-    child.lifespanDays = Math.max(60 * 120, Math.min(100 * 120, Math.round((mother.lifespanDays + father.lifespanDays) / 2 + lifespanMutation)));
+    const baseDays = (humanEquiv(mother) + humanEquiv(father)) / 2 + lifespanMutation;
+    const band = child.race === 'elf' ? [240 * 120, 400 * 120] : [60 * 120, 100 * 120];
+    child.lifespanDays = Math.max(band[0], Math.min(band[1], Math.round(baseDays * RACE_LIFESPAN[child.race])));
+    // Surname: a child inherits the father's surname.
+    child.surname = father.surname;
     child.sex = mulberry32(this.seed ^ (child.id * 65537 + 31))() < 0.5 ? 'female' : 'male';
     const traitKeys: Array<keyof Traits> = ['curiosity','intelligence','creativity','memory','strength','sociability','cooperation','caution','ambition'];
     const inheritedTraits = { ...child.traits };
@@ -579,6 +692,31 @@ export class People {
     child.knowledge.inheritFrom([mother.knowledge, father.knowledge], child.traits.memory, inheritanceRng);
     child.motherId = motherId;
     child.fatherId = fatherId;
+    // The life record opens at the real birth: correct the
+    // day/place spawnPerson stamped, link both parents, and
+    // record the child on each parent's record.
+    const rec = this.lives.get(child.id);
+    if (rec) {
+      rec.birthDay = day;
+      rec.birthSite = mother.site;
+      // Born beside the mother (child.x is set to this below).
+      rec.birthX = mother.x + (child.id % 2 ? 1 : -1);
+      rec.birthY = mother.y;
+      rec.motherId = motherId;
+      rec.fatherId = fatherId;
+      rec.surname = child.surname;
+      rec.race = child.race;
+    }
+    const mRec = this.lives.get(motherId);
+    if (mRec) {
+      mRec.partnerId = fatherId;
+      if (!mRec.children.includes(child.id)) mRec.children.push(child.id);
+    }
+    const fRec = this.lives.get(fatherId);
+    if (fRec) {
+      fRec.partnerId = motherId;
+      if (!fRec.children.includes(child.id)) fRec.children.push(child.id);
+    }
     child.x = mother.x + (child.id % 2 ? 1 : -1);
     child.y = mother.y;
     child.prevX = child.x; child.prevY = child.y; child.rx = child.x; child.ry = child.y;
@@ -761,6 +899,22 @@ export class People {
             p.needs.thirst = Math.max(0, p.needs.thirst - 0.8 * elapsed);
           }
           if (p.ageDays >= 16 * 120) { p.state = 'idle'; p.timer = STEP_MINUTES; }
+        }
+      }
+      // Life records (Valdrin V2): a new job or a discovery
+      // at level 3+ is written into the person's record, and
+      // kept forever — the chronicle never forgets a life.
+      for (const p of this.people) {
+        const rec = this.lives.get(p.id);
+        if (!rec) continue;
+        const prof = this.professionOf(p);
+        if (prof !== 'Settler' && rec.jobs[rec.jobs.length - 1]?.profession !== prof) {
+          rec.jobs.push({ profession: prof, day });
+        }
+        for (const k of p.knowledge.summary()) {
+          if (k.level >= 3 && !rec.discoveries.some((d) => d.id === k.id)) {
+            rec.discoveries.push({ id: k.id, name: k.name, day });
+          }
         }
       }
     }
@@ -1150,6 +1304,17 @@ export class People {
   private die(p: Person): void {
     if (p.target) this.claimed.delete(key(p.target.x, p.target.y));
     this.bones.push({ x: p.x, y: p.y, name: p.name, day: this.lastDay });
+    // The life record closes at death — cause by the need
+    // that failed, or old age when the lifespan ran out.
+    const rec = this.lives.get(p.id);
+    if (rec && rec.deathDay === null) {
+      rec.deathDay = this.lastDay;
+      rec.deathCause = p.ageDays >= p.lifespanDays ? 'old age'
+        : p.needs.hunger <= 5 ? 'hunger'
+        : p.needs.thirst <= 5 ? 'thirst'
+        : p.needs.warmth <= 5 ? 'cold'
+        : 'sickness';
+    }
     this.people = this.people.filter((q) => q !== p);
     this.version++;
   }
@@ -1320,6 +1485,9 @@ export class People {
       (q) => q !== p && Math.max(Math.abs(q.x - p.x), Math.abs(q.y - p.y)) <= 3,
     );
     if (!nb) return false;
+    // Cross-race prejudice (Valdrin V2): teaching and gossip
+    // flow less freely between races (x0.7 on the roll).
+    const crossRace = p.race !== nb.race ? 0.7 : 1;
     // Share food with a hungry neighbour (cooperation).
     if (p.food >= 2 && nb.needs.hunger < 20 && p.traits.cooperation >= 40 && this.rng() < p.traits.cooperation / 200) {
       p.food -= 1;
@@ -1330,7 +1498,7 @@ export class People {
     }
     // Teach something I know well (sociability). Only one
     // lesson per decision — teaching takes a moment.
-    if (this.rng() < (p.traits.sociability / 100) * 0.5) {
+    if (this.rng() < (p.traits.sociability / 100) * 0.5 * crossRace) {
       for (const def of DISCOVERIES) {
         const mine = p.knowledge.levelOf(def.id);
         if (mine < def.teachMin) continue;
@@ -1348,7 +1516,7 @@ export class People {
     // yet. Names spread person to person, like knowledge —
     // a lone explorer's name only shows on the map once
     // they have told someone.
-    if (this.names && this.rng() < (p.traits.sociability / 100) * 0.5) {
+    if (this.names && this.rng() < (p.traits.sociability / 100) * 0.5 * crossRace) {
       if (this.names.gossip(p.id, nb.id, this.rng) !== null) {
         p.state = 'idle';
         p.wait = 2;
@@ -1516,7 +1684,7 @@ export class People {
       const mult = 2 + skillLevel(p.skills.cooking) * 0.1;
       p.needs.hunger = this.clampNeed(p.needs.hunger + MEAL_HUNGER * mult);
       p.cookedMeals++;
-      p.skills.cooking += 5;
+      this.gainSkill(p, 'cooking', 5);
       if (p.knowledge.levelOf('cooking') === 0) p.knowledge.observe('cooking');
       else if (p.cookedMeals >= 3 && p.knowledge.levelOf('cooking') < 3) p.knowledge.setLevel('cooking', 3);
       else p.knowledge.practice('cooking', 5);
@@ -1648,7 +1816,7 @@ export class People {
       if (!planted) continue;
       if (t.variety === 'barley') p.seeds.barley--;
       else p.seeds.wheat--;
-      p.skills.farming += 5;
+      this.gainSkill(p, 'farming', 5);
       this.farmPractice(p, 5);
       this.version++;
       return true;
@@ -1686,7 +1854,7 @@ export class People {
       else p.seeds.wheat--;
       sown++;
     }
-    p.skills.farming += 10;
+    this.gainSkill(p, 'farming', 10);
     this.farmPractice(p, 10);
     this.version++;
     // Walk there to sow the rest.
@@ -1810,7 +1978,7 @@ export class People {
       this.farm.plantOrchard(p.site, p.target.x, p.target.y, p.fruitSeed.species as TreeSpecies);
       p.fruitSeed.n--;
       if (p.fruitSeed.n <= 0) p.fruitSeed = null;
-      p.skills.farming += 10;
+      this.gainSkill(p, 'farming', 10);
       this.farmPractice(p, 10);
       this.version++;
     }
@@ -1871,7 +2039,7 @@ export class People {
       if (!p.fruitSeed) p.fruitSeed = { species: got.species, n: 0 };
       if (p.fruitSeed.species === got.species) p.fruitSeed.n += FRUIT_SEEDS_PER_PICK;
       else if (p.fruitSeed.n === 0) p.fruitSeed = { species: got.species, n: FRUIT_SEEDS_PER_PICK };
-      p.skills.gathering += 5;
+      this.gainSkill(p, 'gathering', 5);
       p.target = null;
     }
   }
@@ -1882,7 +2050,7 @@ export class People {
     if (p.knowledge.levelOf('farming') < 4) return false;
     if (this.farm.take(p.site, 'grain', MILL_GRAIN) < MILL_GRAIN) return false;
     this.farm.store(p.site, 'flour', MILL_GRAIN);
-    p.skills.farming += 5;
+    this.gainSkill(p, 'farming', 5);
     this.farmPractice(p, 5);
     this.version++;
     return true;
@@ -1896,7 +2064,7 @@ export class People {
     if (p.knowledge.levelOf('farming') < 4 && p.knowledge.levelOf('cooking') < 3) return false;
     if (this.farm.take(p.site, 'flour', 1) < 1) return false;
     this.farm.store(p.site, 'bread', 1);
-    p.skills.cooking += 10;
+    this.gainSkill(p, 'cooking', 10);
     this.farmPractice(p, 5);
     this.version++;
     return true;
@@ -2119,8 +2287,18 @@ export class People {
 
   /** Steps of watching before an observation lands: curious
    * people notice faster (3 steps) than incurious ones (9). */
+  /** Trade affinities (Valdrin V2): elves learn woodcraft
+   * and gathering faster; humans learn farming, cooking
+   * and metalcraft faster. Real XP multipliers, not labels. */
+  private gainSkill(p: Person, id: SkillId, xp: number): void {
+    p.skills[id] += Math.round(xp * (SKILL_AFFINITY[p.race][id] ?? 1));
+  }
+
   private observeThreshold(p: Person): number {
-    return Math.max(3, 10 - Math.floor(p.traits.curiosity / 15));
+    // Elves notice faster: fewer observations to learn
+    // (knowledge affinity, Valdrin V2).
+    const base = Math.max(3, 10 - Math.floor(p.traits.curiosity / 15));
+    return p.race === 'elf' ? Math.max(2, Math.round(base * 0.8)) : base;
   }
 
   /** One real experiment attempt. Success grants the thing:
@@ -2134,7 +2312,7 @@ export class People {
     }
     const res = p.knowledge.attempt(disc, p.traits, skillLevel(p.skills.toolmaking), this.rng);
     p.experimentsAttempted++;
-    p.skills.toolmaking += 5;
+    this.gainSkill(p, 'toolmaking', 5);
     if (!res.success) return res;
     if (disc === 'stone-cutting') {
       p.tool = 'stone';
@@ -2142,7 +2320,7 @@ export class People {
     } else if (disc === 'wooden-tools') {
       p.tool = 'wood';
       p.carried = Math.max(0, p.carried - 2);
-      p.skills.toolmaking += 10;
+      this.gainSkill(p, 'toolmaking', 10);
       p.knowledge.practice('wooden-tools', 10);
     } else if (disc === 'fire') {
       this.buildFire(p);
@@ -2375,7 +2553,7 @@ export class People {
     if (res.element && res.extracted > 0) {
       const kind = this.oreKindFor(res.element);
       if (kind) p.ore[kind] += res.extracted;
-      p.skills.mining += 25;
+      this.gainSkill(p, 'mining', 25);
       p.knowledge.practice('mining', 10);
     }
     const dep = this.w.depositAt ? this.w.depositAt(p.target.x, p.target.y) : null;
@@ -2578,7 +2756,7 @@ export class People {
     if (kind === 'charcoal') p.carried -= r.chargeWood;
     const res = this.industry.loadJob(f, kind, p.id);
     if (!res.ok) return false;
-    p.skills.smelting += 10;
+    this.gainSkill(p, 'smelting', 10);
     p.knowledge.practice('smelting', 10);
     return true;
   }
@@ -2640,7 +2818,7 @@ export class People {
       p.tool = job.tier;
       p.toolWear = TOOL_DURABILITY[job.tier];
     }
-    p.skills.smithing += 25;
+    this.gainSkill(p, 'smithing', 25);
     const disc = job.tier === 'bronze' ? 'bronze' : job.tier === 'iron' ? 'iron-smelting' : 'smelting';
     p.knowledge.practice(disc, 10);
     p.knowledge.practice('toolmaking', 5);
@@ -2655,7 +2833,7 @@ export class People {
       if (loaderId !== null && kind) {
         const loader = this.people.find((q) => q.id === loaderId);
         if (loader) {
-          loader.skills.smelting += 10;
+          this.gainSkill(loader, 'smelting', 10);
           const disc = kind === 'bronze' ? 'bronze' : kind === 'iron' ? 'iron-smelting' : 'smelting';
           loader.knowledge.practice(disc, 10);
         }
@@ -2846,7 +3024,7 @@ export class People {
         // strong swing splits the trunk cleanly (+1).
         const bonus = skillLevel(p.skills.woodworking) + (p.traits.strength >= 70 ? 1 : 0);
         p.carried = Math.min(this.carryCap(p), p.carried + yld.wood + bonus);
-        p.skills.woodworking += 10;
+        this.gainSkill(p, 'woodworking', 10);
         p.knowledge.practice('wooden-tools', 5);
       }
       p.target = null;
@@ -2919,18 +3097,18 @@ export class People {
           const variety = yld.variety ?? 'wheat';
           if (this.farm.fieldAt(p.target.x, p.target.y)) {
             p.grain += yld.food + bonus;
-            p.skills.farming += 10;
+            this.gainSkill(p, 'farming', 10);
             this.farmPractice(p, 10);
           } else {
             p.food += yld.food + bonus;
           }
           if (variety === 'barley') p.seeds.barley += SEEDS_PER_HARVEST;
           else p.seeds.wheat += SEEDS_PER_HARVEST;
-          p.skills.gathering += 10;
+          this.gainSkill(p, 'gathering', 10);
         } else {
           // A skilled gatherer finds more food on the plant.
           p.food += yld.food + skillLevel(p.skills.gathering);
-          p.skills.gathering += 10;
+          this.gainSkill(p, 'gathering', 10);
         }
       }
       p.target = null;
@@ -3230,10 +3408,11 @@ export class People {
   /** Render list: the gliding render positions (rx/ry) for
    * the live pass, y-sorted by the caller like the plants.
    * bob drives the continuous leg swing. */
-  renderList(): Array<{ x: number; y: number; facingX: number; tunic: string; name: string; state: PersonState; bob: number; ageDays: number; sex: 'female' | 'male' }> {
-    const out: Array<{ x: number; y: number; facingX: number; tunic: string; name: string; state: PersonState; bob: number; ageDays: number; sex: 'female' | 'male' }> = [];
+  renderList(): Array<{ id: number; x: number; y: number; facingX: number; tunic: string; name: string; state: PersonState; bob: number; ageDays: number; sex: 'female' | 'male'; race: Race }> {
+    const out: Array<{ id: number; x: number; y: number; facingX: number; tunic: string; name: string; state: PersonState; bob: number; ageDays: number; sex: 'female' | 'male'; race: Race }> = [];
     for (const p of this.people) {
       out.push({
+        id: p.id,
         x: p.rx,
         y: p.ry,
         facingX: p.facingX,
@@ -3243,6 +3422,7 @@ export class People {
         bob: p.bob,
         ageDays: p.ageDays,
         sex: p.sex,
+        race: p.race,
       });
     }
     return out;
@@ -3265,10 +3445,12 @@ export class People {
     return this.wander(p);
   }
 
-  peopleList(): Array<{ id: number; name: string; ageDays: number; lifespanDays: number; sex: 'female' | 'male'; motherId: number | null; fatherId: number | null; x: number; y: number; state: PersonState; carried: number; homeX: number; homeY: number; site: number; food: number; grain: number; flour: number; bread: number; seeds: { wheat: number; barley: number }; tool: Tool; pick: Pick; ore: OreCarried; stone: number; profession: string; needs: Needs }> {
+  peopleList(): Array<{ id: number; name: string; surname: string; race: Race; ageDays: number; lifespanDays: number; sex: 'female' | 'male'; motherId: number | null; fatherId: number | null; x: number; y: number; state: PersonState; carried: number; homeX: number; homeY: number; site: number; food: number; grain: number; flour: number; bread: number; seeds: { wheat: number; barley: number }; tool: Tool; pick: Pick; ore: OreCarried; stone: number; profession: string; needs: Needs }> {
     return this.people.map((p) => ({
       id: p.id,
       name: p.name,
+      surname: p.surname,
+      race: p.race,
       ageDays: p.ageDays,
       lifespanDays: p.lifespanDays,
       sex: p.sex,
@@ -3372,6 +3554,9 @@ export class People {
   personDetail(id: number): {
     id: number;
     name: string;
+    surname: string;
+    race: Race;
+    life: LifeRecord | null;
     ageDays: number;
     lifespanDays: number;
     sex: 'female' | 'male';
@@ -3416,6 +3601,9 @@ export class People {
     return {
       id: p.id,
       name: p.name,
+      surname: p.surname,
+      race: p.race,
+      life: this.lifeRecord(id),
       ageDays: p.ageDays,
       lifespanDays: p.lifespanDays,
       sex: p.sex,

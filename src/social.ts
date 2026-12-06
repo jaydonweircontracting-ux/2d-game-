@@ -1,12 +1,14 @@
 // social.ts — individual emotional state, wants, oral culture and written history.
 // This is an additive daily layer: People remains authoritative for physical needs/actions.
+import type { Race } from './people';
+
 export type EmotionName = 'content' | 'curious' | 'afraid' | 'stressed' | 'lonely' | 'hopeful' | 'angry' | 'sad';
 export type WantName = 'food' | 'water' | 'rest' | 'warmth' | 'safety' | 'belonging' | 'knowledge' | 'recognition' | 'comfort';
 export interface MindNeeds { hunger:number; thirst:number; energy:number; warmth:number; health:number }
 export interface MindTraits { curiosity:number; intelligence:number; creativity:number; memory:number; sociability:number; cooperation:number; caution:number; ambition:number }
 export interface SocialCitizen {
   id:number; name:string; x:number; y:number; site:number; siteName?:string|null;
-  state:string; needs:MindNeeds; traits:MindTraits;
+  state:string; needs:MindNeeds; traits:MindTraits; race:Race;
   knowledge:Array<{id:string;name:string;level:number;levelName:string}>;
 }
 export interface EmotionValue { name:EmotionName; strength:number }
@@ -105,7 +107,10 @@ export class SocialHistory {
         for(const listener of citizens) {
           if(listener.id===teller.id||listener.site!==teller.site||r.knownBy.includes(listener.id)) continue;
           if(Math.hypot(listener.x-teller.x,listener.y-teller.y)>6) continue;
-          const chance=0.08+(t.sociability/100)*0.22+(listener.traits.memory/100)*0.08;
+          const chance=(0.08+(t.sociability/100)*0.22+(listener.traits.memory/100)*0.08)
+            // Cross-race prejudice (Valdrin V2): rumours
+            // spread less freely between races.
+            *(teller.race===listener.race?1:0.8);
           const roll=((day*73856093)^(teller.id*19349663)^(listener.id*83492791)^(r.id*2654435761))>>>0;
           if(roll/4294967296<chance) {
             const distortion=(100-listener.traits.memory)*0.0025;

@@ -1,8 +1,10 @@
 // society.ts — family lineages, settlement leadership and emergent kingdoms.
 // This is an additive layer: People owns the actual citizens and their needs.
+import type { Race } from './people';
+
 export interface SocietyCitizen {
   id:number; name:string; site:number; x:number; y:number; ageDays:number; sex:'female'|'male';
-  motherId:number|null; fatherId:number|null; state:string;
+  motherId:number|null; fatherId:number|null; state:string; race:Race; surname?:string;
   needs:{hunger:number;thirst:number;energy:number;warmth:number;health:number};
   traits:{ambition:number;cooperation:number;sociability:number;intelligence:number;memory:number};
   knowledge?:Array<{id:string;level:number}>;
@@ -15,7 +17,7 @@ export interface FamilyMember {
   motherId:number|null;fatherId:number|null;alive:boolean;deathDay:number|null;
 }
 export interface FamilyRecord {
-  id:number;name:string;site:number;formedDay:number;parents:number[];
+  id:number;name:string;surname:string;site:number;formedDay:number;parents:number[];
   members:FamilyMember[];children:number;lastBirthDay:number;
 }
 export interface KingdomRelation { kingdomId:number;score:number;status:'neutral'|'friendly'|'allied'|'rival'|'war' }
@@ -31,6 +33,15 @@ export interface SocietySnapshot {
   day:number;families:FamilyRecord[];kingdoms:KingdomRecord[];events:SocietyEvent[];
   population:number;births:number;deaths:number;
 }
+export interface Partnership { familyId:number;formedDay:number;lastBirthDay:number }
+/** A saved society (Valdrin V2): written to localStorage by
+ * main.ts, keyed by seed, and restored when the seed matches. */
+export interface SocietySave {
+  version:1;seed:number;day:number;nextFamily:number;
+  families:FamilyRecord[];partnered:number[];partnerships:Array<[string,Partnership]>;
+  kingdoms:KingdomRecord[];relations:Array<[string,number]>;events:SocietyEvent[];
+  births:number;deaths:number;recordedDeaths:number[];lastDay:number;
+}
 const clamp=(v:number,min=0,max=100)=>Math.max(min,Math.min(max,v));
 const hash=(a:number,b:number,c:number):number=>{
   let x=(a*0x9e3779b1)^(b*0x85ebca6b)^(c*0xc2b2ae35);
@@ -43,7 +54,7 @@ export class Society {
   private families=new Map<number,FamilyRecord>();
   private familyByPerson=new Map<number,number>();
   private partnered=new Set<number>();
-  private partnerships=new Map<string,{familyId:number;formedDay:number;lastBirthDay:number}>();
+  private partnerships=new Map<string,Partnership>();
   private kingdoms=new Map<number,KingdomRecord>();
   private relations=new Map<string,number>();
   private events:SocietyEvent[]=[];
@@ -122,11 +133,20 @@ export class Society {
     return (100-Math.abs(a.traits.cooperation-b.traits.cooperation))*0.25
       +(a.traits.sociability+b.traits.sociability)*0.2
       +(a.traits.ambition+b.traits.ambition)*0.1
+      // Cross-race prejudice (Valdrin V2): a small penalty
+      // on pairing across races.
+      +(a.race===b.race?0:-6)
       +hash(this.seed,a.id,b.id);
   }
   private createFamily(day:number,a:SocietyCitizen,b:SocietyCitizen|null):FamilyRecord {
     const id=this.nextFamily++,parents=b?[a.id,b.id]:[a.id];
-    const family:FamilyRecord={id,name:`${a.name} family`,site:a.site,formedDay:day,parents,
+    // Surname (Valdrin V2): the family's surname is the
+    // father's — children inherit it from him, and the
+    // family record carries it. A lone founder's family
+    // takes their own surname.
+    const father = b ? (a.sex === 'male' ? a : b) : a;
+    const surname = father.surname ?? father.name;
+    const family:FamilyRecord={id,name:`${a.name} family`,surname,site:a.site,formedDay:day,parents,
       members:[{id:a.id,name:a.name,role:'founder',birthDay:Math.max(1,day-a.ageDays),motherId:a.motherId,fatherId:a.fatherId,alive:true,deathDay:null}],
       children:0,lastBirthDay:day};
     this.familyByPerson.set(a.id,id);
@@ -271,6 +291,54 @@ export class Society {
     return {day:this.lastDay<0?1:this.lastDay,families:[...this.families.values()].map(f=>({...f,parents:[...f.parents],members:f.members.map(m=>({...m}))})),
       kingdoms:[...this.kingdoms.values()].map(k=>({...k,sites:[...k.sites],relations:[...k.relations],territorySites:[...k.territorySites],succession:[...k.succession],levyIds:[...k.levyIds]})),events:this.events.slice(-120).map(e=>({...e})),
       population:new Set([...this.families.values()].flatMap(f=>f.members.filter(m=>m.alive).map(m=>m.id))).size,births:this.births,deaths:this.deaths};
+  }
+
+  /** A saved society (Valdrin V2): written to localStorage
+   * by main.ts, keyed by seed, and restored when the seed
+   * matches. */
+  serialize():SocietySave {
+    return {version:1,seed:this.seed,day:this.lastDay<0?1:this.lastDay,nextFamily:this.nextFamily,
+      families:[...this.families.values()].map(f=>({...f,parents:[...f.parents],members:f.members.map(m=>({...m}))})),
+      partnered:[...this.partnered],
+      partnerships:[...this.partnerships.entries()].map(([k,v])=>[k,{...v}] as [string,Partnership]),
+      kingdoms:[...this.kingdoms.values()].map(k=>({...k,sites:[...k.sites],relations:k.relations.map(r=>({...r})),territorySites:[...k.territorySites],succession:[...k.succession],levyIds:[...k.levyIds]})),
+      relations:[...this.relations.entries()],
+      events:this.events.map(e=>({...e})),
+      births:this.births,deaths:this.deaths,recordedDeaths:[...this.recordedDeaths],lastDay:this.lastDay};
+  }
+
+  /** Restore a saved society. People who no longer exist in
+   * the live sim are dropped from family membership — they
+   * stay in life records and chronicle events (the game
+   * never forgets them, it just does not pretend they are
+   * still standing here). Partnership time gates reset to
+   * today so a resumed session behaves sanely. */
+  restore(save:SocietySave,aliveIds:Set<number>,day:number):void {
+    this.nextFamily=save.nextFamily;
+    this.families=new Map(save.families.map(f=>[f.id,{...f,parents:[...f.parents],members:f.members.filter(m=>aliveIds.has(m.id)).map(m=>({...m}))}]));
+    for(const [id,f] of [...this.families]) {
+      f.children=f.members.filter(m=>m.role==='child').length;
+      if(f.members.length===0)this.families.delete(id);
+    }
+    this.familyByPerson=new Map();
+    for(const f of this.families.values())for(const m of f.members)this.familyByPerson.set(m.id,f.id);
+    this.partnered=new Set([...save.partnered].filter(id=>aliveIds.has(id)));
+    this.partnerships=new Map();
+    for(const [key,pair] of save.partnerships) {
+      const [a,b]=key.split(':').map(Number);
+      if(!aliveIds.has(a)||!aliveIds.has(b))continue;
+      this.partnerships.set(key,{...pair,formedDay:day,lastBirthDay:day});
+      this.partnered.add(a);this.partnered.add(b);
+    }
+    for(const f of this.families.values()) {
+      if([...this.partnerships.values()].some(p=>p.familyId===f.id))f.lastBirthDay=day;
+    }
+    this.kingdoms=new Map(save.kingdoms.map(k=>[k.id,{...k,sites:[...k.sites],relations:k.relations.map(r=>({...r})),territorySites:[...k.territorySites],succession:[...k.succession],levyIds:k.levyIds.filter(id=>aliveIds.has(id))}]));
+    this.relations=new Map(save.relations);
+    this.events=save.events.map(e=>({...e}));
+    this.births=save.births;this.deaths=save.deaths;
+    this.recordedDeaths=new Set(save.recordedDeaths);
+    this.lastDay=day;
   }
   familyOf(personId:number):FamilyRecord|null {const id=this.familyByPerson.get(personId);const f=id===undefined?null:this.families.get(id);return f?{...f,members:f.members.map(m=>({...m})),parents:[...f.parents]}:null;}
 }

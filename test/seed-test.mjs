@@ -924,6 +924,107 @@ const warmFields = fieldForms(0.6);
 const coldFields = fieldForms(0.1);
 check('a farmer tills a field on warm ground but not on freezing ground', warmFields >= 1 && coldFields === 0, { warm: warmFields, cold: coldFields });
 
+// — 13b. Valdrin V2: races, life records, surnames. —
+//
+// Founders get a race by seed hash (~1 in 4 elves); elves
+// live ~4x as long. Children inherit the father's surname
+// and one parent's race. Every life is recorded forever.
+const raceOf = (pp) => pp.peopleList().map((p) => ({ id: p.id, race: p.race, surname: p.surname, lifespanDays: p.lifespanDays }));
+const races42a = raceOf(new P.People(42, stubWorld(42), 0, 0, true));
+const races42b = raceOf(new P.People(42, stubWorld(42), 0, 0, true));
+check('same seed = same races, surnames and lifespans', JSON.stringify(races42a) === JSON.stringify(races42b), { founders: races42a.length });
+const elfSpans = [], humanSpans = [];
+for (const seed of [42, 99, 7, 123, 5, 1]) {
+  const pp = new P.People(seed, stubWorld(seed), 0, 0, true);
+  for (const p of pp.peopleList()) (p.race === 'elf' ? elfSpans : humanSpans).push(p.lifespanDays);
+}
+check('elves exist and every elf outlives every human', elfSpans.length >= 1 && humanSpans.length >= 1 && Math.min(...elfSpans) > Math.max(...humanSpans), { elves: elfSpans.length, minElfYears: Math.min(...elfSpans) / 120, maxHumanYears: Math.max(...humanSpans) / 120 });
+check('elf affinities favour woodcraft/gathering; human affinities favour farming/cooking/metalcraft',
+  P.SKILL_AFFINITY.elf.woodworking === 1.5 && P.SKILL_AFFINITY.elf.gathering === 1.5
+  && P.SKILL_AFFINITY.human.farming === 1.5 && P.SKILL_AFFINITY.human.cooking === 1.5
+  && P.SKILL_AFFINITY.human.toolmaking === 1.25 && P.SKILL_AFFINITY.human.smithing === 1.25, { affinity: P.SKILL_AFFINITY });
+// A birth: find a same-site mother and father among the
+// founders and check surname, race and the life records.
+const ppBirth = new P.People(42, stubWorld(42), 0, 0, true);
+const founders = ppBirth.peopleList();
+let birthMother = null, birthFather = null;
+for (const m of founders) if (m.sex === 'female') { birthMother = m; break; }
+for (const f of founders) if (f.sex === 'male') { birthFather = f; break; }
+// Founders each settle their own site in the stub world;
+// Society only pairs same-site parents, so align the
+// father's site with the mother's before the birth.
+if (birthMother && birthFather) ppBirth.people.find((p) => p.id === birthFather.id).site = birthMother.site;
+const child = birthMother && birthFather ? ppBirth.birthChild(birthMother.id, birthFather.id, 50) : null;
+const childLife = child ? ppBirth.lifeRecord(child.id) : null;
+const motherLife = birthMother ? ppBirth.lifeRecord(birthMother.id) : null;
+const fatherLife = birthFather ? ppBirth.lifeRecord(birthFather.id) : null;
+check('a child inherits the father\'s surname and one parent\'s race', !!child && child.surname === birthFather.surname
+  && (child.race === birthMother.race || child.race === birthFather.race)
+  && child.lifespanDays >= (child.race === 'elf' ? 240 * 120 : 60 * 120)
+  && child.lifespanDays <= (child.race === 'elf' ? 400 * 120 : 100 * 120),
+  { child: child && { surname: child.surname, race: child.race, lifespanYears: child.lifespanDays / 120 }, fatherSurname: birthFather?.surname });
+check('life records link birth, parents and children', !!childLife && childLife.birthDay === 50
+  && childLife.motherId === birthMother.id && childLife.fatherId === birthFather.id
+  && childLife.birthSite === birthMother.site
+  && (motherLife?.children.includes(child.id) ?? false) && (fatherLife?.children.includes(child.id) ?? false)
+  && (motherLife?.partnerId === birthFather.id) && (fatherLife?.partnerId === birthMother.id),
+  { childLife });
+// A founder's life record opens at birth (day 1) and a
+// save/restore round-trip keeps every life exactly.
+const ppLives = new P.People(42, stubWorld(42), 0, 0, true);
+const founderLife = ppLives.lifeRecord(0);
+const savedLives = JSON.stringify(ppLives.serializeLives());
+const ppLives2 = new P.People(42, stubWorld(42), 0, 0, true);
+ppLives2.restoreLives(JSON.parse(savedLives));
+check('life records open at birth and round-trip through a save', !!founderLife && founderLife.birthDay === 1
+  && founderLife.deathDay === null && JSON.stringify(ppLives2.lifeRecords()) === JSON.stringify(ppLives.lifeRecords()),
+  { lives: ppLives.lifeRecords().length });
+
+// — 13c. Valdrin V2: society save/restore. —
+//
+// A Society serialised after days of updates restores
+// into a fresh Society with identical families, events
+// and counters; pruning drops people who are no longer
+// alive without inventing deaths.
+const { build: buildSociety } = require('esbuild');
+await buildSociety({ entryPoints: ['src/society.ts'], bundle: true, format: 'esm', outfile: '/tmp/lr-society-v2-test.mjs', logLevel: 'silent' });
+const S2 = await import('/tmp/lr-society-v2-test.mjs');
+function societyCitizens() {
+  const traits = { ambition: 65, cooperation: 72, sociability: 78, intelligence: 66, memory: 70 };
+  return Array.from({ length: 12 }, (_, i) => ({
+    id: i, name: `Citizen${i}`, surname: `Citizen${i}`, race: i % 4 === 0 ? 'elf' : 'human',
+    site: 0, x: i * 2, y: 0, ageDays: 25 * 120 + i, sex: i % 2 === 0 ? 'female' : 'male',
+    motherId: null, fatherId: null, state: 'idle',
+    needs: { hunger: 75, thirst: 75, energy: 80, warmth: 80, health: 100 },
+    traits: { ...traits, ambition: traits.ambition + (i % 5) },
+    knowledge: i % 4 === 0 ? [{ id: 'farming', level: 3 }] : [],
+    tool: 'stone',
+  }));
+}
+const socA = new S2.Society(42);
+const citizensA = societyCitizens();
+for (let d = 1; d <= 300; d++) socA.update(d, citizensA, [{ x: 0, y: 0, name: 'First Vale', population: 12 }], () => null);
+const savedSociety = JSON.stringify(socA.serialize());
+const socB = new S2.Society(42);
+socB.restore(JSON.parse(savedSociety), new Set(citizensA.map((c) => c.id)), 300);
+// Partnership time gates reset to the restore day by
+// design, so normalise them (and family lastBirthDay) out
+// of the comparison — everything else must be identical.
+const normSave = (j) => { const o = JSON.parse(j); o.partnerships = o.partnerships.map(([k, v]) => [k, { ...v, formedDay: 0, lastBirthDay: 0 }]); o.families = o.families.map((f) => ({ ...f, lastBirthDay: 0 })); return JSON.stringify(o); };
+const normSnap = (s) => ({ ...s, families: s.families.map((f) => ({ ...f, lastBirthDay: 0 })) });
+check('society save/restore round-trips identically (gates reset by design)', normSave(JSON.stringify(socB.serialize())) === normSave(savedSociety)
+  && JSON.stringify(normSnap(socB.snapshot())) === JSON.stringify(normSnap(socA.snapshot())), { families: socA.snapshot().families.length, births: socA.snapshot().births });
+check('restored families carry a surname', socB.snapshot().families.length > 0
+  && socB.snapshot().families.every((f) => typeof f.surname === 'string' && f.surname.length > 0), { surnames: socB.snapshot().families.map((f) => f.surname) });
+// Pruning: restore with two citizens gone — their family
+// membership drops, no fake deaths are recorded.
+const aliveSubset = new Set(citizensA.filter((c) => c.id > 1).map((c) => c.id));
+const socC = new S2.Society(42);
+socC.restore(JSON.parse(savedSociety), aliveSubset, 300);
+const prunedMembers = socC.snapshot().families.flatMap((f) => f.members.map((m) => m.id));
+check('restore prunes people who are no longer alive', !prunedMembers.includes(0) && !prunedMembers.includes(1)
+  && socC.snapshot().deaths === socA.snapshot().deaths, { deaths: socC.snapshot().deaths });
+
 // — 14. Industry (Milestone 6): knowledge prerequisites,
 // chop speed, mining, furnaces, smelting, sturdy huts. —
 // The discovery chain is gated by prerequisites: mining
