@@ -134,6 +134,7 @@ function makeWildlife(): Wildlife {
 let wildlife = makeWildlife();
 let wildlifeVisible = true;
 let activeAnimalSpawn: AnimalSpecies | null = null;
+const wildlifeCountsEl = document.getElementById('wildlife-counts') as HTMLDivElement | null;
 // Place-names: seeded, deterministic — continents, areas and
 // chunks, from the same seed as the world.
 let names = new Names(world.seed, camera.x, camera.y);
