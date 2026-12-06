@@ -4234,6 +4234,237 @@ const URL = 'http://localhost:8903/';
     && afterReload.families === beforeReload.families && afterReload.lives === beforeReload.lives,
     { beforeReload, afterReload });
 
+  // — Breeding: courtship, pregnancy, babies, animal young, genetics. —
+  await page.evaluate(() => { window.__lr.setSeed(42); window.__lr.setTime(12 * 60); window.__lr.pause(); window.__lr.setPeopleEnabled(true); window.__lr.setPeopleSpeed(20); window.__lr.setTimeScale(24); window.__lr.resume(); });
+  await sleep(800);
+  // Courtship is visible before any family forms — but only
+  // once a day boundary has passed. society.update is
+  // day-gated (it no-ops when day === lastDay), so a read
+  // 800ms after a noon day-1 boot sees no courtship yet;
+  // the seed test has courtships forming on days 1-5.
+  // Jump to day 5 first, then let one frame run the daily
+  // society update before reading.
+  await page.evaluate(() => { window.__lr.setTimeScale(0); window.__lr.advanceDays(4); });
+  await sleep(700);
+  // Courtship is visible before any family forms: courting
+  // pairs exist and no two-parent family has formed yet
+  // (a courtship needs 30 days to mature).
+  const courtOpen = await page.evaluate(() => {
+    const s = window.__lr.society();
+    const first = s.courtships[0];
+    return {
+      courtships: s.courtships.length,
+      families2: s.families.filter((f) => f.parents.length === 2).length,
+      first: first ? { a: first.a, b: first.b, startedDay: first.startedDay, day: s.day } : null,
+      aDetail: first ? window.__lr.personDetail(first.a).courtship : null,
+      bDetail: first ? window.__lr.personDetail(first.b).courtship : null,
+    };
+  });
+  check('courtship is visible before pairing: pairs court, no family forms yet',
+    courtOpen.courtships >= 1 && courtOpen.families2 === 0 && !!courtOpen.first
+    && courtOpen.aDetail?.partnerId === courtOpen.first.b && courtOpen.bDetail?.partnerId === courtOpen.first.a,
+    courtOpen);
+  // The courting pair spends time together: sample their
+  // positions while the clock runs and they step.
+  // If no natural courtship formed, force one on the first
+  // compatible adult pair so the rest of the section can
+  // still verify maturation / pregnancy / birth instead of
+  // crashing on a null pair (check 1 above stays strict).
+  const courtPair = courtOpen.first ?? await page.evaluate(() => {
+    const ps = window.__lr.people();
+    const adults = ps.filter((p) => p.ageDays >= 18 * 120 && p.ageDays < 55 * 120);
+    for (const a of adults) {
+      for (const b of adults) {
+        if (b.id === a.id || b.site !== a.site || b.sex === a.sex) continue;
+        if (window.__lr.forceCourtship(a.id, b.id)) return { a: a.id, b: b.id, startedDay: window.__lr.society().day, day: window.__lr.society().day };
+      }
+    }
+    return null;
+  });
+  await page.evaluate(() => { window.__lr.setTimeScale(24); });
+  let minCourtDist = Infinity;
+  for (let i = 0; i < 10; i++) {
+    await sleep(2000);
+    const d = await page.evaluate((pair) => {
+      if (!pair) return Infinity;
+      const ps = window.__lr.people();
+      const a = ps.find((p) => p.id === pair.a), b = ps.find((p) => p.id === pair.b);
+      return a && b ? Math.hypot(a.x - b.x, a.y - b.y) : Infinity;
+    }, courtPair);
+    if (d < minCourtDist) minCourtDist = d;
+  }
+  check('a courting pair spends time together (they close to within a few tiles)', minCourtDist < 6, { minCourtDist });
+  // 35 days on: the courtship matures into a family.
+  await page.evaluate(() => { window.__lr.setTimeScale(0); window.__lr.advanceDays(35); });
+  await sleep(700);
+  const formed = await page.evaluate((pair) => {
+    if (!pair) return { families2: -1, courtships: -1, fam: null, day: -1 };
+    const s = window.__lr.society();
+    const fam = s.families.find((f) => f.parents.includes(pair.a) && f.parents.includes(pair.b));
+    return { families2: s.families.filter((f) => f.parents.length === 2).length, courtships: s.courtships.length, fam: fam ? { id: fam.id, name: fam.name, surname: fam.surname } : null, day: s.day };
+  }, courtPair);
+  check('a courtship matures into a family after 30 days', !!formed.fam && formed.families2 >= 1, formed);
+  // Pregnancy: force one on the new family, and it shows
+  // on the mother's card with a due day 90 days out.
+  const preg = await page.evaluate((pair) => {
+    if (!pair) return null;
+    const s = window.__lr.society();
+    const fam = s.families.find((f) => f.parents.includes(pair.a) && f.parents.includes(pair.b));
+    if (!fam) return null;
+    const ps = window.__lr.people();
+    const mother = ps.find((p) => p.id === fam.parents.find((id) => ps.find((q) => q.id === id)?.sex === 'female'));
+    const father = ps.find((p) => p.id === fam.parents.find((id) => ps.find((q) => q.id === id)?.sex === 'male'));
+    if (!mother || !father) return null;
+    const res = window.__lr.forcePregnancy(mother.id, father.id);
+    return { mother: mother.id, father: father.id, res, day: s.day };
+  }, courtPair);
+  const pregState = await page.evaluate((p) => {
+    if (!p) return null;
+    const d = window.__lr.personDetail(p.mother);
+    window.__lr.showPersonCard(p.mother);
+    return { detail: d?.pregnant ?? null, cardState: document.getElementById('person-state').textContent, cardHidden: document.getElementById('person-info').hidden };
+  }, preg);
+  check('a pregnancy shows on the mother\'s card with a due day 90 days out',
+    !!preg && !!preg.res && preg.res.dueDay === preg.day + 90 && !!pregState?.detail
+    && pregState.detail.dueDay === preg.day + 90 && pregState.cardState.includes('Pregnant') && !pregState.cardHidden,
+    { preg, pregState });
+  // The child is born on the due day, recorded in the
+  // chronicle, with both parents linked in its life record.
+  const birthsBefore = await page.evaluate(() => window.__lr.society().births);
+  await page.evaluate(() => { window.__lr.setTimeScale(0); window.__lr.advanceDays(90); });
+  await sleep(700);
+  const born = await page.evaluate((p) => {
+    if (!p) return { births: -1, day: -1, child: null, life: null, motherPregnant: null, birthInChronicle: false };
+    const s = window.__lr.society();
+    const ps = window.__lr.people();
+    const child = ps.find((q) => q.motherId === p.mother && q.fatherId === p.father);
+    const life = child ? window.__lr.lifeRecord(child.id) : null;
+    const chron = window.__lr.chronicle();
+    return {
+      births: s.births, day: s.day, child: child ? { id: child.id, ageDays: child.ageDays, race: child.race, surname: child.surname } : null,
+      life: life ? { birthDay: life.birthDay, motherId: life.motherId, fatherId: life.fatherId, birthSite: life.birthSite } : null,
+      motherPregnant: window.__lr.personDetail(p.mother)?.pregnant ?? null,
+      birthInChronicle: chron.some((e) => e.title.includes('is born') && e.day === s.day),
+    };
+  }, preg);
+  check('the child is born on the due day and the chronicle records it',
+    !!preg && born.births === birthsBefore + 1 && !!born.child && born.child.ageDays < 120
+    && born.life?.birthDay === born.day && born.life?.motherId === preg.mother && born.life?.fatherId === preg.father
+    && born.motherPregnant === null && born.birthInChronicle,
+    { birthsBefore, born });
+  // The baby grows: its render scale rises over game days.
+  const babyGrowth = await page.evaluate((childId) => {
+    if (!childId) return null;
+    const before = window.__lr.personScale(0);
+    window.__lr.advanceDays(240);
+    const ps = window.__lr.people();
+    const child = ps.find((p) => p.id === childId);
+    return { before, after: child ? window.__lr.personScale(child.ageDays) : null, ageDays: child?.ageDays ?? null };
+  }, born.child?.id ?? null);
+  await sleep(700);
+  check('a baby on the ground grows (render scale rises over game days)',
+    !!babyGrowth && babyGrowth.before === 0.36 && babyGrowth.after !== null && babyGrowth.after > babyGrowth.before && (babyGrowth.ageDays ?? 0) >= 240,
+    babyGrowth);
+  // Genetics: a birth from a same-site pair carries race
+  // alleles from both parents and the father's surname.
+  const gen = await page.evaluate(() => {
+    const ps = window.__lr.people();
+    const adults = ps.filter((p) => p.ageDays >= 18 * 120 && p.ageDays < 42 * 120);
+    for (const m of adults.filter((p) => p.sex === 'female')) {
+      for (const f of adults.filter((p) => p.sex === 'male')) {
+        if (m.site !== f.site || m.id === f.id) continue;
+        const child = window.__lr.birthChild(m.id, f.id);
+        if (!child) continue;
+        return {
+          child: { id: child.id, race: child.race, alleles: child.raceAlleles, surname: child.surname },
+          mother: { race: m.race }, father: { race: f.race, surname: f.surname },
+          life: window.__lr.lifeRecord(child.id),
+        };
+      }
+    }
+    return null;
+  });
+  check('a birth carries genetics from both parents (alleles + father\'s surname)',
+    !!gen && (gen.child.race === gen.mother.race || gen.child.race === gen.father.race)
+    && gen.child.surname === gen.father.surname && gen.child.alleles.length === 2
+    && gen.life?.motherId !== null && gen.life?.fatherId !== null,
+    gen);
+  // Animal courtship: a male approaches a female placed
+  // near him, and stays near her.
+  const animalPair = await page.evaluate(() => {
+    const animals = window.__lr.wildlife();
+    const info = window.__lr.animalSpecies();
+    // Prefer a predator-free female (bear/wolf — nothing
+    // hunts them): a prey female can be eaten before the
+    // courtship window closes (seed-test lesson: a rabbit
+    // doe was eaten on day 11).
+    const ordered = [...animals.filter((a) => a.species === 'bear' || a.species === 'wolf'), ...animals.filter((a) => a.species !== 'bear' && a.species !== 'wolf')];
+    for (const a of ordered) {
+      if (a.sex !== 'female' || a.health <= 80 || a.hunger >= 35 || a.mateCooldown !== 0 || a.pregnant) continue;
+      const sp = info.find((s) => s.id === a.species);
+      if (!sp || a.age < sp.maturity) continue;
+      const male = animals.find((m) => m.species === a.species && m.sex === 'male' && m.age >= sp.maturity && m.health > 65 && m.mateCooldown === 0 && !m.pregnant);
+      if (!male) continue;
+      for (const [dx, dy] of [[2, 0], [-2, 0], [0, 2], [0, -2], [2, 2]]) {
+        if (window.__lr.teleportAnimal(male.id, a.x + dx, a.y + dy)) {
+          return { male: male.id, female: a.id, species: a.species, fx: a.x, fy: a.y };
+        }
+      }
+    }
+    return null;
+  });
+  await page.evaluate(() => { window.__lr.setTimeScale(0); window.__lr.advanceDays(2); });
+  await sleep(500);
+  const animalCourt = await page.evaluate((pair) => {
+    if (!pair) return null;
+    const animals = window.__lr.wildlife();
+    const male = animals.find((a) => a.id === pair.male);
+    const female = animals.find((a) => a.id === pair.female);
+    return {
+      male: male ? { state: male.state, courting: male.courting, x: male.x, y: male.y } : null,
+      female: female ? { x: female.x, y: female.y } : null,
+      dist: male && female ? Math.hypot(male.x - female.x, male.y - female.y) : null,
+    };
+  }, animalPair);
+  check('an animal male approaches a nearby female (courtship)',
+    !!animalPair && !!animalCourt?.male && (animalCourt.male.courting === animalPair.female || animalCourt.male.state === 'court')
+    && (animalCourt.dist ?? 99) <= 12,
+    { animalPair, animalCourt });
+  // Animal pregnancy: a forced pregnancy ends in young on
+  // the due day, smaller than adults.
+  const animalPreg = await page.evaluate(() => {
+    const animals = window.__lr.wildlife();
+    const info = window.__lr.animalSpecies();
+    // Predator-free mother first (bear/wolf): a prey mother
+    // can be eaten during gestation (rabbit 12d, deer 45d,
+    // bear 120d) before her due day arrives.
+    const ordered = [...animals.filter((a) => a.species === 'bear' || a.species === 'wolf'), ...animals.filter((a) => a.species !== 'bear' && a.species !== 'wolf')];
+    for (const a of ordered) {
+      const sp = info.find((s) => s.id === a.species);
+      if (!sp || a.sex !== 'female' || a.age < sp.maturity || a.health <= 65 || a.pregnant) continue;
+      const res = window.__lr.forceAnimalPregnant(a.id);
+      if (res) return { id: a.id, species: a.species, dueDay: res.dueDay, gestation: sp.gestation, maturity: sp.maturity, births: window.__lr.wildlifeStats().births };
+    }
+    return null;
+  });
+  await page.evaluate((ap) => { if (ap) { window.__lr.setTimeScale(0); window.__lr.advanceDays(ap.gestation); } }, animalPreg);
+  await sleep(500);
+  const animalBorn = await page.evaluate((ap) => {
+    if (!ap) return null;
+    const animals = window.__lr.wildlife();
+    const mother = animals.find((a) => a.id === ap.id);
+    const young = mother ? animals.filter((a) => a.species === ap.species && a.age === 0
+      && Math.hypot(a.x - mother.x, a.y - mother.y) <= 2) : [];
+    return {
+      births: window.__lr.wildlifeStats().births, mother: mother ? { pregnant: mother.pregnant, x: mother.x, y: mother.y } : null,
+      young: young.length, youngScale: window.__lr.animalScale(0, ap.maturity), adultScale: window.__lr.animalScale(ap.maturity, ap.maturity),
+    };
+  }, animalPreg);
+  check('an animal pregnancy ends in young on the due day, smaller than adults',
+    !!animalPreg && !!animalBorn && animalBorn.births > animalPreg.births && animalBorn.young >= 1
+    && animalBorn.mother?.pregnant === null && animalBorn.youngScale < animalBorn.adultScale,
+    { animalPreg, animalBorn });
+
   check('no page errors', errors.length === 0, { errors });
   const fails = results.filter((r) => !r.ok).length;
   console.log(`\n${results.length - fails}/${results.length} checks passed`);
