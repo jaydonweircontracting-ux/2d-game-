@@ -1,0 +1,162 @@
+// society.ts — family lineages, settlement leadership and emergent kingdoms.
+// This is an additive layer: People owns the actual citizens and their needs.
+export interface SocietyCitizen {
+  id:number; name:string; site:number; x:number; y:number; ageDays:number; sex:'female'|'male';
+  motherId:number|null; fatherId:number|null; state:string;
+  needs:{hunger:number;thirst:number;energy:number;warmth:number;health:number};
+  traits:{ambition:number;cooperation:number;sociability:number;intelligence:number;memory:number};
+}
+export interface SocietySettlement { x:number;y:number;name:string|null;population:number }
+export interface FamilyMember {
+  id:number;name:string;role:'founder'|'partner'|'child';birthDay:number;
+  motherId:number|null;fatherId:number|null;alive:boolean;deathDay:number|null;
+}
+export interface FamilyRecord {
+  id:number;name:string;site:number;formedDay:number;parents:number[];
+  members:FamilyMember[];children:number;lastBirthDay:number;
+}
+export interface KingdomRelation { kingdomId:number;score:number;status:'neutral'|'friendly'|'allied'|'rival'|'war' }
+export interface KingdomRecord {
+  id:number;name:string;foundedDay:number;capitalSite:number;leaderId:number;leaderName:string;
+  sites:number[];population:number;families:number;territoryRadius:number;stability:number;
+  government:'clan council'|'chiefdom'|'kingdom';relations:KingdomRelation[];
+}
+export interface SocietyEvent {day:number;kind:'family'|'birth'|'death'|'kingdom'|'diplomacy';title:string;detail:string}
+export interface SocietySnapshot {
+  day:number;families:FamilyRecord[];kingdoms:KingdomRecord[];events:SocietyEvent[];
+  population:number;births:number;deaths:number;
+}
+const clamp=(v:number,min=0,max=100)=>Math.max(min,Math.min(max,v));
+const hash=(a:number,b:number,c:number):number=>{
+  let x=(a*0x9e3779b1)^(b*0x85ebca6b)^(c*0xc2b2ae35);
+  x=Math.imul(x^(x>>>16),0x7feb352d);x=Math.imul(x^(x>>>15),0x846ca68b);
+  return ((x^(x>>>16))>>>0)/4294967296;
+};
+export class Society {
+  private lastDay=-1;
+  private nextFamily=1;
+  private families=new Map<number,FamilyRecord>();
+  private familyByPerson=new Map<number,number>();
+  private partnerships=new Map<string,{familyId:number;formedDay:number;lastBirthDay:number}>();
+  private kingdoms=new Map<number,KingdomRecord>();
+  private relations=new Map<string,number>();
+  private events:SocietyEvent[]=[];
+  private births=0;
+  private deaths=0;
+  constructor(private seed:number){}
+  private event(day:number,kind:SocietyEvent['kind'],title:string,detail:string):void {
+    this.events.push({day,kind,title,detail});if(this.events.length>300)this.events.shift();
+  }
+  private pairKey(a:number,b:number):string{return a<b?`${a}:${b}`:`${b}:${a}`;}
+  update(day:number,citizens:SocietyCitizen[],settlements:SocietySettlement[],
+    birthChild:(motherId:number,fatherId:number,day:number)=>SocietyCitizen|null):SocietySnapshot {
+    if(day===this.lastDay)return this.snapshot();
+    const elapsed=this.lastDay<0?1:Math.max(1,day-this.lastDay);this.lastDay=day;
+    const alive=new Map(citizens.map(p=>[p.id,p]));
+    // Reconcile existing family members and chronicle deaths.
+    for(const family of this.families.values()) for(const member of family.members) {
+      if(member.alive&&!alive.has(member.id)){member.alive=false;member.deathDay=day;this.deaths++;this.event(day,'death',`${member.name} died`,`${member.name} of the ${family.name} died. Their family remembers them.`);}
+    }
+    // Register children with their parents' existing household.
+    for(const p of citizens) if(p.motherId!==null&&p.fatherId!==null&&!this.familyByPerson.has(p.id)) {
+      const familyId=this.familyByPerson.get(p.motherId)??this.familyByPerson.get(p.fatherId);
+      if(familyId!==undefined){const f=this.families.get(familyId)!;f.members.push({id:p.id,name:p.name,role:'child',birthDay:day,motherId:p.motherId,fatherId:p.fatherId,alive:true,deathDay:null});f.children++;this.familyByPerson.set(p.id,familyId);}
+    }
+    const adults=citizens.filter(p=>p.ageDays>=18*120&&p.ageDays<55*120);
+    // Pair compatible, unrelated adults in the same settlement.
+    for(const a of adults.sort((x,y)=>x.id-y.id)) {
+      if(this.familyByPerson.has(a.id))continue;
+      const candidates=adults.filter(b=>b.id!==a.id&&!this.familyByPerson.has(b.id)&&b.site===a.site&&b.sex!==a.sex
+        &&Math.abs(b.ageDays-a.ageDays)<=18*120&&!this.related(a,b));
+      if(!candidates.length){this.createFamily(day,a,null);continue;}
+      candidates.sort((x,y)=>this.compatibility(a,y)-this.compatibility(a,x)||x.id-y.id);
+      const b=candidates[0],family=this.createFamily(day,a,b);
+      this.partnerships.set(this.pairKey(a.id,b.id),{familyId:family.id,formedDay:day,lastBirthDay:day});
+      this.event(day,'family',`${a.name} and ${b.name} form a family`,`A new household, the ${family.name}, forms in settlement ${a.site+1}.`);
+    }
+    // A family grows only when both parents are healthy and the settlement can support it.
+    const currentPop=citizens.length;
+    if(currentPop<120) for(const [key,pair] of this.partnerships) {
+      const f=this.families.get(pair.familyId);if(!f||f.children>=4)continue;
+      const parents=f.parents.map(id=>alive.get(id)).filter((p):p is SocietyCitizen=>!!p);
+      if(parents.length!==2)continue;
+      const mother=parents.find(p=>p.sex==='female'),father=parents.find(p=>p.sex==='male');
+      if(!mother||!father||mother.ageDays>=42*120||mother.ageDays<18*120)continue;
+      const sitePop=citizens.filter(p=>p.site===mother.site).length;
+      if(sitePop>=32||parents.some(p=>p.needs.health<55||p.needs.hunger<35||p.needs.thirst<35))continue;
+      if(day-pair.formedDay<90||day-pair.lastBirthDay<120)continue;
+      const chance=0.012*elapsed;
+      if(hash(this.seed,pair.familyId,day)<chance) {
+        const child=birthChild(mother.id,father.id,day);
+        if(child){pair.lastBirthDay=day;f.lastBirthDay=day;f.members.push({id:child.id,name:child.name,role:'child',birthDay:day,motherId:mother.id,fatherId:father.id,alive:true,deathDay:null});f.children++;this.familyByPerson.set(child.id,f.id);this.births++;this.event(day,'birth',`${child.name} is born`,`${child.name} is born to ${mother.name} and ${father.name} of the ${f.name}.`);}
+      }
+    }
+    this.updateKingdoms(day,citizens,settlements);
+    return this.snapshot();
+  }
+  private related(a:SocietyCitizen,b:SocietyCitizen):boolean {
+    return a.motherId===b.id||a.fatherId===b.id||b.motherId===a.id||b.fatherId===a.id
+      ||(a.motherId!==null&&(a.motherId===b.motherId||a.motherId===b.fatherId))
+      ||(a.fatherId!==null&&(a.fatherId===b.motherId||a.fatherId===b.fatherId));
+  }
+  private compatibility(a:SocietyCitizen,b:SocietyCitizen):number {
+    return (100-Math.abs(a.traits.cooperation-b.traits.cooperation))*0.25
+      +(a.traits.sociability+b.traits.sociability)*0.2
+      +(a.traits.ambition+b.traits.ambition)*0.1
+      +hash(this.seed,a.id,b.id);
+  }
+  private createFamily(day:number,a:SocietyCitizen,b:SocietyCitizen|null):FamilyRecord {
+    const id=this.nextFamily++,parents=b?[a.id,b.id]:[a.id];
+    const family:FamilyRecord={id,name:`${a.name} family`,site:a.site,formedDay:day,parents,
+      members:[{id:a.id,name:a.name,role:'founder',birthDay:day-a.ageDays,motherId:a.motherId,fatherId:a.fatherId,alive:true,deathDay:null}],
+      children:0,lastBirthDay:day};
+    this.familyByPerson.set(a.id,id);
+    if(b){family.members.push({id:b.id,name:b.name,role:'partner',birthDay:day-b.ageDays,motherId:b.motherId,fatherId:b.fatherId,alive:true,deathDay:null});this.familyByPerson.set(b.id,id);}
+    this.families.set(id,family);return family;
+  }
+  private updateKingdoms(day:number,citizens:SocietyCitizen[],settlements:SocietySettlement[]):void {
+    const counts=new Map<number,number>();for(const p of citizens)counts.set(p.site,(counts.get(p.site)||0)+1);
+    const occupied=settlements.map((s,i)=>({site:i,x:s.x,y:s.y,name:s.name||`Settlement ${i+1}`,population:counts.get(i)||0})).filter(s=>s.population>0);
+    const groups:Array<typeof occupied>=[];
+    for(const site of occupied){let group=groups.find(g=>g.some(other=>Math.hypot(other.x-site.x,other.y-site.y)<=220));if(!group){group=[];groups.push(group);}group.push(site);}
+    const used=new Set<number>();
+    for(const group of groups) {
+      const pop=group.reduce((n,s)=>n+s.population,0);
+      if(pop<18)continue;
+      const siteIds=group.map(s=>s.site).sort((a,b)=>a-b);const id=siteIds[0]+1;used.add(id);
+      let kingdom=this.kingdoms.get(id);
+      const capital=[...group].sort((a,b)=>b.population-a.population||a.site-b.site)[0];
+      const candidates=citizens.filter(p=>siteIds.includes(p.site)&&p.ageDays>=18*120);
+      candidates.sort((a,b)=>this.leadership(b)-this.leadership(a)||a.id-b.id);
+      if(!kingdom){
+        const leader=candidates[0];if(!leader)continue;
+        kingdom={id,name:`${capital.name} Realm`,foundedDay:day,capitalSite:capital.site,leaderId:leader.id,leaderName:leader.name,
+          sites:siteIds,population:pop,families:0,territoryRadius:18+Math.sqrt(pop)*5,stability:65,
+          government:pop>=50?'kingdom':pop>=30?'chiefdom':'clan council',relations:[]};
+        this.kingdoms.set(id,kingdom);this.event(day,'kingdom',`The ${kingdom.name} is founded`,`${leader.name} becomes the first leader of a realm uniting ${siteIds.length} settlement(s).`);
+      } else {
+        kingdom.sites=siteIds;kingdom.population=pop;kingdom.capitalSite=capital.site;
+        if(candidates.length&&!candidates.some(p=>p.id===kingdom!.leaderId)){kingdom.leaderId=candidates[0].id;kingdom.leaderName=candidates[0].name;this.event(day,'kingdom',`${kingdom.name} chooses a new leader`,`${kingdom.leaderName} takes leadership after the former leader leaves.`);}
+        kingdom.territoryRadius=18+Math.sqrt(pop)*5;kingdom.government=pop>=50?'kingdom':pop>=30?'chiefdom':'clan council';
+      }
+      kingdom.families=[...this.families.values()].filter(f=>siteIds.includes(f.site)&&f.members.some(m=>m.alive)).length;
+      kingdom.stability=clamp(60+group.length*4+Math.min(20,kingdom.families)-Math.max(0,30-pop)*1.2);
+    }
+    for(const [id,k] of this.kingdoms)if(!used.has(id)&&day-k.foundedDay>120){this.kingdoms.delete(id);this.event(day,'kingdom','A realm dissolves',`${k.name} falls below the population needed to remain united.`);}
+    const realms=[...this.kingdoms.values()];
+    for(let i=0;i<realms.length;i++)for(let j=i+1;j<realms.length;j++){
+      const a=realms[i],b=realms[j],key=this.pairKey(a.id,b.id);
+      let score=this.relations.get(key);if(score===undefined){score=Math.round(hash(this.seed,a.id,b.id)*41)-20;this.relations.set(key,score);}
+      if(day%30===0){const distance=Math.hypot(settlements[a.capitalSite].x-settlements[b.capitalSite].x,settlements[a.capitalSite].y-settlements[b.capitalSite].y);score=clamp(score+(distance<160?-3:1),-100,100);this.relations.set(key,score);}
+      const status:KingdomRelation['status']=score<=-75?'war':score<=-40?'rival':score>=65?'allied':score>=30?'friendly':'neutral';
+      a.relations.push({kingdomId:b.id,score,status});b.relations.push({kingdomId:a.id,score,status});
+    }
+  }
+  private leadership(p:SocietyCitizen):number{return p.traits.ambition*0.35+p.traits.cooperation*0.25+p.traits.intelligence*0.25+p.traits.sociability*0.15;}
+  snapshot():SocietySnapshot {
+    return {day:this.lastDay<0?1:this.lastDay,families:[...this.families.values()].map(f=>({...f,parents:[...f.parents],members:f.members.map(m=>({...m}))})),
+      kingdoms:[...this.kingdoms.values()].map(k=>({...k,sites:[...k.sites],relations:[...k.relations]})),events:this.events.slice(-120).map(e=>({...e})),
+      population:[...this.families.values()].reduce((n,f)=>n+f.members.filter(m=>m.alive).length,0),births:this.births,deaths:this.deaths};
+  }
+  familyOf(personId:number):FamilyRecord|null {const id=this.familyByPerson.get(personId);const f=id===undefined?null:this.families.get(id);return f?{...f,members:f.members.map(m=>({...m})),parents:[...f.parents]}:null;}
+}
