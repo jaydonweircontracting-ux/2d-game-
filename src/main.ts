@@ -268,7 +268,7 @@ function renderSocietyPanel(): void {
     '',
     `KINGDOMS (${snapshot.kingdoms.length})`,
     ...(snapshot.kingdoms.length ? snapshot.kingdoms.map(k =>
-      `• ${k.name} — ${k.population} people · ${k.government} · Leader: ${k.leaderName} · ${k.sites.length} settlements · stability ${k.stability}%\n  Culture: ${k.culture} · Territory: ${k.territorySites.length} sites · Levy: ${k.army} · strength ${k.armyStrength.toFixed(1)}\n  Military: ${k.companies.length} companies · training ${k.training}% · readiness ${k.readiness}% · weapons ${k.weaponed}/${k.army} · armour ${k.armoured}/${k.army}\n  Levy members: ${people.peopleList().filter(p=>k.levyIds.includes(p.id)).map(p=>{const d=people.personDetail(p.id);return p.name+' ['+(d?.weapon??'none')+', '+(d?.armor??'none')+']';}).join(', ')||'none'}\n  Companies: ${k.companies.map(co=>co.name+' — '+co.memberIds.map(id=>people.peopleList().find(p=>p.id===id)?.name||id).join(', ')+' · '+co.training+'% trained · morale '+co.morale+' · '+co.status+(co.target?' → '+co.target.x+','+co.target.y:'')).join(' | ')||'not yet organised'}\n  Succession: ${k.succession.join(' → ')}`
+      `• ${k.name} — ${k.population} people · ${k.government} · Leader: ${k.leaderName} · ${k.sites.length} settlements · stability ${k.stability}%\n  Culture: ${k.culture} · Territory: ${k.territorySites.length} sites · Levy: ${k.army} · strength ${k.armyStrength.toFixed(1)}\n  Military: ${k.companies.length} companies · training ${k.training}% · readiness ${k.readiness}% · weapons ${k.weaponed}/${k.army} · armour ${k.armoured}/${k.army} · rations ${k.rations} · supply ${k.supply}%\n  Levy members: ${people.peopleList().filter(p=>k.levyIds.includes(p.id)).map(p=>{const d=people.personDetail(p.id);return p.name+' ['+(d?.weapon??'none')+', '+(d?.armor??'none')+']';}).join(', ')||'none'}\n  Companies: ${k.companies.map(co=>co.name+' — '+co.memberIds.map(id=>people.peopleList().find(p=>p.id===id)?.name||id).join(', ')+' · '+co.training+'% trained · morale '+co.morale+' · rations '+co.rations+' · supply '+co.supply+'% · '+co.status+(co.target?' → '+co.target.x+','+co.target.y:'')).join(' | ')||'not yet organised'}\n  Succession: ${k.succession.join(' → ')}`
       + (k.relations.length ? `\n  ${k.relations.map(r => `Realm ${r.kingdomId}: ${r.status} (${r.score})`).join(' · ')}` : '')
     ) : ['No kingdom has formed yet. Settlements need a stable population of at least 18.']),
     '',
@@ -3600,7 +3600,7 @@ function frameBody(now: number): void {
       return { id:p.id,name:p.name,site:p.site,x:p.x,y:p.y,ageDays:p.ageDays,sex:p.sex,motherId:p.motherId,fatherId:p.fatherId,
         state:p.state,needs:p.needs,traits:{ambition:traits.ambition,cooperation:traits.cooperation,sociability:traits.sociability,intelligence:traits.intelligence,memory:traits.memory},
         knowledge:(detail?.knowledge??[]).map(k=>({id:k.id,level:k.level})),tool:detail?.tool,
-        weapon:detail?.weapon,armor:detail?.armor,
+        weapon:detail?.weapon,armor:detail?.armor,rations:p.food+p.bread,
         skills:(detail?.skills??[]).map(s=>({id:s.id,level:s.level})) };
     });
     const societySites = people.siteList().map((site, index) => ({
@@ -3613,7 +3613,7 @@ function frameBody(now: number): void {
       const societyChild: SocietyCitizen = { id:child.id,name:child.name,site:child.site,x:child.x,y:child.y,ageDays:child.ageDays,sex:child.sex,
         motherId:child.motherId,fatherId:child.fatherId,state:child.state,needs:child.needs,
         traits:{ambition:child.traits.ambition,cooperation:child.traits.cooperation,sociability:child.traits.sociability,intelligence:child.traits.intelligence,memory:child.traits.memory},
-        knowledge:child.knowledge.summary().map(k=>({id:k.id,level:k.level})),tool:child.tool,weapon:child.weapon,armor:child.armor,
+        knowledge:child.knowledge.summary().map(k=>({id:k.id,level:k.level})),tool:child.tool,weapon:child.weapon,armor:child.armor,rations:child.food+child.bread,
         skills:(Object.keys(child.skills) as Array<keyof typeof child.skills>).map(id=>({id,level:Math.floor(child.skills[id]/100)})) };
       societyCitizens.push(societyChild);
       return societyChild;
@@ -3631,6 +3631,10 @@ function frameBody(now: number): void {
       if(company.target){
         const formation=[[0,0],[1,0],[0,1],[1,1],[-1,0],[0,-1],[2,0],[0,2]];
         company.memberIds.forEach((id,index)=>{
+          const member=people.peopleList().find(p=>p.id===id);
+          // Load food only while the soldier is close enough to
+          // their own settlement granary; the stock is consumed.
+          if(member&&member.food+member.bread<2)people.issueMilitaryRations(id,2);
           const offset=formation[index%formation.length];
           people.orderPersonTo(id,company.target!.x+offset[0],company.target!.y+offset[1]);
         });
@@ -4001,6 +4005,7 @@ function advanceDays(n: number): void {
   recallCompany: (companyId:number) => society.recallCompany(companyId),
   orderPersonTo: (id:number,x:number,y:number) => people.orderPersonTo(id,x,y),
   clearMilitaryPost: (id:number) => people.clearMilitaryPost(id),
+  issueMilitaryRations: (id:number,amount=2) => people.issueMilitaryRations(id,amount),
   familyOf: (personId:number) => society.familyOf(personId),
   societyHistory: () => society.snapshot().events,
   // Emotional life, personal wants, cultural discoveries, oral rumours and books.

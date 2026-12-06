@@ -3677,6 +3677,24 @@ export class People {
     return true;
   }
 
+  /** Load carried military rations from a real settlement granary.
+   * Only citizens close to their home granary can draw supplies;
+   * bread and fruit are removed from shared stores, not created. */
+  issueMilitaryRations(id:number,amount=2):{bread:number;fruit:number}|null {
+    const p=this.people.find(q=>q.id===id);
+    if(!p||!Number.isFinite(amount)||amount<=0)return null;
+    const spot=this.farm.granarySpot(p.site);
+    if(!spot||Math.hypot(p.x-spot.x,p.y-spot.y)>18)return {bread:0,fruit:0};
+    const room=Math.max(0,4-p.bread-p.food);
+    const wanted=Math.min(room,Math.max(0,Math.floor(amount)));
+    if(wanted<=0)return {bread:0,fruit:0};
+    const bread=this.farm.take(p.site,'bread',wanted);
+    const fruit=this.farm.take(p.site,'fruit',wanted-bread);
+    p.bread+=bread;p.food+=fruit;
+    if(bread+fruit>0)this.version++;
+    return {bread,fruit};
+  }
+
   /** The farm's fields, granaries and orchards (probe/inspect). */
   farmSummary(): ReturnType<Farm['summary']> {
     return this.farm.summary();

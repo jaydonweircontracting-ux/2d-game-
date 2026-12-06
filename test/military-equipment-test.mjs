@@ -40,3 +40,15 @@ if(!marchers.clearMilitaryPost(marcher.id))throw new Error('a garrisoned citizen
 const released=marchers.peopleList().find(p=>p.id===marcher.id);
 if(released?.militaryPost!==null||released.state!=='idle')throw new Error('recall should release the citizen back to normal life');
 console.log('PASS: ordered citizens physically pathfind to a garrison and can be recalled');
+const quartermaster=new People(9917,world,0,0,false);
+const soldier=quartermaster.peopleList()[0];
+quartermaster.addGranary(soldier.site,'grain',1);
+quartermaster.addGranary(soldier.site,'bread',3);
+quartermaster.addGranary(soldier.site,'fruit',2);
+const issued=quartermaster.issueMilitaryRations(soldier.id,4);
+if(issued?.bread!==3||issued.fruit!==1)throw new Error('rations should draw bread first, then fruit, from the real home granary');
+const carried=quartermaster.peopleList().find(p=>p.id===soldier.id);
+if(carried?.bread!==3||carried.food!==1)throw new Error('issued rations must be carried by the real citizen');
+const remaining=quartermaster.granaryAt(soldier.site);
+if(remaining.bread!==0||remaining.fruit!==1)throw new Error('ration issue must consume the shared granary stock');
+console.log('PASS: company rations are loaded from real bread and fruit stores and carried by the citizen');
