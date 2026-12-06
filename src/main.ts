@@ -238,6 +238,10 @@ const libraryBookPages = document.getElementById('library-book-pages') as HTMLPr
 const libraryDiscoveries = document.getElementById('library-discoveries') as HTMLPreElement | null;
 const libraryRumours = document.getElementById('library-rumours') as HTMLPreElement | null;
 const libraryChronicle = document.getElementById('library-chronicle') as HTMLPreElement | null;
+const libraryReaderSelect = document.getElementById('library-reader-select') as HTMLSelectElement | null;
+const libraryKnowledgeSelect = document.getElementById('library-knowledge-select') as HTMLSelectElement | null;
+const libraryStudyStatus = document.getElementById('library-study-status') as HTMLParagraphElement | null;
+const libraryStudyButton = document.getElementById('library-study-btn') as HTMLButtonElement | null;
 document.getElementById('society-btn')?.addEventListener('click', () => {
   if (societyPanel) societyPanel.hidden = !societyPanel.hidden;
   renderSocietyPanel();
@@ -253,6 +257,32 @@ document.getElementById('library-close')?.addEventListener('click',()=>{
   if(libraryPanel)libraryPanel.hidden=true;
 });
 libraryBookSelect?.addEventListener('change',renderLibraryPanel);
+document.getElementById('library-study-btn')?.addEventListener('click',()=>{
+  const snapshot=socialHistory.snapshot();
+  const book=snapshot.books.find(b=>b.id===Number(libraryBookSelect?.value));
+  const readerValue=libraryReaderSelect?.value,readerId=Number(readerValue),discoveryId=libraryKnowledgeSelect?.value;
+  if(!book||!readerValue||!discoveryId){if(libraryStudyStatus)libraryStudyStatus.textContent='Choose a book, a reader and a topic first.';return;}
+  if(!book.knowledgeIds.includes(discoveryId)){if(libraryStudyStatus)libraryStudyStatus.textContent='This book does not contain that recorded topic.';return;}
+  const result=people.studyFromBook(readerId,discoveryId,book.site);
+  const reader=people.peopleList().find(p=>p.id===readerId);
+  let message='Study could not be completed.';
+  if(result){
+    const topic=snapshot.discoveries.find(d=>d.id===discoveryId)?.name??discoveryId;
+    switch(result.status){
+      case 'observed':message=`${reader?.name} read about ${topic} and observed the idea. They must experiment to discover it.`;break;
+      case 'experimented':message=`${reader?.name} experimented with ${topic}. More study and practice may be needed.`;break;
+      case 'discovered':message=`${reader?.name} independently discovered ${topic} from the book.`;break;
+      case 'practiced':message=`${reader?.name} practised ${topic}; knowledge is now level ${result.level}.`;break;
+      case 'mastered':message=`${reader?.name} mastered ${topic} through study.`;break;
+      case 'blocked':message=`Cannot study ${topic}: the reader needs the prerequisite knowledge and must be at the book's settlement.`;break;
+      case 'busy':message=`${reader?.name} needs to handle urgent survival needs before studying.`;break;
+      case 'already-known':message=`${reader?.name} already knows ${topic} as well as this book can teach it.`;break;
+    }
+  }
+  renderLibraryPanel();
+  if(libraryStudyStatus)libraryStudyStatus.textContent=message;
+  showEventToast(message);
+});
 document.getElementById('military-order-btn')?.addEventListener('click', () => {
   const value=militaryCompanySelect?.value;
   if(!value){showEventToast('No military company is available yet');return;}
@@ -289,6 +319,31 @@ function renderLibraryPanel():void {
   }
   const selectedId=Number(libraryBookSelect?.value);
   const book=snapshot.books.find(item=>item.id===selectedId)??snapshot.books[snapshot.books.length-1];
+  if(libraryReaderSelect){
+    const selectedReader=libraryReaderSelect.value;
+    const readers=book?people.peopleList().filter(p=>p.site===book.site&&p.ageDays>=16*120):[];
+    libraryReaderSelect.replaceChildren();
+    for(const reader of readers){
+      const option=document.createElement('option');option.value=String(reader.id);option.textContent=reader.name;
+      libraryReaderSelect.appendChild(option);
+    }
+    if(!readers.length){const option=document.createElement('option');option.value='';option.textContent='No adult readers at this settlement';libraryReaderSelect.appendChild(option);}
+    else if(readers.some(p=>String(p.id)===selectedReader))libraryReaderSelect.value=selectedReader;
+  }
+  if(libraryKnowledgeSelect){
+    const selectedKnowledge=libraryKnowledgeSelect.value;
+    const ids=book?.knowledgeIds??[];
+    libraryKnowledgeSelect.replaceChildren();
+    for(const id of ids){
+      const option=document.createElement('option');option.value=id;
+      option.textContent=snapshot.discoveries.find(d=>d.id===id)?.name??id;
+      libraryKnowledgeSelect.appendChild(option);
+    }
+    if(!ids.length){const option=document.createElement('option');option.value='';option.textContent='No discoveries recorded in this book';libraryKnowledgeSelect.appendChild(option);}
+    else if(ids.includes(selectedKnowledge))libraryKnowledgeSelect.value=selectedKnowledge;
+  }
+  if(libraryStudyButton)libraryStudyButton.disabled=!book||!book.knowledgeIds?.length||!libraryReaderSelect?.value;
+  if(libraryStudyStatus&&!book)libraryStudyStatus.textContent='Write a book before studying its recorded topics.';
   if(libraryBookPages)libraryBookPages.textContent=book
     ? `${book.title}\nWritten by ${book.author} · Day ${book.day} · Settlement ${book.site+1}\n\n${book.pages.map((page,index)=>`Page ${index+1}\n${page}`).join('\n\n')}`
     : 'No books have been written yet. As discoveries and important events accumulate, people may develop writing and begin preserving their history here.';
@@ -4057,6 +4112,7 @@ function advanceDays(n: number): void {
   orderPersonTo: (id:number,x:number,y:number) => people.orderPersonTo(id,x,y),
   clearMilitaryPost: (id:number) => people.clearMilitaryPost(id),
   issueMilitaryRations: (id:number,amount=2) => people.issueMilitaryRations(id,amount),
+  studyFromBook: (personId:number,discoveryId:string,bookSite:number) => people.studyFromBook(personId,discoveryId,bookSite),
   familyOf: (personId:number) => society.familyOf(personId),
   societyHistory: () => society.snapshot().events,
   // Emotional life, personal wants, cultural discoveries, oral rumours and books.

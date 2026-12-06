@@ -20,7 +20,7 @@ export interface Rumour {
   id:number; day:number; site:number; subject:string; story:string; originator:string;
   teller:string; generation:number; accuracy:number; knownBy:number[];
 }
-export interface BookRecord { id:number; title:string; author:string; day:number; site:number; pages:string[]; sourceRumours:number[] }
+export interface BookRecord { id:number; title:string; author:string; day:number; site:number; pages:string[]; sourceRumours:number[]; knowledgeIds:string[] }
 export interface SocialSnapshot {
   day:number; culture:'gesture'|'language'|'storytelling'|'writing'|'bookmaking';
   discoveries:DiscoveryRecord[]; rumours:Rumour[]; books:BookRecord[];
@@ -134,7 +134,7 @@ export class SocialHistory {
       const author=[...citizens].sort((a,b)=>b.traits.memory-a.traits.memory)[0];
       if(author) {
         const pages=this.chronicle.slice(-6).map(c=>`Day ${c.day}: ${c.title}. ${c.detail}`);
-        const book:BookRecord={id:this.nextBook++,title:this.bookTitle(pages),author:author.name,day,site:author.site,pages,sourceRumours:this.rumours.filter(r=>r.knownBy.includes(author.id)).slice(-4).map(r=>r.id)};
+        const book:BookRecord={id:this.nextBook++,title:this.bookTitle(pages),author:author.name,day,site:author.site,pages,sourceRumours:this.rumours.filter(r=>r.knownBy.includes(author.id)).slice(-4).map(r=>r.id),knowledgeIds:this.discoveries.map(d=>d.id)};
         this.books.push(book);
         this.chronicle.push({day,title:`Book written: ${book.title}`,detail:`${author.name} recorded six events so the community can preserve and pass on its history.`});
       }
@@ -168,7 +168,7 @@ export class SocialHistory {
   person(id:number):PersonMind|null{return this.minds.find(m=>m.id===id)||null}
   snapshot():SocialSnapshot {
     return {day:this.lastDay,culture:this.culture,discoveries:this.discoveries.map(d=>({...d})),
-      rumours:this.rumours.map(r=>({...r,knownBy:[...r.knownBy]})),books:this.books.map(b=>({...b,pages:[...b.pages],sourceRumours:[...b.sourceRumours]})),
+      rumours:this.rumours.map(r=>({...r,knownBy:[...r.knownBy]})),books:this.books.map(b=>({...b,pages:[...b.pages],sourceRumours:[...b.sourceRumours],knowledgeIds:[...b.knowledgeIds]})),
       minds:this.minds.map(m=>({...m,emotions:m.emotions.map(e=>({...e})),wants:m.wants.map(w=>({...w})),knownDiscoveries:[...m.knownDiscoveries]})),
       chronicle:this.chronicle.map(c=>({...c}))};
   }
