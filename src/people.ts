@@ -3594,8 +3594,9 @@ export class People {
       else if (stone >= 3 && p.carried >= 2 && p.stone >= 1) { p.carried -= 2; p.stone -= 1; p.weapon = 'stone-spear'; }
     }
     if (p.armor === 'none') {
-      if (iron >= 4 && smithing >= 2 && this.industry.take(p.site, 'iron', 2) === 2) p.armor = 'iron-mail';
-      else if (bronze >= 3 && smithing >= 1 && this.industry.take(p.site, 'bronze', 2) === 2) p.armor = 'bronze-mail';
+      const stock=this.industry.summary().stores.find(s=>s.site===p.site)?.stock;
+      if (iron >= 4 && smithing >= 2 && (stock?.iron??0)>=2 && this.industry.take(p.site, 'iron', 2) === 2) p.armor = 'iron-mail';
+      else if (bronze >= 3 && smithing >= 1 && (stock?.bronze??0)>=2 && this.industry.take(p.site, 'bronze', 2) === 2) p.armor = 'bronze-mail';
     }
     return { weapon: p.weapon, armor: p.armor };
   }
