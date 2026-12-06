@@ -21,6 +21,7 @@ const a = new Wildlife(4201, mockWorld, 0, 0);
 const b = new Wildlife(4201, mockWorld, 0, 0);
 const initialA = a.list();
 const initialB = b.list();
+const originalIds = new Set(initialA.map(x => x.id));
 if (initialA.length < 10) throw new Error('expected a living starting ecosystem');
 if (JSON.stringify(initialA) !== JSON.stringify(initialB)) throw new Error('same seed must create identical wildlife');
 if (!initialA.some(x => x.species === 'insect')) throw new Error('insects must seed the food web');
@@ -30,7 +31,7 @@ a.advanceToDay(30);
 b.advanceToDay(30);
 if (a.stats().day !== 30) throw new Error('wildlife must advance with the world day');
 if (JSON.stringify(a.list()) !== JSON.stringify(b.list())) throw new Error('same seed and day must replay identically');
-if (!a.list().every(x => x.age >= 30)) throw new Error('animals must age with each simulation day');
+if (!a.list().filter(x => originalIds.has(x.id)).every(x => x.age >= 30)) throw new Error('surviving original animals must age with each simulation day');
 
 const placed = a.spawn('deer', 20, 20);
 if (!placed || placed.species !== 'deer') throw new Error('valid habitat should accept creature placement');
