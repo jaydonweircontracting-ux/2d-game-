@@ -252,7 +252,7 @@ export class Society {
   private leadership(p:SocietyCitizen):number{return p.traits.ambition*0.35+p.traits.cooperation*0.25+p.traits.intelligence*0.25+p.traits.sociability*0.15;}
   /** Political owner of a world coordinate. Overlapping spheres are
    * resolved by the nearest member settlement relative to each realm's radius. */
-  territoryAt(x:number,y:number,settlements:SocietySettlement[]):number|null {
+  territoryAt(x:number,y:number,settlements:Array<{x:number;y:number}>):number|null {
     let owner:number|null=null,bestRatio=1;
     for(const kingdom of this.kingdoms.values()){
       let nearest=Infinity;
