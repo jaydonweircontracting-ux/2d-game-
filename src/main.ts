@@ -2927,6 +2927,7 @@ function frame(now: number): void {
     const societySites = people.siteList().map((site, index) => ({
       ...site, population:societyCitizens.filter(p => p.site === index).length,
     }));
+    const previousSocietyEventCount = society.snapshot().events.length;
     society.update(day,societyCitizens,societySites,(motherId,fatherId,birthDay) => {
       const child = people.birthChild(motherId,fatherId,birthDay);
       if (!child) return null;
@@ -2934,6 +2935,12 @@ function frame(now: number): void {
         motherId:child.motherId,fatherId:child.fatherId,state:child.state,needs:child.needs,
         traits:{ambition:child.traits.ambition,cooperation:child.traits.cooperation,sociability:child.traits.sociability,intelligence:child.traits.intelligence,memory:child.traits.memory} };
     });
+    const newSocietyEvents = society.snapshot().events.slice(previousSocietyEventCount);
+    for (const event of newSocietyEvents) {
+      const historyKind = event.kind === 'birth' ? 'population' : event.kind === 'death' ? 'crisis' : event.kind === 'kingdom' ? 'milestone' : 'settlement';
+      civilization.recordEvent(day,historyKind,event.title,event.detail);
+      socialHistory.recordEvent(day,0,event.title,event.detail,people.peopleList().slice(0,5).map(p=>({id:p.id,name:p.name})));
+    }
   }
   // Disasters tick on game time too — and stay paused in
   // testmode, so the probe's world stays still until it
