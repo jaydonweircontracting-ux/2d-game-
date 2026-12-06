@@ -26,12 +26,11 @@ and a different seed builds genuinely different geography:
   (🍂 button, bottom right).
 - **Geology** — ore veins (copper, iron, tin, coal, gold,
   silver) and surface rock layers, queryable per tile
-  (`window.__lr.ore(x, y)`). No mining gameplay yet.
+  (`window.__lr.ore(x, y)`). People can mine deposits, smelt ores and make tools through the settlement simulation.
 - **Vegetation and wildlife** — tree species per biome (oak,
   birch, pine, spruce, palm, willow), grass tufts, bushes,
   flowers, cacti, forest density with natural clearings, and a
-  habitat class per tile (distribution data only — no animals
-  yet).
+  habitat classes that seed the living wildlife simulation.
 - **Seeds** — `test/seed-test.mjs` compares real generated data
   (elevation grids, water masks, river paths, biome maps):
   36/36 pass. `probe/probe-world.mjs` verifies it in a real
@@ -103,8 +102,7 @@ and deposit remaining. Harvesting is modelled
 (`harvestAt`: a mature oak yields 12 wood and clears the
 ground) but has no gameplay UI yet — same for mining.
 
-No character, no animals, no civilisation yet — the sim is
-built to expand into those next. No save/load in this version.
+The world now contains people, settlements, wildlife and a growing civilization layer. Save/load and world sharing are not implemented yet.
 
 ## Civilization layer and REA research
 
@@ -133,6 +131,14 @@ Real discoveries from the Knowledge system enter a shared discovery register onl
 Culture progresses through gestures, language, storytelling, writing and bookmaking. As the community accumulates history, chroniclers create dated books from real events. These are currently structured in-world book records; physical paper, ink, libraries, copying and scribe jobs remain follow-on work. See `docs/NPC_MIND_AND_HISTORY.md`.
 
 Runtime inspection is available through `window.__lr.socialHistory()`, `personMind(id)`, `discoveryList()`, `rumours()` and `historyBooks()`. The social layer updates once per game day.
+
+## God sandbox and living wildlife
+
+The God tools panel lets you trigger rain, fire, tornadoes, volcanoes, tsunamis, earthquakes and mudslides at a selected world location. It also places individual rabbits, deer, boars, foxes, wolves, bears, birds, fish and insects on valid habitat.
+
+Wildlife is simulated as individual animals, not just map decorations. Each tracks age, sex, hunger, thirst, health, energy, habitat and behaviour. Herbivores forage, predators hunt, prey flee, animals seek water, rest, reproduce and die. The world renderer draws visible creatures and the God tools panel reports live population counts. The simulation is deterministic for a fixed seed and day sequence.
+
+This is the first ecosystem pass: grazing does not yet remove plant biomass; aquatic and insect food webs, long-distance migration, packs/herds, disease, domestication and save/load persistence remain future work. See `docs/WILDLIFE_SIMULATION.md` and `docs/WORLDBOX_FEATURE_PARITY.md`.
 
 ## Run it
 
