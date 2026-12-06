@@ -1,5 +1,8 @@
 name: Build and test
 
+permissions:
+  contents: write
+
 on:
   push:
     branches: [main, "feat/**"]
@@ -18,3 +21,11 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run build
+      - name: Publish production build to GitHub Pages
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: ./dist
+          publish_branch: gh-pages
+          force_orphan: true
