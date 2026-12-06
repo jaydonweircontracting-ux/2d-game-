@@ -317,14 +317,21 @@ export class Society {
     if(!Number.isFinite(x)||!Number.isFinite(y))return false;
     const exists=[...this.kingdoms.values()].some(k=>k.companies.some(co=>co.id===companyId));
     if(!exists)return false;
-    this.companyOrders.set(companyId,{x:Math.round(x),y:Math.round(y)});
-    return true;
+    const target={x:Math.round(x),y:Math.round(y)};
+    this.companyOrders.set(companyId,target);
+    for(const kingdom of this.kingdoms.values()){
+      const company=kingdom.companies.find(co=>co.id===companyId);
+      if(company){company.target={...target};company.status='marching';return true;}
+    }
+    return false;
   }
   /** Recall a company from its current post. */
   recallCompany(companyId:number):boolean {
-    const exists=[...this.kingdoms.values()].some(k=>k.companies.some(co=>co.id===companyId));
-    if(!exists)return false;
-    this.companyOrders.delete(companyId);return true;
+    for(const kingdom of this.kingdoms.values()){
+      const company=kingdom.companies.find(co=>co.id===companyId);
+      if(company){this.companyOrders.delete(companyId);company.target=null;company.status='idle';return true;}
+    }
+    return false;
   }
   /** Political owner of a world coordinate. Overlapping spheres are
    * resolved by the nearest member settlement relative to each realm's radius. */
