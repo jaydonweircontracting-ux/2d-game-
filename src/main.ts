@@ -2530,6 +2530,7 @@ const personNameEl = document.getElementById('person-name') as HTMLHeadingElemen
 const personStateEl = document.getElementById('person-state') as HTMLDivElement;
 const personNeedsEl = document.getElementById('person-needs') as HTMLDivElement;
 const personTraitsEl = document.getElementById('person-traits') as HTMLDivElement;
+const personMindEl = document.getElementById('person-mind') as HTMLDivElement;
 const personKnowEl = document.getElementById('person-know') as HTMLDivElement;
 document.getElementById('person-close')?.addEventListener('click', () => {
   personCard.hidden = true;
@@ -2555,6 +2556,10 @@ function showPersonCard(id: number): void {
     `Curious ${t.curiosity} · Smart ${t.intelligence} · Creative ${t.creativity} · Memory ${t.memory} · Strong ${t.strength} · Social ${t.sociability} · Cooperative ${t.cooperation} · Cautious ${t.caution} · Ambitious ${t.ambition}`;
   const know = d.knowledge.map((k) => `${k.name}: ${k.levelName}`).join(' · ') || 'Knows nothing yet.';
   const skills = d.skills.map((s) => `${s.id} Lv${s.level}`).join(' · ');
+  const mind = socialHistory.person(id);
+  personMindEl.textContent = mind
+    ? `🧠 ${mind.mood} · ${mind.emotions.slice(0, 3).map(e => `${e.name} ${e.strength}`).join(' · ')} | Wants: ${mind.wants.slice(0, 3).map(w => `${w.name} ${Math.round(w.urgency)}`).join(' · ')} | Stories heard: ${mind.knownStories}`
+    : '🧠 Mind forming…';
   personKnowEl.textContent = `${know} — ${skills}`;
   personCard.hidden = false;
 }
