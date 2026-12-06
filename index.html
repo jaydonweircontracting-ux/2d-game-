@@ -137,6 +137,24 @@
         border-radius: 8px; z-index: 10; pointer-events: none; white-space: nowrap;
         opacity: 0; transition: opacity 0.6s; max-width: 92vw; overflow: hidden; text-overflow: ellipsis;
       }
+      #god-tools-btn {
+        position: fixed; right: 10px; bottom: max(12px, env(safe-area-inset-bottom));
+        z-index: 12; padding: 11px 14px; border-radius: 10px;
+        color: #fff; background: rgba(26, 35, 58, 0.88); border: 1px solid rgba(255,255,255,.5);
+        font-size: 14px; font-weight: 700;
+      }
+      #god-tools-panel {
+        position: fixed; right: 10px; bottom: calc(max(12px, env(safe-area-inset-bottom)) + 54px);
+        z-index: 13; width: min(290px, calc(100vw - 20px)); padding: 12px;
+        background: rgba(12, 20, 36, .94); color: #fff; border: 1px solid rgba(255,255,255,.35);
+        border-radius: 12px; box-shadow: 0 8px 28px rgba(0,0,0,.45);
+      }
+      #god-tools-panel[hidden] { display:none; }
+      #god-tools-panel h3 { margin: 0 0 8px; font-size: 14px; }
+      #god-tools-panel p { margin: 0 0 9px; color: #cbd5e1; font-size: 11px; line-height: 1.4; }
+      #god-tool-list { display:grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap:6px; }
+      #god-tool-list button { padding:9px 6px; border-radius:8px; color:#fff; background:#29364f; border:1px solid #718096; font-size:12px; }
+      #god-tool-list button.active { background:#8b5a18; border-color:#ffd27a; }
       #person-close {
         position: absolute; top: 6px; right: 8px; padding: 2px 8px;
         font-size: 14px; font-weight: 700; color: #1e40af;
@@ -151,6 +169,20 @@
     <div id="event-toast"></div>
     <button id="map-btn">🗺️ Map</button>
     <button id="elements-hud-btn" title="Elements overlay">⛏️</button>
+    <button id="god-tools-btn">✨ God tools</button>
+    <section id="god-tools-panel" hidden>
+      <h3>World powers</h3>
+      <p>Choose a power, then tap the world to use it. Select the same power again to exit.</p>
+      <div id="god-tool-list">
+        <button data-god-power="rain">🌧 Rain</button>
+        <button data-god-power="fire">🔥 Fire</button>
+        <button data-god-power="tornado">🌪 Tornado</button>
+        <button data-god-power="volcano">🌋 Volcano</button>
+        <button data-god-power="tsunami">🌊 Tsunami</button>
+        <button data-god-power="quake">🌎 Earthquake</button>
+        <button data-god-power="mudslide">⛰ Mudslide</button>
+      </div>
+    </section>
     <button id="zoom-in" aria-label="Zoom in">＋</button>
     <button id="zoom-out" aria-label="Zoom out">−</button>
     <div id="seed-label"></div>
