@@ -201,6 +201,41 @@ function makeDisasters(): Disasters {
   });
 }
 let disasters = makeDisasters();
+let activeGodPower: 'rain' | 'fire' | 'tornado' | 'volcano' | 'tsunami' | 'quake' | 'mudslide' | null = null;
+const godToolsPanel = document.getElementById('god-tools-panel') as HTMLDivElement | null;
+document.getElementById('god-tools-btn')?.addEventListener('click', () => {
+  if (godToolsPanel) godToolsPanel.hidden = !godToolsPanel.hidden;
+});
+document.querySelectorAll<HTMLButtonElement>('[data-god-power]').forEach((button) => {
+  button.addEventListener('click', () => {
+    const power = button.dataset.godPower as typeof activeGodPower;
+    activeGodPower = activeGodPower === power ? null : power;
+    document.querySelectorAll('[data-god-power]').forEach((el) => el.classList.toggle('active', (el as HTMLButtonElement).dataset.godPower === activeGodPower));
+    showEventToast(activeGodPower ? `Choose a place to use ${activeGodPower}` : 'God tool deselected');
+  });
+});
+function useGodPowerAt(clientX: number, clientY: number): boolean {
+  if (!activeGodPower || zoom < PLANET_ZOOM) return false;
+  const rect = gameCanvas.getBoundingClientRect();
+  const sx = (clientX - rect.left) * (viewW / rect.width);
+  const sy = (clientY - rect.top) * (viewH / rect.height);
+  const x = Math.floor(camera.x + (sx - viewW / 2) / (TILE * zoom));
+  const y = Math.floor(camera.y + (sy - viewH / 2) / (TILE * zoom));
+  let result = true;
+  switch (activeGodPower) {
+    case 'rain': disasters.forceRain(x, y); break;
+    case 'fire': result = disasters.forceFire(x, y) !== null; break;
+    case 'tornado': disasters.forceTornado(x, y, minutesOfDay); break;
+    case 'volcano': disasters.forceEruption(x, y); break;
+    case 'tsunami': result = disasters.forceTsunami(x, y) !== null; break;
+    case 'quake': disasters.forceQuake(x, y); break;
+    case 'mudslide': result = disasters.forceMudslide(x, y) !== null; break;
+  }
+  if (!result) showEventToast(`No suitable terrain nearby for ${activeGodPower}`);
+  else showEventToast(`${activeGodPower} unleashed at ${x}, ${y}`);
+  return true;
+}
+
 
 // — Zoom: 0.02x (the planet) to 5x (ground detail). The
 // world is drawn at TILE * zoom screen pixels per tile; the
@@ -437,7 +472,9 @@ function endPointer(e: PointerEvent): void {
   pointers.delete(e.pointerId);
   if (pointers.size < 2) pinchDist = 0;
   if (pointers.size === 0) dragging = false;
-  if (wasLast && !dragMoved) planetTap(e.clientX, e.clientY);
+  if (wasLast && !dragMoved) {
+    if (!useGodPowerAt(e.clientX, e.clientY)) planetTap(e.clientX, e.clientY);
+  }
   // A flick on the planet keeps it spinning: the release
   // velocity is the camera's movement over the drag's last
   // 250ms, capped so a wild flick stays sane. Flat view
