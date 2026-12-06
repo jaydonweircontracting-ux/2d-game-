@@ -241,7 +241,7 @@ function renderSocietyPanel(): void {
     '',
     `KINGDOMS (${snapshot.kingdoms.length})`,
     ...(snapshot.kingdoms.length ? snapshot.kingdoms.map(k =>
-      `• ${k.name} — ${k.population} people · ${k.government} · Leader: ${k.leaderName} · ${k.sites.length} settlements · stability ${k.stability}%\n  Culture: ${k.culture} · Territory: ${k.territorySites.length} sites · Citizen levy: ${k.army} · strength ${k.armyStrength.toFixed(1)} · wars won/lost ${k.warsWon}/${k.warsLost}\n  Succession: ${k.succession.join(' → ')}`
+      `• ${k.name} — ${k.population} people · ${k.government} · Leader: ${k.leaderName} · ${k.sites.length} settlements · stability ${k.stability}%\n  Culture: ${k.culture} · Territory: ${k.territorySites.length} sites · Citizen levy: ${k.army} · strength ${k.armyStrength.toFixed(1)} · wars won/lost ${k.warsWon}/${k.warsLost}\n  Levy members: ${people.peopleList().filter(p=>k.levyIds.includes(p.id)).map(p=>p.name).join(', ')||'none'}\n  Succession: ${k.succession.join(' → ')}`
       + (k.relations.length ? `\n  ${k.relations.map(r => `Realm ${r.kingdomId}: ${r.status} (${r.score})`).join(' · ')}` : '')
     ) : ['No kingdom has formed yet. Settlements need a stable population of at least 18.']),
     '',
