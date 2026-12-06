@@ -1214,8 +1214,12 @@ export class People {
     // Military orders never outrank survival needs. Once those are
     // handled, the citizen returns to their assigned garrison post.
     if (p.militaryPost) {
-      if (p.x !== p.militaryPost.x || p.y !== p.militaryPost.y) this.orderPersonTo(p.id,p.militaryPost.x,p.militaryPost.y);
-      else p.state = 'guard';
+      if (p.x !== p.militaryPost.x || p.y !== p.militaryPost.y) {
+        // This point in decide() is reached only after higher-priority
+        // needs have been handled, so resume the march from here.
+        p.state='idle';p.target=null;p.path=[];p.pathI=0;
+        this.orderPersonTo(p.id,p.militaryPost.x,p.militaryPost.y);
+      } else p.state = 'guard';
       return;
     }
     // Keep the fire fed if I carry wood.
