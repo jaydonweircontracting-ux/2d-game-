@@ -3285,12 +3285,14 @@ export class People {
     if(!p||!Number.isFinite(x)||!Number.isFinite(y))return false;
     const destination=this.nearWalkable(Math.round(x),Math.round(y),4);
     if(!destination)return false;
-    if(p.militaryPost&&p.militaryPost.x===destination.x&&p.militaryPost.y===destination.y
-      &&(p.state==='walk'||p.state==='guard'))return true;
+    if(p.militaryPost&&p.militaryPost.x===destination.x&&p.militaryPost.y===destination.y)return true;
+    p.militaryPost={...destination};
+    // Let urgent care finish before changing a person's route.
+    if(['toFood','gather','toWater','drink','toRest','rest','eat','toFire','warm'].includes(p.state))return true;
     if(p.target)this.claimed.delete(key(p.target.x,p.target.y));
     const path=this.findPath({x:p.x,y:p.y},destination,30000);
     if(!path)return false;
-    p.militaryPost={...destination};p.target={...destination};
+    p.target={...destination};
     p.path=path;p.pathI=0;p.wait=0;
     p.state=path.length?'walk':'guard';
     return true;
