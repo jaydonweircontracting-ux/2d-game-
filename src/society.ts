@@ -265,7 +265,7 @@ export class Society {
       if(score===undefined){score=Math.round(hash(this.seed,a.id,b.id)*41)-20;this.relations.set(key,score);}
       if(day%30===0){
         const distance=Math.hypot(settlements[a.capitalSite].x-settlements[b.capitalSite].x,settlements[a.capitalSite].y-settlements[b.capitalSite].y);
-        score=clamp(score+(distance<160?-3:1),-100,100);
+        score=clamp(score+(distance<420?-2:1)+(a.culture!==b.culture?-1:0),-100,100);
         const status:KingdomRelation['status']=score<=-75?'war':score<=-40?'rival':score>=65?'allied':score>=30?'friendly':'neutral';
         if(status==='war'&&a.army>0&&b.army>0){
           const powerA=a.armyStrength*(0.8+hash(this.seed,day,a.id)*0.4);
