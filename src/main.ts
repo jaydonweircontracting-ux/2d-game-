@@ -2829,6 +2829,11 @@ function frame(now: number): void {
   // The sim ticks one game-day at a time, budgeted so a big
   // catch-up never stalls a frame.
   sim.sync(day, camera.x, camera.y);
+  wildlife.advanceToDay(day);
+  if (wildlifeCountsEl && frameCount % 30 === 0) {
+    const w = wildlife.stats();
+    wildlifeCountsEl.textContent = `Alive: ${w.total} · Rabbits ${w.bySpecies.rabbit} · Deer ${w.bySpecies.deer} · Predators ${w.bySpecies.fox + w.bySpecies.wolf + w.bySpecies.bear}`;
+  }
   // People step on game time: the clock speed drives them,
   // and a paused clock pauses them.
   people.update(dt, TIME_SPEEDS[timeSpeedIdx], day, minutesOfDay);
