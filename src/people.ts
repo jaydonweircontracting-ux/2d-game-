@@ -149,6 +149,25 @@ export type Race = 'human' | 'elf';
 export const RACE_LIFESPAN: Record<Race, number> = { human: 1, elf: 4 };
 export const ELF_FRACTION = 0.25;
 
+/** Belief (Valdrin V3 faith): null until the person
+ * adopts one — faith spreads person to person, like
+ * knowledge, and never comes from worldgen. */
+export type FaithId = 'hearth' | 'grove' | 'sky' | 'deep' | null;
+/** A realm decree (Valdrin V3 governance): the leader's
+ * standing order for their settlements. */
+export type DecreeKind = 'none' | 'harvest' | 'build' | 'war' | 'rest';
+/** A paid trade (Valdrin V3 governance): the realm pays
+ * wages per unit of work done in each. */
+export type Trade = 'farming' | 'mining' | 'smithing' | 'wood';
+export const TRADES: Trade[] = ['farming', 'mining', 'smithing', 'wood'];
+/** What one settlement's people are governed by: the
+ * realm's current decree and its wage table. */
+export interface SiteGovernance {
+  decree: DecreeKind;
+  wages: Record<Trade, number>;
+}
+export const DEFAULT_WAGES: Record<Trade, number> = { farming: 3, mining: 1, smithing: 2, wood: 1 };
+
 /** Skill XP multipliers by race (Valdrin V2 trade
  * affinities): elves favour woodcraft and gathering,
  * humans favour farming, cooking and metalcraft.
@@ -190,6 +209,9 @@ export interface LifeRecord {
   discoveries: Array<{ id: string; name: string; day: number }>;
   deathDay: number | null;
   deathCause: string | null;
+  /** How the dead were laid to rest (Valdrin V3 burial):
+   * 'burn' (the pyre) or 'grove' (fed to the grove). */
+  burial: 'burn' | 'grove' | null;
 }
 
 /** Military equipment is separate from working tools. Gear is
@@ -330,6 +352,24 @@ export interface Person {
   experimentsAttempted: number;
   /** Successful lessons taught to others. */
   teaches: number;
+  /** Coin carried (Valdrin V3): minted from metal, paid
+   * as wages, taken as tax. */
+  coin: number;
+  /** Belief (Valdrin V3): null until the person adopts one
+   * — faith spreads person to person like knowledge. */
+  faith: FaithId;
+  /** Day until which the person is jailed (Valdrin V3
+   * justice): a jailed person still eats and rests, but
+   * does no work and goes nowhere. 0 = free. */
+  jailedUntil: number;
+  /** Work done since the last wage payment, by trade
+   * (Valdrin V3): the realm pays wages on this, then the
+   * count resets. */
+  workDone: Record<Trade, number>;
+  /** Death cause forced by the kingdom layer (Valdrin V3
+   * justice / plague): die() uses this instead of the
+   * need that failed. */
+  pendingDeathCause: string | null;
 }
 
 /** A campfire at a site: built from 5 wood by someone who
@@ -527,6 +567,7 @@ export class People {
       children: [...(r.children ?? [])],
       jobs: (r.jobs ?? []).map((j) => ({ ...j })),
       discoveries: (r.discoveries ?? []).map((d) => ({ ...d })),
+      burial: r.burial ?? null,
     }]));
   }
   /** Place-names (src/names.ts): people create names by
@@ -566,6 +607,23 @@ export class People {
   private fireClock = 0;
   /** Minutes of day the last update saw (for night chill). */
   private minutesOfDay = 12 * 60;
+  /** Governance (Valdrin V3): the decree and wages each
+   * settlement lives under, set by the kingdom layer
+   * (main.ts) once a day. The brain reads it; it never
+   * orders anyone directly. */
+  private governance = new Map<number, SiteGovernance>();
+
+  /** Set the day's governance for every settlement
+   * (Valdrin V3): called by main.ts after the kingdom
+   * layer updates. */
+  setGovernance(map: Map<number, SiteGovernance>): void {
+    this.governance = map;
+  }
+
+  /** The governance of one settlement, if it has any. */
+  governanceAt(site: number): SiteGovernance | null {
+    return this.governance.get(site) ?? null;
+  }
 
   constructor(seed: number, world: PeopleWorld, startX: number, startY: number, enabled: boolean) {
     this.seed = seed;
@@ -674,6 +732,11 @@ export class People {
       cookedMeals: 0,
       experimentsAttempted: 0,
       teaches: 0,
+      coin: 0,
+      faith: null,
+      jailedUntil: 0,
+      workDone: { farming: 0, mining: 0, smithing: 0, wood: 0 },
+      pendingDeathCause: null,
     };
     this.people.push(p);
     // The life record opens at birth and is kept forever.
@@ -694,6 +757,7 @@ export class People {
       discoveries: [],
       deathDay: null,
       deathCause: null,
+      burial: null,
     });
     return p;
   }
@@ -1379,11 +1443,13 @@ export class People {
     const rec = this.lives.get(p.id);
     if (rec && rec.deathDay === null) {
       rec.deathDay = this.lastDay;
-      rec.deathCause = p.ageDays >= p.lifespanDays ? 'old age'
+      // A forced cause (Valdrin V3 justice / plague) wins
+      // over the need that failed.
+      rec.deathCause = p.pendingDeathCause ?? (p.ageDays >= p.lifespanDays ? 'old age'
         : p.needs.hunger <= 5 ? 'hunger'
         : p.needs.thirst <= 5 ? 'thirst'
         : p.needs.warmth <= 5 ? 'cold'
-        : 'sickness';
+        : 'sickness');
     }
     this.people = this.people.filter((q) => q !== p);
     this.version++;
@@ -1429,6 +1495,22 @@ export class People {
       this.goRest(p);
       return;
     }
+    // Jailed (Valdrin V3 justice): the prisoner still eats,
+    // drinks and rests — the needs above come first — but
+    // does no work and goes nowhere.
+    if (p.jailedUntil > this.lastDay) {
+      p.state = 'idle';
+      p.wait = 4;
+      return;
+    }
+    // Decree 'rest' (Valdrin V3 governance): the realm
+    // calls a rest day — people go home and rest instead
+    // of working. Needs above still come first.
+    const gov = this.governance.get(p.site);
+    if (gov?.decree === 'rest') {
+      this.goRest(p);
+      return;
+    }
     // Breeding: a mother in the last month of pregnancy
     // stays close to home instead of wandering off to work.
     if (p.pregnant && this.lastDay >= p.pregnant.dueDay - 30
@@ -1458,48 +1540,13 @@ export class People {
     // wait one decision. (tryLearn returns false unless a
     // lesson is actually open, so work still runs normally.)
     if (this.tryLearn(p)) return;
-    // Farm work: harvest what is ripe, sow what is tilled,
-    // start a field, plant an orchard — food before timber.
-    if (p.knowledge.levelOf('farming') >= 3) {
-      if (this.goHarvestField(p)) return;
-      if (this.goSow(p)) return;
-      if (this.startField(p)) return;
-      if (this.goPlantOrchard(p)) return;
-    }
-    // Industry (Milestone 6): stone, furnace, mining,
-    // smelting, tools — the settlement's metal age, in
-    // dependency order. Fire and mining must be known
-    // before any of it opens.
-    const furnace = this.industry.furnaceAtSite(p.site);
-    const canIndustry = p.knowledge.levelOf('fire') >= 3 && p.knowledge.levelOf('mining') >= 3;
-    if (!furnace && canIndustry) {
-      // No furnace yet: gather stone, then build it.
-      if (p.stone >= FURNACE_STONE && p.carried >= FURNACE_WOOD) {
-        if (this.buildFurnace(p)) return;
-      } else if (p.stone < FURNACE_STONE) {
-        if (this.goGatherStone(p)) return;
-      }
-      // (Wood short: the work branch below chops.)
-    }
-    if (furnace && p.knowledge.levelOf('smelting') >= 3) {
-      // A stalled furnace needs fuel before anything else.
-      if (this.industry.jobStalled(furnace) && (p.carried > 0 || this.industry.stock(p.site).charcoal > 0 || this.industry.stock(p.site).oreCoal > 0)) {
-        if (this.goFurnace(p, 'smelt')) return;
-      }
-      // Load a smelt when the store holds the ore for it.
-      if (!furnace.job && this.smeltJobFor(p) !== null) {
-        if (this.goFurnace(p, 'smelt')) return;
-      }
-      // Make a better tool at the furnace, when the store
-      // holds an ingot for it.
-      if (this.toolJobFor(p) !== null) {
-        if (this.goFurnace(p, 'tool')) return;
-      }
-    }
-    // Mine ore when the store is running low.
-    if (p.knowledge.levelOf('mining') >= 3 && this.industry.totalOre(p.site) < 6) {
-      if (this.goMine(p)) return;
-    }
+    // Work (Valdrin V3 governance): the realm's wages and
+    // decree steer which job a person picks — the brain
+    // still decides, the law only shifts the weights.
+    // Highest wage first; a decree puts its own trade at
+    // the front of the queue. Milling, baking and fruit
+    // stay after the trades, as before.
+    if (this.doWork(p)) return;
     // Mill grain to flour, at home (hand-milling is a
     // sit-down job, not a walk).
     if (
@@ -1521,12 +1568,6 @@ export class People {
     // Peckish, and fruit is in season nearby: pick it.
     if (p.needs.hunger < 40) {
       if (this.goPickFruit(p)) return;
-    }
-    // Work: wood is needed for huts, for experiments, and
-    // to feed the fire — chop when any of those is open.
-    if (this.hutsAt(p.site) < HUTS_PER_SITE || this.needsWood(p) || (fire && fire.lit && fire.fuel < 12)) {
-      this.pickTree(p);
-      return;
     }
     // Live: drift off, or stand and watch the site.
     // Breeding: a courting person spends time with their
@@ -1567,6 +1608,90 @@ export class People {
     }
   }
 
+  /** Work, in the order the realm's wages and decree set
+   * (Valdrin V3 governance): highest wage first, a decree's
+   * trade at the front. Returns true when a job starts.
+   * With default wages the order is exactly the pre-V3
+   * one (farm, smithing, mining, wood). */
+  private doWork(p: Person): boolean {
+    const gov = this.governance.get(p.site);
+    const wages = gov?.wages ?? DEFAULT_WAGES;
+    const decree = gov?.decree ?? 'none';
+    const order: Trade[] = [...TRADES].sort((a, b) => wages[b] - wages[a] || TRADES.indexOf(a) - TRADES.indexOf(b));
+    const decreeFirst: Trade | null = decree === 'build' ? 'wood' : decree === 'war' ? 'smithing' : decree === 'harvest' ? 'farming' : null;
+    const workOrder = decreeFirst ? [decreeFirst, ...order.filter((t) => t !== decreeFirst)] : order;
+    for (const trade of workOrder) {
+      if (trade === 'farming' && this.doFarmWork(p)) return true;
+      if (trade === 'mining' && this.doMineWork(p)) return true;
+      if (trade === 'smithing' && this.doIndustryWork(p)) return true;
+      if (trade === 'wood' && this.doWoodWork(p)) return true;
+    }
+    return false;
+  }
+
+  /** Farm work: harvest what is ripe, sow what is tilled,
+   * start a field, plant an orchard — food before timber. */
+  private doFarmWork(p: Person): boolean {
+    if (p.knowledge.levelOf('farming') < 3) return false;
+    if (this.goHarvestField(p)) return true;
+    if (this.goSow(p)) return true;
+    if (this.startField(p)) return true;
+    if (this.goPlantOrchard(p)) return true;
+    return false;
+  }
+
+  /** Industry work (Milestone 6): stone, furnace, smelting,
+   * tools — the settlement's metal age, in dependency
+   * order. Fire and mining must be known before any of it
+   * opens. */
+  private doIndustryWork(p: Person): boolean {
+    const furnace = this.industry.furnaceAtSite(p.site);
+    const canIndustry = p.knowledge.levelOf('fire') >= 3 && p.knowledge.levelOf('mining') >= 3;
+    if (!furnace && canIndustry) {
+      // No furnace yet: gather stone, then build it.
+      if (p.stone >= FURNACE_STONE && p.carried >= FURNACE_WOOD) {
+        if (this.buildFurnace(p)) return true;
+      } else if (p.stone < FURNACE_STONE) {
+        if (this.goGatherStone(p)) return true;
+      }
+      // (Wood short: the wood branch chops.)
+    }
+    if (furnace && p.knowledge.levelOf('smelting') >= 3) {
+      // A stalled furnace needs fuel before anything else.
+      if (this.industry.jobStalled(furnace) && (p.carried > 0 || this.industry.stock(p.site).charcoal > 0 || this.industry.stock(p.site).oreCoal > 0)) {
+        if (this.goFurnace(p, 'smelt')) return true;
+      }
+      // Load a smelt when the store holds the ore for it.
+      if (!furnace.job && this.smeltJobFor(p) !== null) {
+        if (this.goFurnace(p, 'smelt')) return true;
+      }
+      // Make a better tool at the furnace, when the store
+      // holds an ingot for it.
+      if (this.toolJobFor(p) !== null) {
+        if (this.goFurnace(p, 'tool')) return true;
+      }
+    }
+    return false;
+  }
+
+  /** Mine ore when the store is running low. */
+  private doMineWork(p: Person): boolean {
+    if (p.knowledge.levelOf('mining') < 3) return false;
+    if (this.industry.totalOre(p.site) >= 6) return false;
+    return this.goMine(p);
+  }
+
+  /** Wood: needed for huts, for experiments, and to feed
+   * the fire — chop when any of those is open. */
+  private doWoodWork(p: Person): boolean {
+    const fire = this.fireAtSite(p.site);
+    if (this.hutsAt(p.site) < HUTS_PER_SITE || this.needsWood(p) || (fire && fire.lit && fire.fuel < 12)) {
+      this.pickTree(p);
+      return true;
+    }
+    return false;
+  }
+
   /** Does this person need wood for a pending experiment?
    * Fire takes 5 wood to try, wooden tools 2 — and the
    * observation that starts either one needs the wood in
@@ -1603,6 +1728,9 @@ export class People {
     // Cross-race prejudice (Valdrin V2): teaching and gossip
     // flow less freely between races (x0.7 on the roll).
     const crossRace = p.race !== nb.race ? 0.7 : 1;
+    // Cross-faith wariness (Valdrin V3): people of rival
+    // beliefs teach and gossip less freely (x0.8).
+    const crossFaith = p.faith !== null && nb.faith !== null && p.faith !== nb.faith ? 0.8 : 1;
     // Share food with a hungry neighbour (cooperation).
     if (p.food >= 2 && nb.needs.hunger < 20 && p.traits.cooperation >= 40 && this.rng() < p.traits.cooperation / 200) {
       p.food -= 1;
@@ -1613,7 +1741,7 @@ export class People {
     }
     // Teach something I know well (sociability). Only one
     // lesson per decision — teaching takes a moment.
-    if (this.rng() < (p.traits.sociability / 100) * 0.5 * crossRace) {
+    if (this.rng() < (p.traits.sociability / 100) * 0.5 * crossRace * crossFaith) {
       for (const def of DISCOVERIES) {
         const mine = p.knowledge.levelOf(def.id);
         if (mine < def.teachMin) continue;
@@ -1631,7 +1759,7 @@ export class People {
     // yet. Names spread person to person, like knowledge —
     // a lone explorer's name only shows on the map once
     // they have told someone.
-    if (this.names && this.rng() < (p.traits.sociability / 100) * 0.5 * crossRace) {
+    if (this.names && this.rng() < (p.traits.sociability / 100) * 0.5 * crossRace * crossFaith) {
       if (this.names.gossip(p.id, nb.id, this.rng) !== null) {
         p.state = 'idle';
         p.wait = 2;
@@ -2670,6 +2798,9 @@ export class People {
       if (kind) p.ore[kind] += res.extracted;
       this.gainSkill(p, 'mining', 25);
       p.knowledge.practice('mining', 10);
+      // Wages (Valdrin V3): a mined unit of ore is a unit
+      // of mining work.
+      p.workDone.mining++;
     }
     const dep = this.w.depositAt ? this.w.depositAt(p.target.x, p.target.y) : null;
     if (this.oreTotal(p) >= ORE_CAP || !dep || dep.remaining <= 0) {
@@ -2937,6 +3068,9 @@ export class People {
     const disc = job.tier === 'bronze' ? 'bronze' : job.tier === 'iron' ? 'iron-smelting' : 'smelting';
     p.knowledge.practice(disc, 10);
     p.knowledge.practice('toolmaking', 5);
+    // Wages (Valdrin V3): a finished tool is a unit of
+    // smithing work.
+    p.workDone.smithing++;
   }
 
   /** One game-hour of heat for every furnace; the loader
@@ -2951,6 +3085,9 @@ export class People {
           this.gainSkill(loader, 'smelting', 10);
           const disc = kind === 'bronze' ? 'bronze' : kind === 'iron' ? 'iron-smelting' : 'smelting';
           loader.knowledge.practice(disc, 10);
+          // Wages (Valdrin V3): a finished smelt is a unit
+          // of smithing work.
+          loader.workDone.smithing++;
         }
         this.version++;
       }
@@ -3141,6 +3278,9 @@ export class People {
         p.carried = Math.min(this.carryCap(p), p.carried + yld.wood + bonus);
         this.gainSkill(p, 'woodworking', 10);
         p.knowledge.practice('wooden-tools', 5);
+        // Wages (Valdrin V3): a felled tree is a unit of
+        // wood work, paid by the realm.
+        p.workDone.wood++;
       }
       p.target = null;
     }
@@ -3214,6 +3354,9 @@ export class People {
             p.grain += yld.food + bonus;
             this.gainSkill(p, 'farming', 10);
             this.farmPractice(p, 10);
+            // Wages (Valdrin V3): a harvested field crop
+            // is a unit of farming work.
+            p.workDone.farming++;
           } else {
             p.food += yld.food + bonus;
           }
@@ -3596,7 +3739,7 @@ export class People {
     return this.wander(p);
   }
 
-  peopleList(): Array<{ id: number; name: string; surname: string; race: Race; ageDays: number; lifespanDays: number; sex: 'female' | 'male'; motherId: number | null; fatherId: number | null; x: number; y: number; state: PersonState; carried: number; homeX: number; homeY: number; site: number; food: number; grain: number; flour: number; bread: number; seeds: { wheat: number; barley: number }; tool: Tool; weapon: Weapon; armor: Armor; pick: Pick; ore: OreCarried; stone: number; militaryPost: {x:number;y:number}|null; profession: string; needs: Needs }> {
+  peopleList(): Array<{ id: number; name: string; surname: string; race: Race; ageDays: number; lifespanDays: number; sex: 'female' | 'male'; motherId: number | null; fatherId: number | null; x: number; y: number; state: PersonState; carried: number; homeX: number; homeY: number; site: number; food: number; grain: number; flour: number; bread: number; seeds: { wheat: number; barley: number }; tool: Tool; weapon: Weapon; armor: Armor; pick: Pick; ore: OreCarried; stone: number; militaryPost: {x:number;y:number}|null; profession: string; needs: Needs; coin: number; faith: FaithId; jailedUntil: number; workDone: Record<Trade, number> }> {
     return this.people.map((p) => ({
       id: p.id,
       name: p.name,
@@ -3628,6 +3771,10 @@ export class People {
       stone: p.stone,
       profession: this.professionOf(p),
       needs: { ...p.needs },
+      coin: p.coin,
+      faith: p.faith,
+      jailedUntil: p.jailedUntil,
+      workDone: { ...p.workDone },
     }));
   }
 
@@ -3758,6 +3905,14 @@ export class People {
     courtship: { partnerId: number; startedDay: number } | null;
     /** Pregnancy (Breeding): due day + conception day, or null. */
     pregnant: { dueDay: number; conceivedDay: number } | null;
+    /** Coin carried (Valdrin V3). */
+    coin: number;
+    /** Belief (Valdrin V3), or null. */
+    faith: FaithId;
+    /** Day until which the person is jailed (Valdrin V3), or 0. */
+    jailedUntil: number;
+    /** Work done since the last wage payment, by trade (Valdrin V3). */
+    workDone: Record<Trade, number>;
   } | null {
     const p = this.people.find((q) => q.id === id);
     if (!p) return null;
@@ -3809,6 +3964,10 @@ export class People {
       raceAlleles: [...p.raceAlleles],
       courtship: p.courting !== null ? { partnerId: p.courting, startedDay: p.courtshipDay } : null,
       pregnant: p.pregnant ? { ...p.pregnant } : null,
+      coin: p.coin,
+      faith: p.faith,
+      jailedUntil: p.jailedUntil,
+      workDone: { ...p.workDone },
     };
   }
 
@@ -3900,6 +4059,85 @@ export class People {
     if (!p) return false;
     p.carried = Math.max(0, wood);
     p.food = Math.max(0, food);
+    return true;
+  }
+
+  // — Valdrin V3 kingdom hooks (called by main.ts from
+  // KingdomSystems; the sim never calls these itself). —
+
+  /** Kill a person with a forced death cause (justice,
+   * plague): health drops to zero, die() runs on the next
+   * tick and records the forced cause. */
+  killPerson(id: number, cause: string): boolean {
+    const p = this.people.find((q) => q.id === id);
+    if (!p) return false;
+    p.pendingDeathCause = cause;
+    p.needs.health = 0;
+    return true;
+  }
+
+  /** Jail a person until a day (justice): they still eat
+   * and rest, but do no work and go nowhere. */
+  jailPerson(id: number, untilDay: number): boolean {
+    const p = this.people.find((q) => q.id === id);
+    if (!p) return false;
+    p.jailedUntil = Math.max(p.jailedUntil, Math.floor(untilDay));
+    p.state = 'idle';
+    p.wait = 4;
+    p.target = null;
+    p.path = [];
+    p.pathI = 0;
+    return true;
+  }
+
+  /** Exile a person to another settlement (justice): they
+   * move house, lose their military post, and start over
+   * there. */
+  exilePerson(id: number, site: number): boolean {
+    const p = this.people.find((q) => q.id === id);
+    if (!p || site < 0 || site >= this.sites.length) return false;
+    const dest = this.sites[site];
+    const door = this.doorstepFor(dest.x, dest.y);
+    p.site = site;
+    p.homeX = dest.x;
+    p.homeY = dest.y;
+    p.doorX = door.x;
+    p.doorY = door.y;
+    p.militaryPost = null;
+    p.courting = null;
+    p.courtshipDay = 0;
+    p.state = 'idle';
+    p.wait = 4;
+    p.target = null;
+    p.path = [];
+    p.pathI = 0;
+    this.version++;
+    return true;
+  }
+
+  /** Set a person's belief (faith spreads person to
+   * person through the kingdom layer). */
+  setFaith(id: number, faith: FaithId): boolean {
+    const p = this.people.find((q) => q.id === id);
+    if (!p) return false;
+    p.faith = faith;
+    return true;
+  }
+
+  /** Add (or take, with a negative n) coin. */
+  addCoin(id: number, n: number): boolean {
+    const p = this.people.find((q) => q.id === id);
+    if (!p) return false;
+    p.coin = Math.max(0, p.coin + Math.floor(n));
+    return true;
+  }
+
+  /** Record how a dead person was laid to rest (burial):
+   * the life record keeps it forever. */
+  recordBurial(id: number, kind: 'burn' | 'grove'): boolean {
+    const rec = this.lives.get(id);
+    if (!rec) return false;
+    rec.burial = kind;
     return true;
   }
 
@@ -4002,6 +4240,15 @@ export class People {
     return true;
   }
 
+  /** Take stock from a site granary (Valdrin V3 taxes /
+   * trade): returns how much was actually taken. */
+  takeGranary(site: number, kind: GranaryKind, n: number): number {
+    if (site < 0 || site >= this.sites.length) return 0;
+    const taken = this.farm.take(site, kind, n);
+    if (taken > 0) this.version++;
+    return taken;
+  }
+
   /** Study a topic preserved in a written book. The reader must
    * live at the book's settlement and satisfy the discovery's
    * prerequisite; reading advances the same Knowledge engine
@@ -4067,6 +4314,15 @@ export class People {
     this.industry.store(site, kind, n);
     this.version++;
     return true;
+  }
+
+  /** Take stock from a site metal store (Valdrin V3 taxes
+   * / trade / minting): returns how much was taken. */
+  takeMetal(site: number, kind: MetalStockKind, n: number): number {
+    if (site < 0 || site >= this.sites.length) return 0;
+    const taken = this.industry.take(site, kind, n);
+    if (taken > 0) this.version++;
+    return taken;
   }
 
   /** The industry's furnaces and metal stores (probe/inspect). */

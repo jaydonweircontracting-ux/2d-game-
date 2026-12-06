@@ -74,7 +74,7 @@ import { windAt, swayAt } from './wind';
 import { Names } from './names';
 import type { Wind, SwayKind } from './wind';
 import { People, lifeScaleFor } from './people';
-import type { PersonState, Race, LifeRecord } from './people';
+import type { PersonState, Race, LifeRecord, DecreeKind, Trade } from './people';
 import {
   shipRoutes,
   shipAt,
@@ -88,7 +88,10 @@ import type { ShipRoute, Bridge } from './valdrin';
 import { Civilization } from './civilization';
 import { SocialHistory } from './social';
 import { Society, COURTSHIP_DAYS, PREGNANCY_DAYS } from './society';
-import type { SocietyCitizen, SocietySave, SocietyNotify } from './society';
+import type { SocietyCitizen, SocietySave, SocietyNotify, SocietyEvent, SocietySettlement } from './society';
+import { KingdomSystems } from './kingdom';
+import type { KingdomCitizen, KingdomSave, KingdomEnv, KingdomHooks, BurialKind } from './kingdom';
+import type { FaithId } from './people';
 import { Disasters, scheduleForDay, disasterWindDir } from './disasters';
 import { Wildlife, ANIMAL_SPECIES, gestationDays, animalScale } from './animals';
 import type { AnimalSpecies } from './animals';
@@ -182,6 +185,14 @@ let people = makePeople();
 const civilization = new Civilization();
 let socialHistory = new SocialHistory();
 let society = new Society(world.seed);
+// Valdrin V3 kingdom systems: governance, markets, coin,
+// faith, raids/plague/rot, burial, justice, conquest — a
+// daily layer over Society, like Civilization.
+let kingdom = new KingdomSystems(world.seed);
+/** Unrest from the last kingdom update: Society's
+ * stability line reads it one day late (the kingdom
+ * layer runs after Society each day). */
+let lastKingdomUnrest = new Map<number, number>();
 let civilizationDay = -1;
 // Breeding write-back: Society decides courtships and
 // pregnancies; People renders and moves the people
@@ -371,6 +382,7 @@ function renderLibraryPanel():void {
 function renderSocietyPanel(): void {
   if (!societyReadout) return;
   const snapshot = society.snapshot();
+  const ks = kingdom.snapshot(day, snapshot.kingdoms, []);
   const lines = [
     `Day ${day} · ${snapshot.population} family members · ${snapshot.births} births · ${snapshot.deaths} deaths`,
     '',
@@ -386,6 +398,29 @@ function renderSocietyPanel(): void {
       `• ${k.name} — ${k.population} people · ${k.government} · Leader: ${k.leaderName} · ${k.sites.length} settlements · stability ${k.stability}%\n  Culture: ${k.culture} · Territory: ${k.territorySites.length} sites · Levy: ${k.army} · strength ${k.armyStrength.toFixed(1)}\n  Military: ${k.companies.length} companies · training ${k.training}% · readiness ${k.readiness}% · weapons ${k.weaponed}/${k.army} · armour ${k.armoured}/${k.army} · rations ${k.rations} · supply ${k.supply}%\n  Levy members: ${people.peopleList().filter(p=>k.levyIds.includes(p.id)).map(p=>{const d=people.personDetail(p.id);return p.name+' ['+(d?.weapon??'none')+', '+(d?.armor??'none')+']';}).join(', ')||'none'}\n  Companies: ${k.companies.map(co=>co.name+' — '+co.memberIds.map(id=>people.peopleList().find(p=>p.id===id)?.name||id).join(', ')+' · '+co.training+'% trained · morale '+co.morale+' · rations '+co.rations+' · supply '+co.supply+'% · '+co.status+(co.target?' → '+co.target.x+','+co.target.y:'')).join(' | ')||'not yet organised'}\n  Succession: ${k.succession.join(' → ')}`
       + (k.relations.length ? `\n  ${k.relations.map(r => `Realm ${r.kingdomId}: ${r.status} (${r.score})`).join(' · ')}` : '')
     ) : ['No kingdom has formed yet. Settlements need a stable population of at least 18.']),
+    '',
+    'CROWN, MARKET & FAITH (Valdrin V3)',
+    ...(ks.treasuries.length ? ks.treasuries.map(t => {
+      const law = ks.laws.find(l => l.kingdomId === t.kingdomId);
+      const faith = ks.faiths.find(f => f.kingdomId === t.kingdomId);
+      const unrestV = ks.unrest.find(u => u.kingdomId === t.kingdomId);
+      return `• ${t.name} — treasury ${t.coin} coin · tithe ${Math.round((law?.taxRate ?? 0.1) * 100)}% · decree ${law?.decree ?? 'none'}${law && law.decree !== 'none' ? ` (until Day ${law.decreeUntil})` : ''} · burial ${law?.burial ?? 'burn'}\n  Wages: farming ${law?.wages.farming ?? 3} · mining ${law?.wages.mining ?? 1} · smithing ${law?.wages.smithing ?? 2} · wood ${law?.wages.wood ?? 1} · Faith: ${faith?.shares.map(s => `${s.faith} ${s.count}`).join(', ') || 'none yet'} · unrest ${Math.round(unrestV?.value ?? 0)}`;
+    }) : ['No realm holds a treasury yet.']),
+    ...(ks.markets.length ? [
+      'MARKETS (price in coin)',
+      ...ks.markets.slice(0, 6).map(m => `• Site ${m.site + 1}: ${m.prices.map(p => `${p.good} ${p.price}c`).join(' · ')}`),
+    ] : []),
+    ...(ks.plague.length || ks.raids.some(r => r.status !== 'done') || ks.rotSites.length || ks.crimes.length ? [
+      'AFFLICTIONS',
+      ...ks.plague.map(p => `• Plague: person #${p.id} sick since Day ${p.sinceDay} (Site ${p.site + 1})`),
+      ...ks.raids.filter(r => r.status !== 'done').map(r => `• Raid at Site ${r.site + 1}: ${r.status}${r.status === 'marching' ? `, strikes Day ${r.untilDay}` : ''}`),
+      ...ks.rotSites.map(r => `• Rot in the granary at Site ${r.site + 1} until Day ${r.untilDay}`),
+      ...ks.crimes.slice(-3).map(c => `• ${c.kind} by person #${c.thiefId} — ${c.verdict} (Day ${c.day})`),
+    ] : []),
+    ...(ks.conquests.length ? [
+      'CONQUESTS & REBELLIONS',
+      ...ks.conquests.slice(-4).map(c => `• Day ${c.day}: Site ${c.site + 1} — ${c.kind === 'rebellion' ? 'broke away' : `taken by Realm ${c.toKingdom}`}`),
+    ] : []),
     '',
     'RECENT FAMILY, KINGDOM & MILITARY HISTORY',
     ...snapshot.events.slice(-6).reverse().map(e => `Day ${e.day}: ${e.title} — ${e.detail}`),
@@ -511,8 +546,13 @@ function renderChroniclePanel(): void {
 // Disabled in testmode so probes stay deterministic;
 // the hooks below let the probe drive a round-trip explicitly.
 const SOCIETY_SAVE_KEY = (seed: number) => `longrun-society-v1:${seed}`;
-function societySavePayload(): { seed: number; day: number; society: SocietySave; lives: LifeRecord[] } {
-  return { seed: world.seed, day, society: society.serialize(), lives: people.serializeLives() };
+function societySavePayload(): { seed: number; day: number; society: SocietySave; lives: LifeRecord[]; kingdom?: KingdomSave } {
+  const perPerson = {
+    faith: people.peopleList().filter((p) => p.faith !== null).map((p) => [p.id, p.faith!] as [number, NonNullable<typeof p.faith>]),
+    coin: people.peopleList().filter((p) => p.coin > 0).map((p) => [p.id, p.coin] as [number, number]),
+    jailed: people.peopleList().filter((p) => p.jailedUntil > 0).map((p) => [p.id, p.jailedUntil] as [number, number]),
+  };
+  return { seed: world.seed, day, society: society.serialize(), lives: people.serializeLives(), kingdom: kingdom.serialize(perPerson) };
 }
 function saveSocietyState(): void {
   if (testMode) return;
@@ -520,10 +560,18 @@ function saveSocietyState(): void {
     localStorage.setItem(SOCIETY_SAVE_KEY(world.seed), JSON.stringify(societySavePayload()));
   } catch { /* storage unavailable — play continues without persistence */ }
 }
-function restoreSocietyState(data: { seed: number; day: number; society: SocietySave; lives: LifeRecord[] }): boolean {
+function restoreSocietyState(data: { seed: number; day: number; society: SocietySave; lives: LifeRecord[]; kingdom?: KingdomSave }): boolean {
   if (!data || data.seed !== world.seed || !data.society || !Array.isArray(data.lives)) return false;
   people.restoreLives(data.lives);
   society.restore(data.society, new Set(people.peopleList().map((p) => p.id)), day, societyNotify);
+  // Kingdom state (Valdrin V3): treasuries, laws, plague,
+  // raids, rot and the per-person faith/coin/jail state.
+  // Saves written before V3 have no kingdom field — the
+  // layer starts fresh and the people keep their lives.
+  const kp = kingdom.restore(data.kingdom);
+  for (const [id, faith] of kp.faith) people.setFaith(id, faith);
+  for (const [id, coin] of kp.coin) people.addCoin(id, coin);
+  for (const [id, untilDay] of kp.jailed) people.jailPerson(id, untilDay);
   return true;
 }
 function loadSocietyState(): boolean {
@@ -2147,6 +2195,29 @@ function drawMain(): void {
   }
   while (fi < figures.length) drawFigure(figures[fi++]);
 
+  // Valdrin V3: a raid in progress is visible on the
+  // ground — a red war banner over the settlement under
+  // attack, until the battle is fought.
+  {
+    const sites = people.siteList();
+    for (const raid of kingdom.raidsNow()) {
+      const site = sites[raid.site];
+      if (!site || site.x < x0 || site.x > x1 || site.y < y0 || site.y > y1) continue;
+      const bx = ox + (site.x + 0.5) * s;
+      const by = oy + (site.y - 1.2) * s;
+      const r = Math.max(4, 7 * zoom);
+      gameCtx.fillStyle = '#c81e1e';
+      gameCtx.beginPath();
+      gameCtx.arc(bx, by, r, 0, Math.PI * 2);
+      gameCtx.fill();
+      gameCtx.fillStyle = '#ffffff';
+      gameCtx.font = `bold ${Math.max(8, 11 * zoom)}px sans-serif`;
+      gameCtx.textAlign = 'center';
+      gameCtx.textBaseline = 'middle';
+      gameCtx.fillText('!', bx, by + 0.5);
+    }
+  }
+
   // Individual wildlife is rendered as small, readable pixel creatures.
   // It shares world coordinates with plants and people and is hidden on the planet overview.
   if (wildlifeVisible && zoom >= PLANET_ZOOM) {
@@ -3640,7 +3711,19 @@ function showPersonCard(id: number): void {
   const partnerName = d.courtship ? (people.peopleList().find(p => p.id === d.courtship!.partnerId)?.name ?? 'someone') : null;
   const courtshipBit = d.courtship ? ` · 💕 Courting ${partnerName} since Day ${d.courtship.startedDay}` : '';
   const pregnancyBit = d.pregnant ? ` · 🤰 Pregnant, due Day ${d.pregnant.dueDay}` : '';
-  personStateEl.textContent = `👤 ${ageYears}-year-old ${lifeStage} · ${d.sex} · ${d.race} · 👪 ${family?.name ?? 'No family record'}${parentNames.length ? ` · Parents: ${parentNames.join(' & ')}` : ''}${courtshipBit}${pregnancyBit} · 🏡 ${d.siteName ?? `Site ${d.site + 1}`} · 🪵 ${d.carried} wood · 🍎 ${d.food} food · 🌾 ${d.grain} grain · 🍞 ${d.bread} bread · 🌱 ${d.seeds.wheat + d.seeds.barley} seeds · 🔧 ${toolName} · ⛏️ ${pickName} · ⚔️ ${weaponName} · 🛡️ ${armourName}${d.stone > 0 ? ` · 🪨 ${d.stone} stone` : ''}${oreBits ? ` · ⛏️ ${oreBits}` : ''}`;
+  // Valdrin V3: coin, faith, jail and plague state read on
+  // the card — the crown's reach is visible per person.
+  const faithBit = d.faith ? ` · 🙏 ${d.faith}` : '';
+  const coinBit = d.coin > 0 ? ` · 🪙 ${d.coin} coin` : '';
+  // The settlement's market prices, so a tap on any
+  // resident shows what grain, wood and iron cost here.
+  const sitePrices = kingdom.marketPrices().get(d.site);
+  const siteMarketBit = sitePrices
+    ? ` · 📈 Market: grain ${sitePrices.find((p) => p.good === 'grain')?.price ?? '?'}c · wood ${sitePrices.find((p) => p.good === 'wood')?.price ?? '?'}c · iron ${sitePrices.find((p) => p.good === 'iron')?.price ?? '?'}c`
+    : '';
+  const jailBit = d.jailedUntil > day ? ` · ⛓️ Jailed until Day ${d.jailedUntil}` : '';
+  const plagueBit = kingdom.infectedIds().includes(d.id) ? ' · 🤒 Plague' : '';
+  personStateEl.textContent = `👤 ${ageYears}-year-old ${lifeStage} · ${d.sex} · ${d.race} · 👪 ${family?.name ?? 'No family record'}${parentNames.length ? ` · Parents: ${parentNames.join(' & ')}` : ''}${courtshipBit}${pregnancyBit}${faithBit}${coinBit}${jailBit}${plagueBit} · 🏡 ${d.siteName ?? `Site ${d.site + 1}`} · 🪵 ${d.carried} wood · 🍎 ${d.food} food · 🌾 ${d.grain} grain · 🍞 ${d.bread} bread · 🌱 ${d.seeds.wheat + d.seeds.barley} seeds · 🔧 ${toolName} · ⛏️ ${pickName} · ⚔️ ${weaponName} · 🛡️ ${armourName}${d.stone > 0 ? ` · 🪨 ${d.stone} stone` : ''}${oreBits ? ` · ⛏️ ${oreBits}` : ''}${siteMarketBit}`;
   const n = d.needs;
   personNeedsEl.textContent =
     `🍗 ${Math.round(n.hunger)} · 💧 ${Math.round(n.thirst)} · ⚡ ${Math.round(n.energy)} · 🌡️ ${Math.round(n.warmth)} · ❤️ ${Math.round(n.health)}`;
@@ -3667,7 +3750,7 @@ function showPersonCard(id: number): void {
       const partner = life.partnerId !== null ? (names.get(life.partnerId) ?? 'unknown') : 'none';
       const kids = life.children.map((c) => names.get(c) ?? `#${c}`).join(', ') || 'none';
       const fate = life.deathDay !== null
-        ? `Died Day ${life.deathDay} (${life.deathCause})`
+        ? `Died Day ${life.deathDay} (${life.deathCause})${life.burial ? ` · ${life.burial === 'burn' ? 'Burned on the pyre' : 'Laid in the grove'}` : ''}`
         : `Alive, ${ageYears} years old`;
       personLifeEl.textContent = `📖 Born Day ${life.birthDay} at ${siteName} · Jobs: ${jobs} · Discoveries: ${discs} · Partner: ${partner} · Children: ${kids} · ${fate}`;
     } else {
@@ -3894,6 +3977,15 @@ function frameBody(now: number): void {
       ...site, population:societyCitizens.filter(p => p.site === index).length,
     }));
     const previousSocietyEventCount = society.snapshot().events.length;
+    // Wounds from battles, raids and plague: one shared
+    // callback — Society and the kingdom layer both use it.
+    const damageCitizenCb = (id: number, damage: number): 'fallen' | 'wounded' | null => {
+      const citizen = people.peopleList().find(p => p.id === id);
+      if (!citizen) return null;
+      const health = Math.max(0, citizen.needs.health - damage);
+      people.setPersonNeeds(id, { health });
+      return health <= 0 ? 'fallen' : 'wounded';
+    };
     society.update(day,societyCitizens,societySites,(motherId,fatherId,birthDay) => {
       const child = people.birthChild(motherId,fatherId,birthDay);
       if (!child) return null;
@@ -3904,13 +3996,57 @@ function frameBody(now: number): void {
         skills:(Object.keys(child.skills) as Array<keyof typeof child.skills>).map(id=>({id,level:Math.floor(child.skills[id]/100)})) };
       societyCitizens.push(societyChild);
       return societyChild;
-    },(id,damage) => {
-      const citizen=people.peopleList().find(p=>p.id===id);
-      if(!citizen)return null;
-      const health=Math.max(0,citizen.needs.health-damage);
-      people.setPersonNeeds(id,{health});
-      return health<=0?'fallen':'wounded';
-    }, societyNotify);
+    },damageCitizenCb, societyNotify, lastKingdomUnrest);
+    // Valdrin V3 kingdom systems: governance, markets,
+    // coin, faith, raids/plague/rot, burial, justice and
+    // conquest run once a day, after Society has formed
+    // the day's realms — they read the realm snapshot and
+    // steer the people through the same hooks Society uses.
+    // Every coin comes from a real ingot or a real tax,
+    // every wound from damageCitizen, every conquest
+    // through an existing company's rally order.
+    {
+      const peopleById = new Map(people.peopleList().map((p) => [p.id, p]));
+      const kingdomCitizens: KingdomCitizen[] = societyCitizens.map((c) => {
+        const p = peopleById.get(c.id)!;
+        return { ...c, food: p.food, carried: p.carried, stone: p.stone, coin: p.coin,
+          faith: p.faith, workDone: { ...p.workDone }, profession: p.profession };
+      });
+      const kingdomEnv: KingdomEnv = {
+        granary: (site) => {
+          const g = people.granaryAt(site);
+          return { grain: g.grain, flour: g.flour, bread: g.bread, fruit: g.fruit };
+        },
+        metalStock: (site) => people.industrySummary().stores.find((s) => s.site === site)?.stock
+          ?? { oreCopper: 0, oreTin: 0, oreIron: 0, oreCoal: 0, copper: 0, tin: 0, bronze: 0, iron: 0, charcoal: 0 },
+        furnaceSites: new Set(people.furnacesList().map((f) => f.site)),
+      };
+      const kingdomHooks: KingdomHooks = {
+        addCoin: (id, n) => { people.addCoin(id, n); },
+        setFaith: (id, faith) => { people.setFaith(id, faith); },
+        setPersonFood: (id, food) => {
+          const p = people.peopleList().find((q) => q.id === id);
+          if (p) people.setPersonCarried(id, p.carried, food);
+        },
+        damageCitizen: damageCitizenCb,
+        killPerson: (id, cause) => people.killPerson(id, cause),
+        jailPerson: (id, untilDay) => { people.jailPerson(id, untilDay); },
+        exilePerson: (id, site) => { people.exilePerson(id, site); },
+        takeGranary: (site, kind, n) => people.takeGranary(site, kind, n),
+        addGranary: (site, kind, n) => { people.addGranary(site, kind, n); },
+        takeMetal: (site, kind, n) => people.takeMetal(site, kind, n),
+        addMetal: (site, kind, n) => { people.addMetal(site, kind, n); },
+        enrichSoil: (x, y, n) => { sim.adjustSoilAt(x, y, 0, n); },
+        orderCompany: (companyId, x, y) => society.orderCompany(companyId, x, y),
+        transferSite: (site, fromKingdom, toKingdom) => society.transferSite(site, fromKingdom, toKingdom),
+        recordEvent: (d, kind, title, detail) => { society.recordKingdomEvent(d, kind as SocietyEvent['kind'], title, detail); },
+        recordBurial: (id, kind) => { people.recordBurial(id, kind); },
+        toast: (t) => { showEventToast(t); },
+        setGovernance: (map) => { people.setGovernance(map); },
+      };
+      kingdom.update(day, kingdomCitizens, societySites, society.snapshot().kingdoms, kingdomEnv, kingdomHooks);
+      lastKingdomUnrest = kingdom.unrestByKingdom();
+    }
     // Equip only actual levy members, consuming carried materials or
     // ingots from their settlement's metal store; no gear is spawned.
     const militaryState=society.snapshot();
@@ -4047,6 +4183,14 @@ function societyCitizensNow(): SocietyCitizen[] {
   });
 }
 
+/** The day's settlement list for the kingdom layer: site
+ * positions plus their living population. */
+function societySitesNow(): SocietySettlement[] {
+  return people.siteList().map((site, index) => ({
+    ...site, population: people.peopleList().filter((p) => p.site === index).length,
+  }));
+}
+
 // — Test hooks (window.__lr). The probe drives the world through
 // these; the game itself never calls them. —
 (window as unknown as { __lr: unknown }).__lr = {
@@ -4060,6 +4204,8 @@ function societyCitizensNow(): SocietyCitizen[] {
     people = makePeople();
     socialHistory = new SocialHistory();
     society = new Society(n);
+    kingdom = new KingdomSystems(n);
+    lastKingdomUnrest = new Map();
     civilizationDay = -1;
     disasters = makeDisasters();
     scheduleWarmup();
@@ -4374,6 +4520,77 @@ function societyCitizensNow(): SocietyCitizen[] {
   animalGestation: (species: AnimalSpecies): number => gestationDays(species),
   forceAnimalPregnant: (id: number) => wildlife.forcePregnant(id),
   teleportAnimal: (id: number, x: number, y: number): boolean => wildlife.teleportAnimal(id, x, y),
+  // — Valdrin V3 kingdom systems: governance, markets,
+  // coin, faith, raids/plague/rot, burial, justice,
+  // conquest and rebellion. The force hooks set up a state
+  // and let the real systems run from there. —
+  kingdom: () => kingdom.snapshot(day, society.snapshot().kingdoms, societySitesNow()),
+  kingdomPrices: (site: number) => kingdom.marketPrices().get(site) ?? [],
+  kingdomTreasury: (kingdomId: number) => kingdom.treasuryOf(kingdomId),
+  kingdomLaw: (kingdomId: number) => kingdom.lawOf(kingdomId),
+  kingdomInfected: () => kingdom.infectedIds(),
+  kingdomRaids: () => kingdom.raidsNow(),
+  forceDecree: (kingdomId: number, decree: DecreeKind): boolean => kingdom.forceDecree(kingdomId, decree),
+  setTaxRate: (kingdomId: number, rate: number): boolean => kingdom.setTaxRate(kingdomId, rate),
+  setBurial: (kingdomId: number, burial: BurialKind): boolean => kingdom.setBurial(kingdomId, burial),
+  setWage: (kingdomId: number, trade: Trade, wage: number): boolean => kingdom.setWage(kingdomId, trade, wage),
+  forcePlague: (site: number): number | null => {
+    const id = kingdom.forcePlague(site, societyCitizensNow().map((c) => {
+      const p = people.peopleList().find((q) => q.id === c.id)!;
+      return { ...c, food: p.food, carried: p.carried, stone: p.stone, coin: p.coin,
+        faith: p.faith, workDone: { ...p.workDone }, profession: p.profession };
+    }));
+    if (id !== null) {
+      const victim = people.peopleList().find((p) => p.id === id);
+      society.recordKingdomEvent(day, 'plague', `Plague breaks out at Site ${site + 1}`,
+        `${victim?.name ?? `#${id}`} falls sick — the sickness spreads from person to person.`);
+    }
+    return id;
+  },
+  forceRaid: (site: number) => {
+    const raid = kingdom.forceRaid(site, societySitesNow());
+    if (raid) society.recordKingdomEvent(day, 'raid', `Raiders march on Site ${site + 1}`,
+      `A war band of ${raid.strength} is two days out from the settlement edge.`);
+    return raid;
+  },
+  forceRot: (site: number): void => {
+    kingdom.forceRot(site);
+    society.recordKingdomEvent(day, 'plague', `Rot takes hold at Site ${site + 1}`,
+      `The granary stores turn — food spoils faster than it can be eaten.`);
+  },
+  forceFaith: (personId: number, faith: FaithId): boolean => people.setFaith(personId, faith),
+  forceCrime: (personId: number): boolean => {
+    // A hungry, uncooperative person steals: the justice
+    // system picks it up on the next kingdom update.
+    const p = people.peopleList().find((q) => q.id === personId);
+    if (!p) return false;
+    people.setPersonNeeds(personId, { hunger: 10 });
+    people.setPersonTraits(personId, { cooperation: 10 });
+    return true;
+  },
+  jailPerson: (id: number, untilDay: number): boolean => people.jailPerson(id, untilDay),
+  exilePerson: (id: number, site: number): boolean => people.exilePerson(id, site),
+  killPerson: (id: number, cause: string): boolean => people.killPerson(id, cause),
+  addCoin: (id: number, n: number): boolean => people.addCoin(id, n),
+  // Probe-only conquest/rebellion: move a settlement between
+  // realms (or break it away with toId null) and chronicle
+  // it — the same transfer the kingdom layer makes when a
+  // company arrives or a settlement rebels. The war march
+  // itself is covered by the seed test; this proves the
+  // transfer is visible in the live game.
+  forceTransferSite: (site: number, fromId: number, toId: number | null): boolean => {
+    const ok = society.transferSite(site, fromId, toId);
+    if (!ok) return false;
+    const sites = societySitesNow();
+    const name = sites[site]?.name ?? `Site ${site + 1}`;
+    if (toId === null) {
+      society.recordKingdomEvent(day, 'rebellion', `${name} breaks away`, `${name} throws off its realm and stands independent.`);
+    } else {
+      const to = society.snapshot().kingdoms.find((k) => k.id === toId);
+      society.recordKingdomEvent(day, 'conquest', `${to?.name ?? `Realm ${toId}`} takes ${name}`, `${name} now answers to ${to?.leaderName ?? `Realm ${toId}`}.`);
+    }
+    return true;
+  },
   people: () => people.peopleList(),
   huts: () => people.hutsList(),
   peopleSites: () => people.siteList(),

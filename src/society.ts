@@ -33,7 +33,7 @@ export interface KingdomRecord {
   warsWon:number;warsLost:number;
   companies:MilitaryCompany[];training:number;readiness:number;weaponed:number;armoured:number;rations:number;supply:number;
 }
-export interface SocietyEvent {day:number;kind:'family'|'birth'|'death'|'kingdom'|'diplomacy'|'succession'|'military'|'expansion';title:string;detail:string}
+export interface SocietyEvent {day:number;kind:'family'|'birth'|'death'|'kingdom'|'diplomacy'|'succession'|'military'|'expansion'|'market'|'faith'|'law'|'plague'|'raid'|'burial'|'justice'|'conquest'|'rebellion';title:string;detail:string}
 export interface SocietySnapshot {
   day:number;families:FamilyRecord[];kingdoms:KingdomRecord[];events:SocietyEvent[];
   population:number;births:number;deaths:number;
@@ -70,6 +70,8 @@ export interface SocietySave {
   kingdoms:KingdomRecord[];relations:Array<[string,number]>;events:SocietyEvent[];
   births:number;deaths:number;recordedDeaths:number[];lastDay:number;
   courtships:Courtship[];pregnancies:Pregnancy[];
+  /** Conquest/rebellion overrides (Valdrin V3). */
+  siteRealm?:Array<[number,number|null]>;
 }
 const clamp=(v:number,min=0,max=100)=>Math.max(min,Math.min(max,v));
 const aliveCitizenById=(citizens:SocietyCitizen[],id:number):SocietyCitizen|undefined=>citizens.find(p=>p.id===id);
@@ -91,6 +93,10 @@ export class Society {
   private pregnancies=new Map<number,Pregnancy>();
   private kingdoms=new Map<number,KingdomRecord>();
   private relations=new Map<string,number>();
+  /** Conquest/rebellion overrides (Valdrin V3): site ->
+   * the realm it now answers to (null = independent).
+   * Re-applied after every realm update; saved. */
+  private siteRealm=new Map<number,number|null>();
   private events:SocietyEvent[]=[];
   private births=0;
   private deaths=0;
@@ -101,11 +107,59 @@ export class Society {
   private event(day:number,kind:SocietyEvent['kind'],title:string,detail:string):void {
     this.events.push({day,kind,title,detail});if(this.events.length>300)this.events.shift();
   }
+  /** Record a kingdom-layer event (Valdrin V3): the
+   * kingdom systems (markets, faith, plague, raids,
+   * justice, conquest) chronicle through here, so the
+   * merged chronicle shows them. */
+  recordKingdomEvent(day:number,kind:SocietyEvent['kind'],title:string,detail:string):void {
+    this.event(day,kind,title,detail);
+  }
+  /** Conquest / rebellion (Valdrin V3): move a settlement
+   * from one realm to another (toId null = it breaks away
+   * and stands independent). The realm map is recomputed
+   * from proximity every day, so the move is kept as a
+   * persistent override and re-applied at the end of every
+   * updateKingdoms — otherwise the next day's grouping
+   * would silently hand the site back. */
+  transferSite(site:number,fromId:number|null,toId:number|null):boolean {
+    const to=toId===null?null:this.kingdoms.get(toId);
+    if(toId!==null&&!to)return false;
+    for(const k of this.kingdoms.values()){
+      k.sites=k.sites.filter(s=>s!==site);
+      k.territorySites=k.territorySites.filter(s=>s!==site);
+    }
+    if(to){
+      if(!to.sites.includes(site))to.sites.push(site);
+      if(!to.territorySites.includes(site))to.territorySites.push(site);
+    }
+    this.siteRealm.set(site,toId);
+    // The chronicle entry is written by the caller (the
+    // kingdom layer, which knows the day and the story) —
+    // this only moves the site.
+    return true;
+  }
+  /** Re-apply conquest/rebellion overrides at the end of
+   * every realm update: the proximity grouping above
+   * would otherwise hand a conquered site straight back
+   * to its old realm the next day. */
+  private applySiteOverrides():void {
+    for(const [site,toId] of this.siteRealm){
+      for(const k of this.kingdoms.values()){
+        k.sites=k.sites.filter(s=>s!==site);
+        k.territorySites=k.territorySites.filter(s=>s!==site);
+      }
+      const to=toId===null?null:this.kingdoms.get(toId);
+      if(to){
+        if(!to.sites.includes(site))to.sites.push(site);
+        if(!to.territorySites.includes(site))to.territorySites.push(site);
+      }
+    }
+  }
   private pairKey(a:number,b:number):string{return a<b?`${a}:${b}`:`${b}:${a}`;}
   update(day:number,citizens:SocietyCitizen[],settlements:SocietySettlement[],
     birthChild:(motherId:number,fatherId:number,day:number)=>SocietyCitizen|null,
     damageCitizen?:(id:number,damage:number)=>'fallen'|'wounded'|null,
-    notify?:SocietyNotify):SocietySnapshot {
+    notify?:SocietyNotify,unrest?:Map<number,number>):SocietySnapshot {
     if(day===this.lastDay)return this.snapshot();
     const elapsed=this.lastDay<0?1:Math.max(1,day-this.lastDay);this.lastDay=day;
     const alive=new Map(citizens.map(p=>[p.id,p]));
@@ -196,7 +250,7 @@ export class Society {
       const currentSite=[...siteCounts.entries()].sort((a,b)=>b[1]-a[1]||a[0]-b[0])[0];
       if(currentSite)family.site=currentSite[0];
     }
-    this.updateKingdoms(day,citizens,settlements,elapsed,damageCitizen);
+    this.updateKingdoms(day,citizens,settlements,elapsed,damageCitizen,unrest);
     return this.snapshot();
   }
   private startCourtship(day:number,a:SocietyCitizen,b:SocietyCitizen,notify?:SocietyNotify):void {
@@ -290,7 +344,7 @@ export class Society {
     if(b){family.members.push({id:b.id,name:b.name,role:'partner',birthDay:Math.max(1,day-b.ageDays),motherId:b.motherId,fatherId:b.fatherId,alive:true,deathDay:null});this.familyByPerson.set(b.id,id);}
     this.families.set(id,family);return family;
   }
-  private updateKingdoms(day:number,citizens:SocietyCitizen[],settlements:SocietySettlement[],elapsed:number,damageCitizen?:(id:number,damage:number)=>'fallen'|'wounded'|null):void {
+  private updateKingdoms(day:number,citizens:SocietyCitizen[],settlements:SocietySettlement[],elapsed:number,damageCitizen?:(id:number,damage:number)=>'fallen'|'wounded'|null,unrest?:Map<number,number>):void {
     const counts=new Map<number,number>();
     for(const p of citizens)counts.set(p.site,(counts.get(p.site)||0)+1);
     const occupied=settlements.map((s,i)=>({site:i,x:s.x,y:s.y,name:s.name||`Settlement ${i+1}`,population:counts.get(i)||0}))
@@ -410,7 +464,9 @@ export class Society {
         kingdom.government=pop>=50?'kingdom':pop>=30?'chiefdom':'clan council';
       }
       kingdom.families=[...this.families.values()].filter(f=>siteIds.includes(f.site)&&f.members.some(m=>m.alive)).length;
-      kingdom.stability=clamp(60+group.length*4+Math.min(20,kingdom.families)-Math.max(0,30-pop)*1.2);
+      // Unrest (Valdrin V3) drags stability down: a realm
+      // whose settlements simmer loses its grip.
+      kingdom.stability=clamp(60+group.length*4+Math.min(20,kingdom.families)-Math.max(0,30-pop)*1.2-(unrest?.get(kingdom.id)??0)*0.3);
     }
     for(const [id,k] of this.kingdoms)if(!used.has(id)&&day-k.foundedDay>120){
       this.kingdoms.delete(id);this.event(day,'kingdom','A realm dissolves',`${k.name} falls below the population needed to remain united.`);
@@ -455,6 +511,9 @@ export class Society {
       const status:KingdomRelation['status']=score<=-75?'war':score<=-40?'rival':score>=65?'allied':score>=30?'friendly':'neutral';
       a.relations.push({kingdomId:b.id,score,status});b.relations.push({kingdomId:a.id,score,status});
     }
+    // Conquered and rebelled sites stay where the kingdom
+    // layer put them (Valdrin V3).
+    this.applySiteOverrides();
   }
   private cultureOf(citizens:SocietyCitizen[]):string {
     const names:Record<string,string>={'iron-smelting':'Ironworking tradition',bronze:'Bronze craft tradition',smelting:'Furnace tradition',farming:'Harvest tradition','wooden-tools':'Woodworking tradition','stone-cutting':'Stonecraft tradition',fire:'Hearth tradition'};
@@ -522,7 +581,8 @@ export class Society {
       events:this.events.map(e=>({...e})),
       births:this.births,deaths:this.deaths,recordedDeaths:[...this.recordedDeaths],lastDay:this.lastDay,
       courtships:[...this.courtships.values()].map(c=>({...c})),
-      pregnancies:[...this.pregnancies.values()].map(p=>({...p}))};
+      pregnancies:[...this.pregnancies.values()].map(p=>({...p})),
+      siteRealm:[...this.siteRealm.entries()]};
   }
 
   /** Restore a saved society. People who no longer exist in
@@ -575,6 +635,7 @@ export class Society {
     this.events=save.events.map(e=>({...e}));
     this.births=save.births;this.deaths=save.deaths;
     this.recordedDeaths=new Set(save.recordedDeaths);
+    this.siteRealm=new Map(save.siteRealm??[]);
     this.lastDay=day;
   }
   familyOf(personId:number):FamilyRecord|null {const id=this.familyByPerson.get(personId);const f=id===undefined?null:this.families.get(id);return f?{...f,members:f.members.map(m=>({...m})),parents:[...f.parents]}:null;}

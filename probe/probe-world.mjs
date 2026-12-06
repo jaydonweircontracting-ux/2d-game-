@@ -4465,6 +4465,287 @@ const URL = 'http://localhost:8903/';
     && animalBorn.mother?.pregnant === null && animalBorn.youngScale < animalBorn.adultScale,
     { animalPreg, animalBorn });
 
+  // — Valdrin V3 kingdom systems: governance, markets, coin,
+  // faith, raids/plague/rot, burial, justice, conquest and
+  // rebellion. —
+  // Grow a kingdom first: founders are 12 people in 4 small
+  // sites, so no realm exists yet — advance in 30-day chunks
+  // (one society update per chunk) until births push a site
+  // group over 18 people and a realm forms.
+  await page.evaluate(() => { window.__lr.setSeed(42); window.__lr.setTime(12 * 60); window.__lr.pause(); window.__lr.setPeopleEnabled(true); window.__lr.setPeopleSpeed(20); window.__lr.setTimeScale(0); });
+  await sleep(500);
+  let kingdomState = null;
+  for (let i = 0; i < 20; i++) {
+    await page.evaluate(() => { window.__lr.setTimeScale(0); window.__lr.advanceDays(30); });
+    await sleep(600);
+    kingdomState = await page.evaluate(() => {
+      const s = window.__lr.society();
+      return { kingdoms: s.kingdoms.length, pop: s.population, day: s.day, sites: window.__lr.peopleSites().length };
+    });
+    if (kingdomState.kingdoms >= 1) break;
+  }
+  check('a kingdom forms as the population grows past 18 in a site group',
+    (kingdomState?.kingdoms ?? 0) >= 1, kingdomState);
+  const k0 = await page.evaluate(() => {
+    const s = window.__lr.society();
+    const k = s.kingdoms[0];
+    return k ? { id: k.id, name: k.name, sites: [...k.sites], capitalSite: k.capitalSite, leaderId: k.leaderId, day: s.day } : null;
+  });
+
+  // 1 — Indirect governance: a rest decree reaches the people.
+  const decreeSet = k0 ? await page.evaluate((kid) => window.__lr.forceDecree(kid, 'rest'), k0.id) : false;
+  await page.evaluate(() => { window.__lr.setTimeScale(0); window.__lr.advanceDays(1); });
+  await sleep(600);
+  const decreeState = k0 ? await page.evaluate((kid) => {
+    const ks = window.__lr.kingdom();
+    const realm = window.__lr.kingdoms().find((k) => k.id === kid);
+    const gov = ks.governance.filter((g) => (realm?.sites ?? []).includes(g.site)).map((g) => g.decree);
+    return { law: ks.laws.find((l) => l.kingdomId === kid)?.decree ?? null, gov };
+  }, k0.id) : null;
+  await page.evaluate(() => { window.__lr.setTimeScale(24); window.__lr.resume(); });
+  await sleep(15000);
+  await page.evaluate(() => { window.__lr.pause(); window.__lr.setTimeScale(0); });
+  const restStates = k0 ? await page.evaluate((kid) => {
+    const realm = window.__lr.kingdoms().find((k) => k.id === kid);
+    const ps = window.__lr.people().filter((p) => realm?.sites.includes(p.site));
+    const work = ['toTree', 'chop', 'build', 'toField', 'sow', 'toCrop', 'toFruit', 'pickFruit', 'mill', 'bake', 'toOrchard', 'plantTree', 'toDeposit', 'mine', 'toRock', 'gatherStone', 'toFurnace', 'smelt', 'buildFurnace', 'makeTool'];
+    const resting = ps.filter((p) => ['toRest', 'rest', 'idle'].includes(p.state)).length;
+    const working = ps.filter((p) => work.includes(p.state)).length;
+    return { total: ps.length, resting, working, states: [...new Set(ps.map((p) => p.state))] };
+  }, k0.id) : null;
+  check('a rest decree steers people: the law shows it and people rest instead of working',
+    !!k0 && !!decreeSet && decreeState?.law === 'rest' && (decreeState?.gov ?? []).every((d) => d === 'rest')
+    && (restStates?.resting ?? 0) >= 1 && (restStates?.working ?? 99) === 0,
+    { k0, decreeSet, decreeState, restStates });
+
+  // 2 — Regional markets: a glut of grain at a settlement
+  // drops its price.
+  const marketPick = await page.evaluate(() => {
+    const ks = window.__lr.kingdom();
+    let best = null;
+    for (const m of ks.markets) {
+      const g = m.prices.find((p) => p.good === 'grain')?.price ?? 0;
+      if (!best || g > best.grain) best = { site: m.site, grain: g };
+    }
+    return best;
+  });
+  if (marketPick) await page.evaluate((site) => { window.__lr.addGranary(site, 'grain', 100); }, marketPick.site);
+  await page.evaluate(() => { window.__lr.setTimeScale(0); window.__lr.advanceDays(1); });
+  await sleep(600);
+  const marketAfter = marketPick ? await page.evaluate((site) => {
+    const prices = window.__lr.kingdomPrices(site);
+    return { grain: prices.find((p) => p.good === 'grain')?.price ?? null };
+  }, marketPick.site) : null;
+  check('a market price falls when supply gluts',
+    !!marketPick && marketAfter?.grain !== null && marketAfter.grain < marketPick.grain,
+    { marketPick, marketAfter });
+
+  // 3 — Coin and taxes: a taxed holder loses coin on the
+  // 30th day, the tithe is chronicled, and the card shows it.
+  const taxTarget = await page.evaluate(() => {
+    const ps = window.__lr.people();
+    const p = ps.find((q) => (q.coin ?? 0) === 0) ?? ps[0];
+    if (!p) return null;
+    window.__lr.addCoin(p.id, 20);
+    return { id: p.id };
+  });
+  const taxDay = await page.evaluate(() => {
+    const day = window.__lr.society().day;
+    const jump = 30 - (day % 30);
+    window.__lr.setTimeScale(0); window.__lr.advanceDays(jump);
+    return { from: day, jump, to: day + jump };
+  });
+  await sleep(600);
+  const taxAfter = taxTarget ? await page.evaluate((pid) => {
+    const d = window.__lr.personDetail(pid);
+    window.__lr.showPersonCard(pid);
+    const ks = window.__lr.kingdom();
+    return { coin: d?.coin ?? null, treasury: ks.treasuries[0]?.coin ?? null,
+      tithe: window.__lr.chronicle().some((e) => e.title.includes('tithe')),
+      card: document.getElementById('person-state').textContent,
+      cardHidden: document.getElementById('person-info').hidden };
+  }, taxTarget.id) : null;
+  check('coin is taxed into the treasury on the 30th day and shows on the card',
+    !!taxTarget && taxAfter?.coin !== null && taxAfter.coin < 20 && taxAfter.tithe
+    && !taxAfter.cardHidden && (taxAfter.card ?? '').includes('coin'),
+    { taxTarget, taxDay, taxAfter });
+
+  // 4 — Faith: a believer spreads the hearth to neighbours.
+  const faithSet = await page.evaluate(() => {
+    const ps = window.__lr.people();
+    const realm = window.__lr.kingdoms()[0];
+    if (!realm) return null;
+    const atSite = ps.filter((p) => realm.sites.includes(p.site));
+    const teacher = atSite.find((p) => p.traits.sociability >= 60) ?? atSite[0];
+    if (!teacher) return null;
+    window.__lr.forceFaith(teacher.id, 'hearth');
+    return { teacher: teacher.id, site: teacher.site };
+  });
+  await page.evaluate(() => { window.__lr.setTimeScale(0); window.__lr.advanceDays(30); });
+  await sleep(600);
+  const faithAfter = faithSet ? await page.evaluate((f) => {
+    const ps = window.__lr.people().filter((p) => p.site === f.site);
+    const hearth = ps.filter((p) => p.faith === 'hearth').length;
+    window.__lr.showPersonCard(f.teacher);
+    return { total: ps.length, hearth, card: document.getElementById('person-state').textContent };
+  }, faithSet) : null;
+  check('faith spreads from a believer to neighbours at the settlement',
+    !!faithSet && (faithAfter?.hearth ?? 0) >= 2 && (faithAfter?.card ?? '').includes('hearth'),
+    { faithSet, faithAfter });
+
+  // 5a — Raids: a forced band marches and strikes.
+  const raidSite = k0?.sites[0] ?? 0;
+  const raid = await page.evaluate((site) => window.__lr.forceRaid(site), raidSite);
+  await page.evaluate(() => { window.__lr.setTimeScale(0); window.__lr.advanceDays(3); });
+  await sleep(600);
+  const raidAfter = await page.evaluate(() => ({
+    raided: window.__lr.chronicle().some((e) => e.title.includes('raid') || e.title.includes('Raiders')),
+    raids: window.__lr.kingdomRaids().length,
+  }));
+  check('a forced raid marches and strikes, recorded in the chronicle',
+    !!raid && raidAfter.raided, { raid, raidAfter });
+
+  // 5b — Plague: a forced outbreak infects and sickens.
+  const plagueVictim = await page.evaluate((site) => window.__lr.forcePlague(site), raidSite);
+  await page.evaluate(() => { window.__lr.setTimeScale(0); window.__lr.advanceDays(5); });
+  await sleep(600);
+  const plagueAfter = plagueVictim ? await page.evaluate((victim) => {
+    const d = window.__lr.personDetail(victim);
+    return { infected: window.__lr.kingdomInfected(), health: d?.needs.health ?? null,
+      plagueEvent: window.__lr.chronicle().some((e) => e.title.includes('Plague')) };
+  }, plagueVictim) : null;
+  check('a forced plague infects and sickens, recorded in the chronicle',
+    !!plagueVictim && (plagueAfter?.infected.length ?? 0) >= 1 && (plagueAfter?.health ?? 100) < 100 && !!plagueAfter?.plagueEvent,
+    { plagueVictim, plagueAfter });
+
+  // 5c — Rot: stored food spoils, recorded in the chronicle.
+  await page.evaluate((site) => { window.__lr.addGranary(site, 'grain', 100); window.__lr.forceRot(site); }, raidSite);
+  await page.evaluate(() => { window.__lr.setTimeScale(0); window.__lr.advanceDays(3); });
+  await sleep(600);
+  const rotAfter = await page.evaluate((site) => ({
+    rotEvent: window.__lr.chronicle().some((e) => e.title.includes('Rot')),
+    rotSites: window.__lr.kingdom().rotSites,
+  }), raidSite);
+  check('rot takes hold in stored food, recorded in the chronicle',
+    rotAfter.rotEvent && rotAfter.rotSites.includes(raidSite), { rotAfter });
+
+  // 6 — Burial: a grove burial is recorded on the life record
+  // and enriches the soil where the person last stood.
+  await page.evaluate(() => { window.__lr.setTimeScale(0); window.__lr.advanceDays(1); });
+  await sleep(600);
+  const burialTarget = await page.evaluate(() => {
+    const ps = window.__lr.people();
+    const p = ps.find((q) => q.ageDays >= 18 * 120) ?? ps[0];
+    if (!p || !window.__lr.kingdoms()[0]) return null;
+    window.__lr.setBurial(window.__lr.kingdoms()[0].id, 'grove');
+    const soil = window.__lr.soilAt(p.x, p.y);
+    window.__lr.killPerson(p.id, 'test burial');
+    return { id: p.id, x: p.x, y: p.y, fertility: soil.fertility };
+  });
+  // Let the clock run so the health-0 person actually dies.
+  await page.evaluate(() => { window.__lr.setTimeScale(24); window.__lr.resume(); });
+  await sleep(8000);
+  await page.evaluate(() => { window.__lr.pause(); window.__lr.setTimeScale(0); window.__lr.advanceDays(2); });
+  await sleep(600);
+  const burialAfter = burialTarget ? await page.evaluate((b) => {
+    const life = window.__lr.lifeRecord(b.id);
+    return { burial: life?.burial ?? null, fertility: window.__lr.soilAt(b.x, b.y).fertility,
+      event: window.__lr.chronicle().some((e) => e.title.includes('grove')) };
+  }, burialTarget) : null;
+  check('a grove burial is recorded on the life record and enriches the soil',
+    !!burialTarget && burialAfter?.burial === 'grove' && (burialAfter?.fertility ?? 0) >= (burialTarget?.fertility ?? 0) + 0.1 && !!burialAfter?.event,
+    { burialTarget, burialAfter });
+
+  // 7 — Justice: a hungry thief is caught and judged.
+  const crimeTarget = await page.evaluate(() => {
+    const ps = window.__lr.people();
+    const cand = ps.find((p) => p.ageDays >= 18 * 120
+      && ps.some((q) => q.id !== p.id && q.site === p.site && q.food > 0
+        && Math.max(Math.abs(q.x - p.x), Math.abs(q.y - p.y)) <= 3));
+    if (!cand) return null;
+    window.__lr.forceCrime(cand.id);
+    return { id: cand.id, site: cand.site };
+  });
+  let crimeState = null;
+  for (let i = 0; i < 6; i++) {
+    await page.evaluate(() => { window.__lr.setTimeScale(0); window.__lr.advanceDays(30); });
+    await sleep(600);
+    crimeState = crimeTarget ? await page.evaluate((t) => {
+      const ks = window.__lr.kingdom();
+      const d = window.__lr.personDetail(t.id);
+      return { crimes: ks.crimes.length, jailed: d?.jailedUntil ?? 0, day: window.__lr.society().day,
+        crimeTitles: window.__lr.chronicle().filter((e) => e.title.includes('steals') || e.title.includes('irons')).map((e) => e.title) };
+    }, crimeTarget) : null;
+    if ((crimeState?.crimes ?? 0) >= 1) break;
+  }
+  check('a hungry thief is caught and judged (jailed for theft)',
+    !!crimeTarget && (crimeState?.crimes ?? 0) >= 1 && (crimeState?.jailed ?? 0) > 0,
+    { crimeTarget, crimeState });
+
+  // 8a — Conquest / transfer: a settlement changes hands and
+  // the territory change is visible in the chronicle.
+  const conquest = await page.evaluate(() => {
+    const ks = window.__lr.kingdoms();
+    if (ks.length < 1) return null;
+    const from = ks[0];
+    const site = from.sites[0];
+    const to = ks.length > 1 ? ks[1].id : null;
+    const ok = window.__lr.forceTransferSite(site, from.id, to);
+    return { site, from: from.id, to, ok };
+  });
+  await sleep(600);
+  const conquestAfter = conquest ? await page.evaluate((c) => {
+    const ks = window.__lr.kingdoms();
+    const from = ks.find((k) => k.id === c.from);
+    const to = c.to !== null ? ks.find((k) => k.id === c.to) : null;
+    const inAny = ks.some((k) => k.sites.includes(c.site));
+    return { fromSites: from?.sites ?? null, toSites: to?.sites ?? null, inAny,
+      event: window.__lr.chronicle().some((e) => e.title.includes('takes') || e.title.includes('breaks away')) };
+  }, conquest) : null;
+  check('a settlement changes hands (conquest or breakaway), recorded in the chronicle',
+    !!conquest && conquest.ok && !(conquestAfter?.fromSites ?? []).includes(conquest.site)
+    && (conquest.to !== null ? (conquestAfter?.toSites ?? []).includes(conquest.site) : !conquestAfter?.inAny)
+    && !!conquestAfter?.event,
+    { conquest, conquestAfter });
+
+  // 8b — Rebellion, end to end: an overtaxed, divided
+  // settlement throws off its realm on its own.
+  const rebelSite = await page.evaluate(() => {
+    const k = window.__lr.kingdoms()[0];
+    if (!k || !k.sites.length) return null;
+    const site = k.sites[0];
+    window.__lr.setTaxRate(k.id, 0.5);
+    window.__lr.forceFaith(k.leaderId, 'hearth');
+    const ps = window.__lr.people().filter((p) => p.site === site && p.id !== k.leaderId);
+    for (const p of ps) window.__lr.forceFaith(p.id, 'grove');
+    return { kingdomId: k.id, site, residents: ps.length };
+  });
+  let rebelState = null;
+  for (let i = 0; i < 34; i++) {
+    // Re-apply the grove faith every few days: the leader
+    // preaches, and converts would collapse the dissent.
+    if (i % 5 === 4 && rebelSite) {
+      await page.evaluate((r) => {
+        const leader = window.__lr.kingdoms().find((k) => k.id === r.kingdomId)?.leaderId;
+        const ps = window.__lr.people().filter((p) => p.site === r.site && p.id !== leader);
+        for (const p of ps) window.__lr.forceFaith(p.id, 'grove');
+      }, rebelSite);
+    }
+    await page.evaluate(() => { window.__lr.setTimeScale(0); window.__lr.advanceDays(1); });
+    await sleep(300);
+    rebelState = rebelSite ? await page.evaluate((r) => {
+      const ks = window.__lr.kingdoms();
+      const k = ks.find((x) => x.id === r.kingdomId);
+      return { inRealm: k?.sites.includes(r.site) ?? false,
+        unrest: window.__lr.kingdom().unrest.find((u) => u.kingdomId === r.kingdomId)?.value ?? null,
+        event: window.__lr.chronicle().some((e) => e.title.includes('rebels')) };
+    }, rebelSite) : null;
+    if (rebelState && !rebelState.inRealm) break;
+  }
+  check('an overtaxed, divided settlement rebels and leaves its realm',
+    !!rebelSite && !!rebelState && !rebelState.inRealm && rebelState.event,
+    { rebelSite, rebelState });
+
   check('no page errors', errors.length === 0, { errors });
   const fails = results.filter((r) => !r.ok).length;
   console.log(`\n${results.length - fails}/${results.length} checks passed`);
