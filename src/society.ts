@@ -9,6 +9,7 @@ export interface SocietyCitizen {
   tool?:string;
   weapon?:string;
   armor?:string;
+  rations?:number;
   skills?:Array<{id:string;level:number}>;
 }
 export interface SocietySettlement { x:number;y:number;name:string|null;population:number }
@@ -21,14 +22,14 @@ export interface FamilyRecord {
   members:FamilyMember[];children:number;lastBirthDay:number;
 }
 export interface KingdomRelation { kingdomId:number;score:number;status:'neutral'|'friendly'|'allied'|'rival'|'war' }
-export interface MilitaryCompany {id:number;name:string;captainId:number;memberIds:number[];training:number;morale:number;weaponed:number;armoured:number;x:number;y:number;target:{x:number;y:number}|null;status:'idle'|'marching'|'garrison'}
+export interface MilitaryCompany {id:number;name:string;captainId:number;memberIds:number[];training:number;morale:number;weaponed:number;armoured:number;rations:number;supply:number;x:number;y:number;target:{x:number;y:number}|null;status:'idle'|'marching'|'garrison'}
 export interface KingdomRecord {
   id:number;name:string;foundedDay:number;capitalSite:number;leaderId:number;leaderName:string;
   sites:number[];population:number;families:number;territoryRadius:number;stability:number;
   government:'clan council'|'chiefdom'|'kingdom';relations:KingdomRelation[];
   culture:string;army:number;armyStrength:number;levyIds:number[];territorySites:number[];succession:number[];
   warsWon:number;warsLost:number;
-  companies:MilitaryCompany[];training:number;readiness:number;weaponed:number;armoured:number;
+  companies:MilitaryCompany[];training:number;readiness:number;weaponed:number;armoured:number;rations:number;supply:number;
 }
 export interface SocietyEvent {day:number;kind:'family'|'birth'|'death'|'kingdom'|'diplomacy'|'succession'|'military'|'expansion';title:string;detail:string}
 export interface SocietySnapshot {
@@ -200,7 +201,9 @@ export class Society {
       for(let i=0;i<orderedLevy.length;i+=4){
         const members=orderedLevy.slice(i,i+4);if(members.length<2)continue;
         const training=Math.round(members.reduce((n,p)=>n+(this.trainingXP.get(p.id)||0),0)/members.length);
-        const morale=Math.round(clamp(45+kingdomMoraleBonus(members)+((this.kingdoms.get(id)?.stability??60)-60)*0.25));
+        const rations=members.reduce((n,p)=>n+Math.max(0,p.rations??0),0);
+        const supply=Math.round(clamp(members.reduce((n,p)=>n+clamp((p.rations??0)*50),0)/members.length));
+        const morale=Math.round(clamp(45+kingdomMoraleBonus(members)+((this.kingdoms.get(id)?.stability??60)-60)*0.25+(supply-50)*0.12));
         const captain=[...members].sort((a,b)=>(this.trainingXP.get(b.id)||0)-(this.trainingXP.get(a.id)||0)||this.leadership(b)-this.leadership(a))[0];
         const companyId=id*100+i/4+1;
         const target=this.companyOrders.get(companyId)??null;
@@ -209,10 +212,12 @@ export class Society {
         companies.push({id:companyId,name:`${i/4+1===1?'First':i/4+1===2?'Second':i/4+1===3?'Third':i/4+1+'th'} Company`,
           captainId:captain.id,memberIds:members.map(p=>p.id),training,morale,
           weaponed:members.filter(p=>p.weapon&&p.weapon!=='none').length,
-          armoured:members.filter(p=>p.armor&&p.armor!=='none').length,
+          armoured:members.filter(p=>p.armor&&p.armor!=='none').length,rations,supply,
           x:Math.round(companyX*10)/10,y:Math.round(companyY*10)/10,target:target?{...target}:null,status:target?(arrived?'garrison':'marching'):'idle'});
       }
-      const readiness=Math.round(clamp(avgTraining*0.55+(levyPeople.length?levyPeople.reduce((n,p)=>n+(p.needs.energy+p.needs.health)/2,0)/levyPeople.length*0.45:0)));
+      const totalRations=levyPeople.reduce((n,p)=>n+Math.max(0,p.rations??0),0);
+      const avgSupply=levyPeople.length?levyPeople.reduce((n,p)=>n+clamp((p.rations??0)*50),0)/levyPeople.length:0;
+      const readiness=Math.round(clamp(avgTraining*0.45+(levyPeople.length?levyPeople.reduce((n,p)=>n+(p.needs.energy+p.needs.health)/2,0)/levyPeople.length*0.35:0)+avgSupply*0.2));
       const leaderCandidate=candidates[0];
       const culture=this.cultureOf(realmCitizens);
       const previousSites=kingdom?.sites.length??0;
@@ -221,9 +226,9 @@ export class Society {
         kingdom={id,name:`${capital.name} Realm`,foundedDay:day,capitalSite:capital.site,leaderId:leaderCandidate.id,leaderName:leaderCandidate.name,
           sites:siteIds,population:pop,families:0,territoryRadius:18+Math.sqrt(pop)*5,stability:65,
           government:pop>=50?'kingdom':pop>=30?'chiefdom':'clan council',relations:[],
-          culture,army,armyStrength:army*(1+avgTier*0.08+avgTraining/100*0.2+avgWeapon*0.12+avgArmor*0.1+leaderCandidate.traits.ambition/900),
+          culture,army,armyStrength:army*(1+avgTier*0.08+avgTraining/100*0.2+avgWeapon*0.12+avgArmor*0.1+leaderCandidate.traits.ambition/900)*(0.75+avgSupply*0.0025),
           levyIds:[...levyIds],territorySites:[...siteIds],succession:[leaderCandidate.id],warsWon:0,warsLost:0,
-          companies,training:Math.round(avgTraining),readiness,weaponed,armoured};
+          companies,training:Math.round(avgTraining),readiness,weaponed,armoured,rations:totalRations,supply:Math.round(avgSupply)};
         this.kingdoms.set(id,kingdom);
         this.event(day,'kingdom',`The ${kingdom.name} is founded`,`${leaderCandidate.name} becomes the first leader of a realm uniting ${siteIds.length} settlement(s).`);
         if(army>0)this.event(day,'military',`${kingdom.name} raises its first levy`,`${army} adult citizens with working tools are available for defence; this is a citizen levy, not a standing professional army.`);
@@ -252,8 +257,8 @@ export class Society {
         if(oldCulture!==culture)this.event(day,'kingdom',`${kingdom.name} develops a new tradition`,`Its shared knowledge now centres on ${culture.toLowerCase()}.`);
         if(army>oldArmy&&army>0&&day%30===0)this.event(day,'military',`${kingdom.name} strengthens its levy`,`The available citizen levy grows to ${army} adults as more people gain working tools.`);
         kingdom.culture=culture;kingdom.army=army;kingdom.levyIds=[...levyIds];
-        kingdom.companies=companies;kingdom.training=Math.round(avgTraining);kingdom.readiness=readiness;kingdom.weaponed=weaponed;kingdom.armoured=armoured;
-        kingdom.armyStrength=army*(1+avgTier*0.08+avgTraining/100*0.2+avgWeapon*0.12+avgArmor*0.1+(leaderCandidate?.traits.ambition??50)/900);
+        kingdom.companies=companies;kingdom.training=Math.round(avgTraining);kingdom.readiness=readiness;kingdom.weaponed=weaponed;kingdom.armoured=armoured;kingdom.rations=totalRations;kingdom.supply=Math.round(avgSupply);
+        kingdom.armyStrength=army*(1+avgTier*0.08+avgTraining/100*0.2+avgWeapon*0.12+avgArmor*0.1+(leaderCandidate?.traits.ambition??50)/900)*(0.75+avgSupply*0.0025);
         kingdom.territoryRadius=18+Math.sqrt(pop)*5+Math.max(0,siteIds.length-1)*12;
         kingdom.government=pop>=50?'kingdom':pop>=30?'chiefdom':'clan council';
       }
