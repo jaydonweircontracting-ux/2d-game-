@@ -223,6 +223,21 @@ export class Knowledge {
     return { taught: true, level: give };
   }
 
+  /** Pass fragments of family knowledge to a child. Parents do not give a child
+   * finished mastery: inherited know-how starts as Experimented (2), and the
+   * child must still practise, test and discover it independently. */
+  inheritFrom(parents: Knowledge[], learnerMemory: number, rng: () => number): string[] {
+    const inherited: string[] = [];
+    const chance = Math.max(0.05, Math.min(0.65, 0.12 + learnerMemory / 220));
+    for (const def of DISCOVERIES) {
+      const strongest = Math.max(0, ...parents.map(parent => parent.levelOf(def.id)));
+      if (strongest < 3 || this.levelOf(def.id) > 0 || rng() >= chance) continue;
+      this.m.set(def.id, { level: 2, xp: 0 });
+      inherited.push(def.id);
+    }
+    return inherited;
+  }
+
   /** Everything this NPC knows, for inspect and tests. */
   summary(): Array<{ id: string; name: string; level: number; levelName: string }> {
     const out: Array<{ id: string; name: string; level: number; levelName: string }> = [];
