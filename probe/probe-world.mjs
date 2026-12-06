@@ -3043,10 +3043,13 @@ const URL = 'http://localhost:8903/';
       return null;
     }, fieldProbe.site);
     if (ripe) {
-      await page.evaluate((fp, r) => {
+      // One wrapped arg: this Playwright setup silently
+      // drops every evaluate arg after the first, so a
+      // second positional arg arrives as undefined.
+      await page.evaluate(({ fp, r }) => {
         window.__lr.directPerson(fp.id, r.x, r.y);
         window.__lr.setPersonNeeds(fp.id, { hunger: 90, thirst: 90, energy: 90, warmth: 80, health: 100 });
-      }, fieldProbe, ripe);
+      }, { fp: fieldProbe, r: ripe });
     }
     const t0 = Date.now();
     while (Date.now() - t0 < 60000) {
