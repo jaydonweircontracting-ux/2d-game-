@@ -173,6 +173,11 @@
       #library-book-select { width:100%; min-width:0; padding:7px; border-radius:6px; color:#f8fafc; background:#26364a; border:1px solid #64748b; }
       #library-panel pre { margin:4px 0 10px; white-space:pre-wrap; overflow-wrap:anywhere; font:inherit; color:#e5edf7; }
       #library-culture { margin:4px 0 8px; color:#c8d7e8; }
+      #library-study { margin:10px 0; padding:9px 0; border-top:1px solid rgba(180,205,235,.28); border-bottom:1px solid rgba(180,205,235,.28); }
+      #library-study label { margin-top:6px; }
+      #library-study select { width:100%; min-width:0; padding:7px; border-radius:6px; color:#f8fafc; background:#26364a; border:1px solid #64748b; }
+      #library-study button { width:100%; margin-top:8px; padding:8px; border-radius:7px; color:#fff; background:#354b61; border:1px solid #8095aa; }
+      #library-study-status { margin:6px 0 0; color:#c8d7e8; }
       #society-panel { position:fixed; left:10px; top:calc(max(8px,env(safe-area-inset-top)) + 54px); z-index:16; width:min(350px,calc(100vw - 20px)); max-height:58vh; overflow:auto; padding:12px; color:#f8fafc; background:rgba(18,27,39,.96); border:1px solid rgba(255,220,140,.55); border-radius:12px; box-shadow:0 8px 28px rgba(0,0,0,.45); white-space:pre-wrap; font-size:12px; line-height:1.5; }
       #society-panel[hidden] { display:none; }
       #society-panel h3 { margin:0 0 8px; font-size:14px; color:#ffe2a3; }
@@ -217,6 +222,15 @@
       <label for="library-book-select">Written books</label>
       <select id="library-book-select"><option value="">No books written yet</option></select>
       <pre id="library-book-pages">The community has not written a book yet.</pre>
+      <div id="library-study">
+        <h4>Study from this book</h4>
+        <label for="library-reader-select">Reader at this settlement</label>
+        <select id="library-reader-select"><option value="">No eligible readers</option></select>
+        <label for="library-knowledge-select">Recorded topic</label>
+        <select id="library-knowledge-select"><option value="">No recorded topics</option></select>
+        <button id="library-study-btn">Study selected topic</button>
+        <p id="library-study-status">Reading reveals knowledge gradually; prerequisites still apply.</p>
+      </div>
       <h4>Discoveries</h4>
       <pre id="library-discoveries">No discoveries recorded.</pre>
       <h4>Recent oral history</h4>
