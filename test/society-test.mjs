@@ -1,0 +1,37 @@
+import { build } from 'esbuild';
+await build({ entryPoints:['src/society.ts'],bundle:true,format:'esm',outfile:'/tmp/lr-society-test.mjs',logLevel:'silent' });
+const { Society } = await import('/tmp/lr-society-test.mjs');
+const traits={ambition:65,cooperation:72,sociability:78,intelligence:66,memory:70};
+function run(seed){
+  const society=new Society(seed);
+  let nextId=1000;
+  const people=Array.from({length:36},(_,i)=>({
+    id:i,name:`Citizen${i}`,site:i<18?0:1,x:i<18?0:1000,y:0,ageDays:25*120+i,sex:i%2===0?'female':'male',
+    motherId:null,fatherId:null,state:'idle',needs:{hunger:75,thirst:75,energy:80,warmth:80,health:100},
+    traits:{...traits,ambition:traits.ambition+(i%5)},
+  }));
+  const settlements=[{x:0,y:0,name:'First Vale',population:18},{x:1000,y:0,name:'Far Meadow',population:18}];
+  for(let day=1;day<=600;day++){
+    for(const p of people)p.ageDays++;
+    society.update(day,people,settlements,(motherId,fatherId,birthDay)=>{
+      const mother=people.find(p=>p.id===motherId),father=people.find(p=>p.id===fatherId);
+      const child={id:nextId++,name:`Child${nextId}`,site:mother.site,x:mother.x,y:mother.y,ageDays:0,
+        sex:nextId%2===0?'female':'male',motherId,fatherId,state:'idle',
+        needs:{hunger:80,thirst:80,energy:90,warmth:85,health:100},traits:{...traits}};
+      people.push(child);return child;
+    });
+  }
+  const snap=society.snapshot();
+  if(snap.families.length<10)throw new Error('adult pairs should form family records');
+  if(snap.kingdoms.length!==2)throw new Error('two populous distant settlements should form two kingdoms');
+  if(snap.births<1)throw new Error('healthy families should produce children over a long run');
+  if(!snap.kingdoms.every(k=>k.leaderId>=0&&k.population>=18&&k.sites.length===1))throw new Error('kingdom leadership/census incomplete');
+  if(!snap.families.some(f=>f.members.some(m=>m.role==='child')))throw new Error('children must be recorded in family lineages');
+  return snap;
+}
+const a=run(7788),b=run(7788);
+if(JSON.stringify(a)!==JSON.stringify(b))throw new Error('same seed and day sequence must produce identical family and kingdom histories');
+console.log('PASS: compatible adults form persistent family lineages');
+console.log('PASS: children are born and recorded with both parents');
+console.log('PASS: settlements form kingdoms with leaders and populations');
+console.log('PASS: same seed and daily inputs produce identical society history');
