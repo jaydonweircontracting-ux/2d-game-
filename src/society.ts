@@ -84,6 +84,7 @@ export class Society {
     // A family grows only when both parents are healthy and the settlement can support it.
     const currentPop=citizens.length;
     if(currentPop<120) for(const [key,pair] of this.partnerships) {
+      if(citizens.length>=120)break;
       const f=this.families.get(pair.familyId);if(!f||f.children>=4)continue;
       const parents=f.parents.map(id=>alive.get(id)).filter((p):p is SocietyCitizen=>!!p);
       if(parents.length!==2)continue;
