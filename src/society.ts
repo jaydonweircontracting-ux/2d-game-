@@ -37,6 +37,7 @@ export class Society {
   private nextFamily=1;
   private families=new Map<number,FamilyRecord>();
   private familyByPerson=new Map<number,number>();
+  private partnered=new Set<number>();
   private partnerships=new Map<string,{familyId:number;formedDay:number;lastBirthDay:number}>();
   private kingdoms=new Map<number,KingdomRecord>();
   private relations=new Map<string,number>();
@@ -65,12 +66,13 @@ export class Society {
     const adults=citizens.filter(p=>p.ageDays>=18*120&&p.ageDays<55*120);
     // Pair compatible, unrelated adults in the same settlement.
     for(const a of adults.sort((x,y)=>x.id-y.id)) {
-      if(this.familyByPerson.has(a.id))continue;
-      const candidates=adults.filter(b=>b.id!==a.id&&!this.familyByPerson.has(b.id)&&b.site===a.site&&b.sex!==a.sex
+      if(this.partnered.has(a.id))continue;
+      const candidates=adults.filter(b=>b.id!==a.id&&!this.partnered.has(b.id)&&b.site===a.site&&b.sex!==a.sex
         &&Math.abs(b.ageDays-a.ageDays)<=18*120&&!this.related(a,b));
-      if(!candidates.length){this.createFamily(day,a,null);continue;}
+      if(!candidates.length){if(!this.familyByPerson.has(a.id))this.createFamily(day,a,null);continue;}
       candidates.sort((x,y)=>this.compatibility(a,y)-this.compatibility(a,x)||x.id-y.id);
       const b=candidates[0],family=this.createFamily(day,a,b);
+      this.partnered.add(a.id);this.partnered.add(b.id);
       this.partnerships.set(this.pairKey(a.id,b.id),{familyId:family.id,formedDay:day,lastBirthDay:day});
       this.event(day,'family',`${a.name} and ${b.name} form a family`,`A new household, the ${family.name}, forms in settlement ${a.site+1}.`);
     }
@@ -108,10 +110,10 @@ export class Society {
   private createFamily(day:number,a:SocietyCitizen,b:SocietyCitizen|null):FamilyRecord {
     const id=this.nextFamily++,parents=b?[a.id,b.id]:[a.id];
     const family:FamilyRecord={id,name:`${a.name} family`,site:a.site,formedDay:day,parents,
-      members:[{id:a.id,name:a.name,role:'founder',birthDay:day-a.ageDays,motherId:a.motherId,fatherId:a.fatherId,alive:true,deathDay:null}],
+      members:[{id:a.id,name:a.name,role:'founder',birthDay:Math.max(1,day-a.ageDays),motherId:a.motherId,fatherId:a.fatherId,alive:true,deathDay:null}],
       children:0,lastBirthDay:day};
     this.familyByPerson.set(a.id,id);
-    if(b){family.members.push({id:b.id,name:b.name,role:'partner',birthDay:day-b.ageDays,motherId:b.motherId,fatherId:b.fatherId,alive:true,deathDay:null});this.familyByPerson.set(b.id,id);}
+    if(b){family.members.push({id:b.id,name:b.name,role:'partner',birthDay:Math.max(1,day-b.ageDays),motherId:b.motherId,fatherId:b.fatherId,alive:true,deathDay:null});this.familyByPerson.set(b.id,id);}
     this.families.set(id,family);return family;
   }
   private updateKingdoms(day:number,citizens:SocietyCitizen[],settlements:SocietySettlement[]):void {
@@ -144,6 +146,7 @@ export class Society {
     }
     for(const [id,k] of this.kingdoms)if(!used.has(id)&&day-k.foundedDay>120){this.kingdoms.delete(id);this.event(day,'kingdom','A realm dissolves',`${k.name} falls below the population needed to remain united.`);}
     const realms=[...this.kingdoms.values()];
+    for(const realm of realms) realm.relations=[];
     for(let i=0;i<realms.length;i++)for(let j=i+1;j<realms.length;j++){
       const a=realms[i],b=realms[j],key=this.pairKey(a.id,b.id);
       let score=this.relations.get(key);if(score===undefined){score=Math.round(hash(this.seed,a.id,b.id)*41)-20;this.relations.set(key,score);}
