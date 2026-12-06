@@ -2931,9 +2931,11 @@ function frame(now: number): void {
     society.update(day,societyCitizens,societySites,(motherId,fatherId,birthDay) => {
       const child = people.birthChild(motherId,fatherId,birthDay);
       if (!child) return null;
-      return { id:child.id,name:child.name,site:child.site,x:child.x,y:child.y,ageDays:child.ageDays,sex:child.sex,
+      const societyChild: SocietyCitizen = { id:child.id,name:child.name,site:child.site,x:child.x,y:child.y,ageDays:child.ageDays,sex:child.sex,
         motherId:child.motherId,fatherId:child.fatherId,state:child.state,needs:child.needs,
         traits:{ambition:child.traits.ambition,cooperation:child.traits.cooperation,sociability:child.traits.sociability,intelligence:child.traits.intelligence,memory:child.traits.memory} };
+      societyCitizens.push(societyChild);
+      return societyChild;
     });
     const newSocietyEvents = society.snapshot().events.slice(previousSocietyEventCount);
     for (const event of newSocietyEvents) {
