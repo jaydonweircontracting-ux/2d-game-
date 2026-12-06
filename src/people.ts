@@ -141,6 +141,11 @@ export type Tool = 'none' | 'stone' | 'wood' | 'copper' | 'bronze' | 'iron';
  * copper, ore is chipped out by hand, slowly. */
 export type Pick = 'none' | 'copper' | 'bronze' | 'iron';
 
+/** Military equipment is separate from working tools. Gear is
+ * only issued when its materials and the maker's knowledge exist. */
+export type Weapon = 'none' | 'stone-spear' | 'copper-spear' | 'bronze-spear' | 'iron-spear';
+export type Armor = 'none' | 'bronze-mail' | 'iron-mail';
+
 /** Ore carried from a deposit (Milestone 6). */
 export interface OreCarried {
   copper: number;
@@ -235,6 +240,8 @@ export interface Person {
   skills: Record<SkillId, number>;
   knowledge: Knowledge;
   tool: Tool;
+  weapon: Weapon;
+  armor: Armor;
   /** The pick carried for mining (Milestone 6): metal only. */
   pick: Pick;
   /** Durability left on a metal axe / pick (0 for stone,
@@ -542,6 +549,8 @@ export class People {
       skills: { gathering: 0, woodworking: 0, toolmaking: 0, cooking: 0, farming: 0, mining: 0, smelting: 0, smithing: 0 },
       knowledge: new Knowledge(),
       tool: 'none',
+      weapon: 'none',
+      armor: 'none',
       pick: 'none',
       toolWear: 0,
       pickWear: 0,
@@ -3265,7 +3274,7 @@ export class People {
     return this.wander(p);
   }
 
-  peopleList(): Array<{ id: number; name: string; ageDays: number; lifespanDays: number; sex: 'female' | 'male'; motherId: number | null; fatherId: number | null; x: number; y: number; state: PersonState; carried: number; homeX: number; homeY: number; site: number; food: number; grain: number; flour: number; bread: number; seeds: { wheat: number; barley: number }; tool: Tool; pick: Pick; ore: OreCarried; stone: number; profession: string; needs: Needs }> {
+  peopleList(): Array<{ id: number; name: string; ageDays: number; lifespanDays: number; sex: 'female' | 'male'; motherId: number | null; fatherId: number | null; x: number; y: number; state: PersonState; carried: number; homeX: number; homeY: number; site: number; food: number; grain: number; flour: number; bread: number; seeds: { wheat: number; barley: number }; tool: Tool; weapon: Weapon; armor: Armor; pick: Pick; ore: OreCarried; stone: number; profession: string; needs: Needs }> {
     return this.people.map((p) => ({
       id: p.id,
       name: p.name,
@@ -3287,6 +3296,8 @@ export class People {
       bread: p.bread,
       seeds: { ...p.seeds },
       tool: p.tool,
+      weapon: p.weapon,
+      armor: p.armor,
       pick: p.pick,
       ore: { ...p.ore },
       stone: p.stone,
@@ -3391,6 +3402,8 @@ export class People {
     seeds: { wheat: number; barley: number };
     fruitSeed: { species: string; n: number } | null;
     tool: Tool;
+    weapon: Weapon;
+    armor: Armor;
     pick: Pick;
     toolWear: number;
     pickWear: number;
@@ -3435,6 +3448,8 @@ export class People {
       seeds: { ...p.seeds },
       fruitSeed: p.fruitSeed ? { ...p.fruitSeed } : null,
       tool: p.tool,
+      weapon: p.weapon,
+      armor: p.armor,
       pick: p.pick,
       toolWear: p.toolWear,
       pickWear: p.pickWear,
@@ -3559,6 +3574,30 @@ export class People {
       p.pickWear = pickWear ?? (pick === 'copper' ? PICK_DURABILITY.copper : pick === 'bronze' ? PICK_DURABILITY.bronze : pick === 'iron' ? PICK_DURABILITY.iron : 0);
     }
     return true;
+  }
+
+  /** Equip an existing citizen levy member using real carried
+   * materials or ingots in their settlement store. One weapon and
+   * one armour piece per person; no equipment is conjured. */
+  armCitizen(id: number): { weapon: Weapon; armor: Armor } | null {
+    const p = this.people.find(q => q.id === id);
+    if (!p) return null;
+    const stone = p.knowledge.levelOf('stone-cutting');
+    const smelting = p.knowledge.levelOf('smelting');
+    const bronze = p.knowledge.levelOf('bronze');
+    const iron = p.knowledge.levelOf('iron-smelting');
+    const smithing = skillLevel(p.skills.smithing);
+    if (p.weapon === 'none') {
+      if (iron >= 4 && smithing >= 2 && this.industry.take(p.site, 'iron', 1) === 1) p.weapon = 'iron-spear';
+      else if (bronze >= 3 && smithing >= 1 && this.industry.take(p.site, 'bronze', 1) === 1) p.weapon = 'bronze-spear';
+      else if (smelting >= 3 && smithing >= 1 && this.industry.take(p.site, 'copper', 1) === 1) p.weapon = 'copper-spear';
+      else if (stone >= 3 && p.carried >= 2 && p.stone >= 1) { p.carried -= 2; p.stone -= 1; p.weapon = 'stone-spear'; }
+    }
+    if (p.armor === 'none') {
+      if (iron >= 4 && smithing >= 2 && this.industry.take(p.site, 'iron', 2) === 2) p.armor = 'iron-mail';
+      else if (bronze >= 3 && smithing >= 1 && this.industry.take(p.site, 'bronze', 2) === 2) p.armor = 'bronze-mail';
+    }
+    return { weapon: p.weapon, armor: p.armor };
   }
 
   /** Set a person's skill XP (probe only). */
