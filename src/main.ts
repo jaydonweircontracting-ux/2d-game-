@@ -192,7 +192,10 @@ function makeDisasters(): Disasters {
     lavaAt: (x, y) => world.lavaAt(x, y),
     removeHutAt: (x, y) => people.removeHutAt(x, y),
     huts: () => people.hutsList().map((h) => ({ x: h.x, y: h.y })),
-    onEvent: (_kind, text) => showEventToast(text),
+    onEvent: (kind, text) => {
+      showEventToast(text);
+      socialHistory.recordEvent(day, 0, `Natural event: ${kind}`, text, people.peopleList().slice(0, 5).map(p => ({ id: p.id, name: p.name })));
+    },
     invalidateGround: (x, y) =>
       ground.invalidateChunk(Math.floor(x / CHUNK_TILES), Math.floor(y / CHUNK_TILES)),
   });
