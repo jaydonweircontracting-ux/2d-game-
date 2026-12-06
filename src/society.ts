@@ -37,8 +37,31 @@ export interface SocietyEvent {day:number;kind:'family'|'birth'|'death'|'kingdom
 export interface SocietySnapshot {
   day:number;families:FamilyRecord[];kingdoms:KingdomRecord[];events:SocietyEvent[];
   population:number;births:number;deaths:number;
+  courtships:Courtship[];pregnancies:Pregnancy[];
 }
 export interface Partnership { familyId:number;formedDay:number;lastBirthDay:number }
+/** Courtship (Breeding): a compatible pair spends time
+ * together for COURTSHIP_DAYS before a family forms —
+ * pairing is a process, not an instant match. */
+export interface Courtship { a:number;b:number;startedDay:number;site:number }
+/** Pregnancy (Breeding): conceived on one day, born on
+ * the due day — the child does not appear the same day
+ * the parents decide to have one. */
+export interface Pregnancy { familyId:number;motherId:number;fatherId:number;conceivedDay:number;dueDay:number }
+/** Days a pair courts before forming a family. */
+export const COURTSHIP_DAYS = 30;
+/** Days a pregnancy lasts (~9 months; a year is 120 days). */
+export const PREGNANCY_DAYS = 90;
+/** Write-back from Society to the live People sim: Society
+ * decides courtships and pregnancies, People renders and
+ * moves the people involved. main.ts wires these to
+ * People.setCourtship / setPregnancy / clear*. */
+export interface SocietyNotify {
+  courtshipStart?(a:number,b:number,day:number):void;
+  courtshipEnd?(a:number,b:number):void;
+  pregnancyStart?(motherId:number,dueDay:number,conceivedDay:number):void;
+  pregnancyEnd?(motherId:number):void;
+}
 /** A saved society (Valdrin V2): written to localStorage by
  * main.ts, keyed by seed, and restored when the seed matches. */
 export interface SocietySave {
@@ -46,6 +69,7 @@ export interface SocietySave {
   families:FamilyRecord[];partnered:number[];partnerships:Array<[string,Partnership]>;
   kingdoms:KingdomRecord[];relations:Array<[string,number]>;events:SocietyEvent[];
   births:number;deaths:number;recordedDeaths:number[];lastDay:number;
+  courtships:Courtship[];pregnancies:Pregnancy[];
 }
 const clamp=(v:number,min=0,max=100)=>Math.max(min,Math.min(max,v));
 const aliveCitizenById=(citizens:SocietyCitizen[],id:number):SocietyCitizen|undefined=>citizens.find(p=>p.id===id);
@@ -62,6 +86,9 @@ export class Society {
   private familyByPerson=new Map<number,number>();
   private partnered=new Set<number>();
   private partnerships=new Map<string,Partnership>();
+  private courtships=new Map<string,Courtship>();
+  private courting=new Set<number>();
+  private pregnancies=new Map<number,Pregnancy>();
   private kingdoms=new Map<number,KingdomRecord>();
   private relations=new Map<string,number>();
   private events:SocietyEvent[]=[];
@@ -77,7 +104,8 @@ export class Society {
   private pairKey(a:number,b:number):string{return a<b?`${a}:${b}`:`${b}:${a}`;}
   update(day:number,citizens:SocietyCitizen[],settlements:SocietySettlement[],
     birthChild:(motherId:number,fatherId:number,day:number)=>SocietyCitizen|null,
-    damageCitizen?:(id:number,damage:number)=>'fallen'|'wounded'|null):SocietySnapshot {
+    damageCitizen?:(id:number,damage:number)=>'fallen'|'wounded'|null,
+    notify?:SocietyNotify):SocietySnapshot {
     if(day===this.lastDay)return this.snapshot();
     const elapsed=this.lastDay<0?1:Math.max(1,day-this.lastDay);this.lastDay=day;
     const alive=new Map(citizens.map(p=>[p.id,p]));
@@ -95,19 +123,54 @@ export class Society {
       if(familyId!==undefined){const f=this.families.get(familyId)!;f.members.push({id:p.id,name:p.name,role:'child',birthDay:day,motherId:p.motherId,fatherId:p.fatherId,alive:true,deathDay:null});f.children++;this.familyByPerson.set(p.id,familyId);}
     }
     const adults=citizens.filter(p=>p.ageDays>=18*120&&p.ageDays<55*120);
-    // Pair compatible, unrelated adults in the same settlement.
+    // Courtships progress (Breeding): a pair that has
+    // courted long enough forms a family; a pair split by
+    // death or distance parts ways instead.
+    for(const [key,court] of [...this.courtships]) {
+      const a=alive.get(court.a),b=alive.get(court.b);
+      if(!a||!b||a.site!==b.site){this.endCourtship(key,notify);continue;}
+      if(day-court.startedDay>=COURTSHIP_DAYS){
+        this.endCourtship(key,notify);
+        this.formFamily(day,a,b,court.startedDay);
+      }
+    }
+    // Pair compatible, unrelated adults in the same
+    // settlement — into courtship first, not straight into
+    // a family. Pairing is a process: the pair spends
+    // time together (People walks them to each other)
+    // before the household forms.
     for(const a of adults.sort((x,y)=>x.id-y.id)) {
-      if(this.partnered.has(a.id))continue;
-      const candidates=adults.filter(b=>b.id!==a.id&&!this.partnered.has(b.id)&&b.site===a.site&&b.sex!==a.sex
+      if(this.partnered.has(a.id)||this.courting.has(a.id))continue;
+      const candidates=adults.filter(b=>b.id!==a.id&&!this.partnered.has(b.id)&&!this.courting.has(b.id)&&b.site===a.site&&b.sex!==a.sex
         &&Math.abs(b.ageDays-a.ageDays)<=18*120&&!this.related(a,b));
       if(!candidates.length){if(!this.familyByPerson.has(a.id))this.createFamily(day,a,null);continue;}
       candidates.sort((x,y)=>this.compatibility(a,y)-this.compatibility(a,x)||x.id-y.id);
-      const b=candidates[0],family=this.createFamily(day,a,b);
-      this.partnered.add(a.id);this.partnered.add(b.id);
-      this.partnerships.set(this.pairKey(a.id,b.id),{familyId:family.id,formedDay:day,lastBirthDay:day});
-      this.event(day,'family',`${a.name} and ${b.name} form a family`,`A new household, the ${family.name}, forms in settlement ${a.site+1}.`);
+      const b=candidates[0];
+      this.startCourtship(day,a,b,notify);
+    }
+    // Pregnancies come due (Breeding): the child is born
+    // now, PREGNANCY_DAYS after conception — recorded in
+    // the chronicle, with both parents linked in the life
+    // record (birthChild does the linking).
+    for(const [motherId,preg] of [...this.pregnancies]) {
+      const f=this.families.get(preg.familyId);
+      const mother=alive.get(motherId),father=alive.get(preg.fatherId);
+      if(!f||!mother||!father){this.endPregnancy(motherId,notify);continue;}
+      if(day<preg.dueDay)continue;
+      if(citizens.length>=120)continue;
+      const child=birthChild(mother.id,father.id,day);
+      this.endPregnancy(motherId,notify);
+      if(!child)continue;
+      const pair=this.partnerships.get(this.pairKey(mother.id,father.id));
+      if(pair)pair.lastBirthDay=day;
+      f.lastBirthDay=day;
+      f.members.push({id:child.id,name:child.name,role:'child',birthDay:day,motherId:mother.id,fatherId:father.id,alive:true,deathDay:null});
+      f.children++;this.familyByPerson.set(child.id,f.id);this.births++;
+      this.event(day,'birth',`${child.name} is born`,`${child.name} is born to ${mother.name} and ${father.name} of the ${f.name}, after ${PREGNANCY_DAYS} days.`);
     }
     // A family grows only when both parents are healthy and the settlement can support it.
+    // A successful roll starts a pregnancy (Breeding) — the
+    // birth comes PREGNANCY_DAYS later, not the same day.
     const currentPop=citizens.length;
     if(currentPop<120) for(const [key,pair] of this.partnerships) {
       if(citizens.length>=120)break;
@@ -116,13 +179,15 @@ export class Society {
       if(parents.length!==2)continue;
       const mother=parents.find(p=>p.sex==='female'),father=parents.find(p=>p.sex==='male');
       if(!mother||!father||mother.ageDays>=42*120||mother.ageDays<18*120)continue;
+      if(this.pregnancies.has(mother.id))continue;
       const sitePop=citizens.filter(p=>p.site===mother.site).length;
       if(sitePop>=32||parents.some(p=>p.needs.health<55||p.needs.hunger<35||p.needs.thirst<35))continue;
       if(day-pair.formedDay<90||day-pair.lastBirthDay<120)continue;
       const chance=0.012*elapsed;
       if(hash(this.seed,pair.familyId,day)<chance) {
-        const child=birthChild(mother.id,father.id,day);
-        if(child){pair.lastBirthDay=day;f.lastBirthDay=day;f.members.push({id:child.id,name:child.name,role:'child',birthDay:day,motherId:mother.id,fatherId:father.id,alive:true,deathDay:null});f.children++;this.familyByPerson.set(child.id,f.id);this.births++;this.event(day,'birth',`${child.name} is born`,`${child.name} is born to ${mother.name} and ${father.name} of the ${f.name}.`);}
+        const dueDay=day+PREGNANCY_DAYS;
+        this.pregnancies.set(mother.id,{familyId:f.id,motherId:mother.id,fatherId:father.id,conceivedDay:day,dueDay});
+        notify?.pregnancyStart?.(mother.id,dueDay,day);
       }
     }
     for(const family of this.families.values()) {
@@ -133,6 +198,68 @@ export class Society {
     }
     this.updateKingdoms(day,citizens,settlements,elapsed,damageCitizen);
     return this.snapshot();
+  }
+  private startCourtship(day:number,a:SocietyCitizen,b:SocietyCitizen,notify?:SocietyNotify):void {
+    const key=this.pairKey(a.id,b.id);
+    if(this.courtships.has(key))return;
+    this.courtships.set(key,{a:a.id,b:b.id,startedDay:day,site:a.site});
+    this.courting.add(a.id);this.courting.add(b.id);
+    notify?.courtshipStart?.(a.id,b.id,day);
+  }
+  private endCourtship(key:string,notify?:SocietyNotify):void {
+    const court=this.courtships.get(key);if(!court)return;
+    this.courtships.delete(key);
+    this.courting.delete(court.a);this.courting.delete(court.b);
+    notify?.courtshipEnd?.(court.a,court.b);
+  }
+  private endPregnancy(motherId:number,notify?:SocietyNotify):void {
+    if(!this.pregnancies.has(motherId))return;
+    this.pregnancies.delete(motherId);
+    notify?.pregnancyEnd?.(motherId);
+  }
+  /** A courtship matures into a household: the pair becomes
+   * partnered, and the family record opens. */
+  private formFamily(day:number,a:SocietyCitizen,b:SocietyCitizen,courtedSince:number|null):FamilyRecord {
+    const family=this.createFamily(day,a,b);
+    this.partnered.add(a.id);this.partnered.add(b.id);
+    this.partnerships.set(this.pairKey(a.id,b.id),{familyId:family.id,formedDay:day,lastBirthDay:day});
+    this.event(day,'family',`${a.name} and ${b.name} form a family`,
+      courtedSince!==null
+        ? `${a.name} and ${b.name} courted for ${day-courtedSince} days before forming a household, the ${family.name}, in settlement ${a.site+1}.`
+        : `A new household, the ${family.name}, forms in settlement ${a.site+1}.`);
+    return family;
+  }
+  /** Probe only: start a courtship between two adults now,
+   * bypassing the compatibility search but not the 30-day
+   * courtship itself. Returns false when the pair cannot
+   * court (already partnered/courting, related, different
+   * sites, not adults). */
+  forceCourtship(aId:number,bId:number,day:number,citizens:SocietyCitizen[],notify?:SocietyNotify):boolean {
+    const a=citizens.find(p=>p.id===aId),b=citizens.find(p=>p.id===bId);
+    if(!a||!b||a.site!==b.site||a.sex===b.sex||this.partnered.has(a.id)||this.partnered.has(b.id)
+      ||this.courting.has(a.id)||this.courting.has(b.id)||this.related(a,b))return false;
+    if(a.ageDays<18*120||a.ageDays>=55*120||b.ageDays<18*120||b.ageDays>=55*120)return false;
+    this.startCourtship(day,a,b,notify);
+    return true;
+  }
+  /** Probe only: start a pregnancy for a partnered mother
+   * now, bypassing the birth roll but not the 90-day
+   * pregnancy. Returns the due day, or null when the
+   * mother cannot conceive (no family, already pregnant,
+   * too old/young, family full). */
+  forcePregnancy(motherId:number,fatherId:number,day:number,citizens:SocietyCitizen[],notify?:SocietyNotify):{dueDay:number}|null {
+    const mother=citizens.find(p=>p.id===motherId),father=citizens.find(p=>p.id===fatherId);
+    if(!mother||!father||mother.sex!=='female'||father.sex!=='male'||mother.site!==father.site)return null;
+    if(mother.ageDays<18*120||mother.ageDays>=42*120)return null;
+    if(this.pregnancies.has(mother.id))return null;
+    const familyId=this.familyByPerson.get(mother.id);
+    if(familyId===undefined)return null;
+    const f=this.families.get(familyId);
+    if(!f||f.children>=4)return null;
+    const dueDay=day+PREGNANCY_DAYS;
+    this.pregnancies.set(mother.id,{familyId:f.id,motherId,fatherId,conceivedDay:day,dueDay});
+    notify?.pregnancyStart?.(mother.id,dueDay,day);
+    return {dueDay};
   }
   private related(a:SocietyCitizen,b:SocietyCitizen):boolean {
     return a.motherId===b.id||a.fatherId===b.id||b.motherId===a.id||b.fatherId===a.id
@@ -378,7 +505,8 @@ export class Society {
   snapshot():SocietySnapshot {
     return {day:this.lastDay<0?1:this.lastDay,families:[...this.families.values()].map(f=>({...f,parents:[...f.parents],members:f.members.map(m=>({...m}))})),
       kingdoms:[...this.kingdoms.values()].map(k=>({...k,sites:[...k.sites],relations:[...k.relations],territorySites:[...k.territorySites],succession:[...k.succession],levyIds:[...k.levyIds],companies:k.companies.map(c=>({...c,memberIds:[...c.memberIds],target:c.target?{...c.target}:null}))})),events:this.events.slice(-120).map(e=>({...e})),
-      population:new Set([...this.families.values()].flatMap(f=>f.members.filter(m=>m.alive).map(m=>m.id))).size,births:this.births,deaths:this.deaths};
+      population:new Set([...this.families.values()].flatMap(f=>f.members.filter(m=>m.alive).map(m=>m.id))).size,births:this.births,deaths:this.deaths,
+      courtships:[...this.courtships.values()].map(c=>({...c})),pregnancies:[...this.pregnancies.values()].map(p=>({...p}))};
   }
 
   /** A saved society (Valdrin V2): written to localStorage
@@ -392,7 +520,9 @@ export class Society {
       kingdoms:[...this.kingdoms.values()].map(k=>({...k,sites:[...k.sites],relations:k.relations.map(r=>({...r})),territorySites:[...k.territorySites],succession:[...k.succession],levyIds:[...k.levyIds]})),
       relations:[...this.relations.entries()],
       events:this.events.map(e=>({...e})),
-      births:this.births,deaths:this.deaths,recordedDeaths:[...this.recordedDeaths],lastDay:this.lastDay};
+      births:this.births,deaths:this.deaths,recordedDeaths:[...this.recordedDeaths],lastDay:this.lastDay,
+      courtships:[...this.courtships.values()].map(c=>({...c})),
+      pregnancies:[...this.pregnancies.values()].map(p=>({...p}))};
   }
 
   /** Restore a saved society. People who no longer exist in
@@ -401,7 +531,7 @@ export class Society {
    * never forgets them, it just does not pretend they are
    * still standing here). Partnership time gates reset to
    * today so a resumed session behaves sanely. */
-  restore(save:SocietySave,aliveIds:Set<number>,day:number):void {
+  restore(save:SocietySave,aliveIds:Set<number>,day:number,notify?:SocietyNotify):void {
     this.nextFamily=save.nextFamily;
     this.families=new Map(save.families.map(f=>[f.id,{...f,parents:[...f.parents],members:f.members.filter(m=>aliveIds.has(m.id)).map(m=>({...m}))}]));
     for(const [id,f] of [...this.families]) {
@@ -417,6 +547,25 @@ export class Society {
       if(!aliveIds.has(a)||!aliveIds.has(b))continue;
       this.partnerships.set(key,{...pair,formedDay:day,lastBirthDay:day});
       this.partnered.add(a);this.partnered.add(b);
+    }
+    // Courtships and pregnancies come back too (Breeding):
+    // the people flags replay through notify, so a mother
+    // still shows pregnant and a courting pair still seeks
+    // each other after a reload. Saves written before
+    // breeding have neither field — both default empty.
+    this.courtships=new Map();
+    this.courting=new Set();
+    for(const c of save.courtships??[]) {
+      if(!aliveIds.has(c.a)||!aliveIds.has(c.b))continue;
+      this.courtships.set(this.pairKey(c.a,c.b),{...c});
+      this.courting.add(c.a);this.courting.add(c.b);
+      notify?.courtshipStart?.(c.a,c.b,c.startedDay);
+    }
+    this.pregnancies=new Map();
+    for(const p of save.pregnancies??[]) {
+      if(!aliveIds.has(p.motherId)||!aliveIds.has(p.fatherId))continue;
+      this.pregnancies.set(p.motherId,{...p});
+      notify?.pregnancyStart?.(p.motherId,p.dueDay,p.conceivedDay);
     }
     for(const f of this.families.values()) {
       if([...this.partnerships.values()].some(p=>p.familyId===f.id))f.lastBirthDay=day;

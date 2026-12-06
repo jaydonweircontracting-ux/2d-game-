@@ -73,7 +73,7 @@ import { GroundCache } from './ground';
 import { windAt, swayAt } from './wind';
 import { Names } from './names';
 import type { Wind, SwayKind } from './wind';
-import { People } from './people';
+import { People, lifeScaleFor } from './people';
 import type { PersonState, Race, LifeRecord } from './people';
 import {
   shipRoutes,
@@ -87,10 +87,10 @@ import {
 import type { ShipRoute, Bridge } from './valdrin';
 import { Civilization } from './civilization';
 import { SocialHistory } from './social';
-import { Society } from './society';
-import type { SocietyCitizen, SocietySave } from './society';
+import { Society, COURTSHIP_DAYS, PREGNANCY_DAYS } from './society';
+import type { SocietyCitizen, SocietySave, SocietyNotify } from './society';
 import { Disasters, scheduleForDay, disasterWindDir } from './disasters';
-import { Wildlife, ANIMAL_SPECIES } from './animals';
+import { Wildlife, ANIMAL_SPECIES, gestationDays, animalScale } from './animals';
 import type { AnimalSpecies } from './animals';
 import type { DisasterEnv, DisasterKind, StormCell } from './disasters';
 
@@ -183,6 +183,16 @@ const civilization = new Civilization();
 let socialHistory = new SocialHistory();
 let society = new Society(world.seed);
 let civilizationDay = -1;
+// Breeding write-back: Society decides courtships and
+// pregnancies; People renders and moves the people
+// involved. One object, used by the daily update and by
+// save restore (a reloaded pregnancy still shows).
+const societyNotify: SocietyNotify = {
+  courtshipStart: (a, b, day) => { people.setCourtship(a, b, day); },
+  courtshipEnd: (a, b) => { people.clearCourtship(a, b); },
+  pregnancyStart: (motherId, dueDay, conceivedDay) => { people.setPregnancy(motherId, dueDay, conceivedDay); },
+  pregnancyEnd: (motherId) => { people.clearPregnancy(motherId); },
+};
 
 // — Disasters: rain, tornadoes, volcanoes, tsunamis, fires,
 // mudslides and quakes, on a deterministic schedule from the
@@ -513,7 +523,7 @@ function saveSocietyState(): void {
 function restoreSocietyState(data: { seed: number; day: number; society: SocietySave; lives: LifeRecord[] }): boolean {
   if (!data || data.seed !== world.seed || !data.society || !Array.isArray(data.lives)) return false;
   people.restoreLives(data.lives);
-  society.restore(data.society, new Set(people.peopleList().map((p) => p.id)), day);
+  society.restore(data.society, new Set(people.peopleList().map((p) => p.id)), day, societyNotify);
   return true;
 }
 function loadSocietyState(): boolean {
@@ -959,7 +969,7 @@ interface DrawFigure {
   granary: boolean;
   /** Drawn mirrored when true (hut sprite is asymmetric). */
   flip: boolean;
-  person: { facingX: number; tunic: string; bob: number; ageDays: number; race: Race } | null;
+  person: { facingX: number; tunic: string; bob: number; ageDays: number; race: Race; pregnant: boolean } | null;
   /** A campfire: drawn procedurally (stone ring, logs, a
    * flickering flame) so it can animate with the clock. */
   fire: { id: number; lit: boolean; fuel: number } | null;
@@ -998,8 +1008,10 @@ interface DrawFigure {
 /** One person, drawn as a ~10px blocky figure (single-colour
  * tunic, like the video's people), feet at (baseX, baseY).
  * Elves (Valdrin V2) read taller and slimmer, with paler skin. */
-function drawPersonFigure(baseX: number, baseY: number, person: { facingX: number; tunic: string; bob: number; ageDays: number; race: Race }, zoom: number): void {
-  const lifeScale = person.ageDays < 16 * 120 ? 0.62 : person.ageDays < 21 * 120 ? 0.84 : 1;
+function drawPersonFigure(baseX: number, baseY: number, person: { facingX: number; tunic: string; bob: number; ageDays: number; race: Race; pregnant: boolean }, zoom: number): void {
+  // Babies start small and grow smoothly to adult size
+  // (Breeding: lifeScaleFor, one source of truth).
+  const lifeScale = lifeScaleFor(person.ageDays);
   const elf = person.race === 'elf';
   const z = zoom * lifeScale * (elf ? 1.18 : 1);
   const w = elf ? 0.8 : 1;
@@ -1016,6 +1028,12 @@ function drawPersonFigure(baseX: number, baseY: number, person: { facingX: numbe
   gameCtx.fillRect(baseX - 3 * z * w, baseY - 10 * z, 6 * z * w, 6 * z);
   gameCtx.fillRect(baseX - 4 * z * w, baseY - 9 * z, z * w, 4 * z);
   gameCtx.fillRect(baseX + 3 * z * w, baseY - 9 * z, z * w, 4 * z);
+  // Pregnancy (Breeding): a rounder midsection on the
+  // facing side, so a pregnant mother reads as pregnant.
+  if (person.pregnant) {
+    gameCtx.fillStyle = person.tunic;
+    gameCtx.fillRect(baseX - 3.5 * z * w, baseY - 8 * z, 7 * z * w, 4 * z);
+  }
   // Head: skin, dark hair on top, shifted a pixel toward the
   // facing direction. Elves are paler.
   const hx = baseX + person.facingX * z;
@@ -1771,7 +1789,7 @@ function drawMain(): void {
     }
     for (const r of people.renderList()) {
       if (r.x < x0 - 1 || r.x > x1 + 1 || r.y < y0 - 1 || r.y > y1 + 1) continue;
-      figures.push({ baseX: ox + (r.x + 0.5) * s, baseY: oy + (r.y + 1) * s, hut: false, granary: false, flip: false, person: { facingX: r.facingX, tunic: r.tunic, bob: r.bob, ageDays: r.ageDays, race: r.race }, fire: null, furnace: null, sturdy: false, shadowRx: 4 });
+      figures.push({ baseX: ox + (r.x + 0.5) * s, baseY: oy + (r.y + 1) * s, hut: false, granary: false, flip: false, person: { facingX: r.facingX, tunic: r.tunic, bob: r.bob, ageDays: r.ageDays, race: r.race, pregnant: r.pregnant }, fire: null, furnace: null, sturdy: false, shadowRx: 4 });
     }
   }
 
@@ -2137,7 +2155,12 @@ function drawMain(): void {
       const info = ANIMAL_SPECIES[a.species];
       const ax = ox + (a.x + 0.5) * s;
       const ay = oy + (a.y + 0.72) * s;
-      const r = Math.max(1.1, info.size * 4.2 * zoom);
+      // Young animals render smaller and grow to adult size
+      // (Breeding: animalScale); a pregnant female is
+      // visibly rounder.
+      const growScale = animalScale(a.age, info.maturity);
+      const pregScale = a.pregnant ? 1.18 : 1;
+      const r = Math.max(1.1, info.size * 4.2 * zoom * growScale * pregScale);
       gameCtx.save();
       gameCtx.translate(ax, ay);
       gameCtx.fillStyle = info.color;
@@ -3611,7 +3634,13 @@ function showPersonCard(id: number): void {
   const lifeStage = ageYears < 2 ? 'infant' : ageYears < 13 ? 'child' : ageYears < 18 ? 'teenager' : ageYears < 60 ? 'adult' : 'elder';
   const family = society.familyOf(id);
   const parentNames = people.peopleList().filter(p => p.id === d.motherId || p.id === d.fatherId).map(p => `${p.name} ${p.surname}`);
-  personStateEl.textContent = `👤 ${ageYears}-year-old ${lifeStage} · ${d.sex} · ${d.race} · 👪 ${family?.name ?? 'No family record'}${parentNames.length ? ` · Parents: ${parentNames.join(' & ')}` : ''} · 🏡 ${d.siteName ?? `Site ${d.site + 1}`} · 🪵 ${d.carried} wood · 🍎 ${d.food} food · 🌾 ${d.grain} grain · 🍞 ${d.bread} bread · 🌱 ${d.seeds.wheat + d.seeds.barley} seeds · 🔧 ${toolName} · ⛏️ ${pickName} · ⚔️ ${weaponName} · 🛡️ ${armourName}${d.stone > 0 ? ` · 🪨 ${d.stone} stone` : ''}${oreBits ? ` · ⛏️ ${oreBits}` : ''}`;
+  // Breeding: courtship and pregnancy read on the card —
+  // who they are courting (and since when), and when the
+  // child is due.
+  const partnerName = d.courtship ? (people.peopleList().find(p => p.id === d.courtship!.partnerId)?.name ?? 'someone') : null;
+  const courtshipBit = d.courtship ? ` · 💕 Courting ${partnerName} since Day ${d.courtship.startedDay}` : '';
+  const pregnancyBit = d.pregnant ? ` · 🤰 Pregnant, due Day ${d.pregnant.dueDay}` : '';
+  personStateEl.textContent = `👤 ${ageYears}-year-old ${lifeStage} · ${d.sex} · ${d.race} · 👪 ${family?.name ?? 'No family record'}${parentNames.length ? ` · Parents: ${parentNames.join(' & ')}` : ''}${courtshipBit}${pregnancyBit} · 🏡 ${d.siteName ?? `Site ${d.site + 1}`} · 🪵 ${d.carried} wood · 🍎 ${d.food} food · 🌾 ${d.grain} grain · 🍞 ${d.bread} bread · 🌱 ${d.seeds.wheat + d.seeds.barley} seeds · 🔧 ${toolName} · ⛏️ ${pickName} · ⚔️ ${weaponName} · 🛡️ ${armourName}${d.stone > 0 ? ` · 🪨 ${d.stone} stone` : ''}${oreBits ? ` · ⛏️ ${oreBits}` : ''}`;
   const n = d.needs;
   personNeedsEl.textContent =
     `🍗 ${Math.round(n.hunger)} · 💧 ${Math.round(n.thirst)} · ⚡ ${Math.round(n.energy)} · 🌡️ ${Math.round(n.warmth)} · ❤️ ${Math.round(n.health)}`;
@@ -3881,7 +3910,7 @@ function frameBody(now: number): void {
       const health=Math.max(0,citizen.needs.health-damage);
       people.setPersonNeeds(id,{health});
       return health<=0?'fallen':'wounded';
-    });
+    }, societyNotify);
     // Equip only actual levy members, consuming carried materials or
     // ingots from their settlement's metal store; no gear is spawned.
     const militaryState=society.snapshot();
@@ -4002,6 +4031,20 @@ function advanceDays(n: number): void {
   wildlife.advanceToDay(day);
   disasters.update(day, minutesOfDay);
   updateClockText();
+}
+
+/** The live citizens in Society's shape (Breeding hooks):
+ * the same mapping the daily frame loop uses. */
+function societyCitizensNow(): SocietyCitizen[] {
+  return people.peopleList().map((p) => {
+    const detail = people.personDetail(p.id);
+    const traits = detail?.traits ?? { ambition:50, cooperation:50, sociability:50, intelligence:50, memory:50 };
+    return { id:p.id,name:p.name,site:p.site,x:p.x,y:p.y,ageDays:p.ageDays,sex:p.sex,motherId:p.motherId,fatherId:p.fatherId,
+      state:p.state,needs:p.needs,race:p.race,surname:p.surname,traits:{ambition:traits.ambition,cooperation:traits.cooperation,sociability:traits.sociability,intelligence:traits.intelligence,memory:traits.memory},
+      knowledge:(detail?.knowledge??[]).map(k=>({id:k.id,level:k.level})),tool:detail?.tool,
+      weapon:detail?.weapon,armor:detail?.armor,rations:p.food+p.bread,
+      skills:(detail?.skills??[]).map(s=>({id:s.id,level:s.level})) };
+  });
 }
 
 // — Test hooks (window.__lr). The probe drives the world through
@@ -4319,7 +4362,18 @@ function advanceDays(n: number): void {
   spawnAnimal: (species: AnimalSpecies, x: number, y: number) => wildlife.spawn(species, x, y),
   healAnimalAt: (x: number, y: number) => wildlife.healAt(x, y),
   setWildlifeVisible: (on: boolean) => { wildlifeVisible = on; },
-  animalSpecies: () => Object.entries(ANIMAL_SPECIES).map(([id, info]) => ({ id, ...info })),
+  animalSpecies: () => Object.entries(ANIMAL_SPECIES).map(([id, info]) => ({ id, ...info, gestation: gestationDays(id as AnimalSpecies) })),
+  // — Breeding: courtship, pregnancy, birth, genetics. —
+  courtshipDays: () => COURTSHIP_DAYS,
+  pregnancyDays: () => PREGNANCY_DAYS,
+  forceCourtship: (aId: number, bId: number): boolean => society.forceCourtship(aId, bId, day, societyCitizensNow(), societyNotify),
+  forcePregnancy: (motherId: number, fatherId: number) => society.forcePregnancy(motherId, fatherId, day, societyCitizensNow(), societyNotify),
+  birthChild: (motherId: number, fatherId: number) => people.birthChild(motherId, fatherId, day),
+  personScale: (ageDays: number): number => lifeScaleFor(ageDays),
+  animalScale: (age: number, maturity: number): number => animalScale(age, maturity),
+  animalGestation: (species: AnimalSpecies): number => gestationDays(species),
+  forceAnimalPregnant: (id: number) => wildlife.forcePregnant(id),
+  teleportAnimal: (id: number, x: number, y: number): boolean => wildlife.teleportAnimal(id, x, y),
   people: () => people.peopleList(),
   huts: () => people.hutsList(),
   peopleSites: () => people.siteList(),

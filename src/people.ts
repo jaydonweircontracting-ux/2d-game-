@@ -158,6 +158,19 @@ export const SKILL_AFFINITY: Record<Race, Partial<Record<SkillId, number>>> = {
   human: { farming: 1.5, cooking: 1.5, toolmaking: 1.25, smithing: 1.25 },
 };
 
+/** Render scale by age (Breeding): babies start small
+ * and grow smoothly — 0.36 at birth, 0.42 at age 2,
+ * 0.62 at 16, 0.84 at 21, full size as an adult.
+ * Exported so the probe and seed tests read the same
+ * numbers the renderer uses. */
+export function lifeScaleFor(ageDays: number): number {
+  const ageYears = ageDays / 120;
+  if (ageYears < 2) return 0.36 + 0.03 * ageYears;
+  if (ageYears < 16) return 0.42 + 0.20 * ((ageYears - 2) / 14);
+  if (ageYears < 21) return 0.62 + 0.22 * ((ageYears - 16) / 5);
+  return 1;
+}
+
 /** One person's life, kept forever — the chronicle never
  * forgets a life, even after the person is gone. */
 export interface LifeRecord {
@@ -200,6 +213,21 @@ export interface Person {
   surname: string;
   /** Race (Valdrin V2): 'human' or 'elf'. */
   race: Race;
+  /** Race alleles (Breeding): one race gene from each
+   * parent. A founder carries two copies of their own
+   * race; a mixed-race child carries one of each, and
+   * can pass either on — so elf ancestry can skip a
+   * generation and reappear in a grandchild. */
+  raceAlleles: [Race, Race];
+  /** Courtship (Breeding): the id of the partner this
+   * person is courting, or null; courtshipDay is the day
+   * it started. Set by Society through setCourtship. */
+  courting: number | null;
+  courtshipDay: number;
+  /** Pregnancy (Breeding): the day the child is due and
+   * the day it was conceived, or null. Set by Society
+   * through setPregnancy; cleared when the child is born. */
+  pregnant: { dueDay: number; conceivedDay: number } | null;
   ageDays: number;
   lifespanDays: number;
   sex: 'female' | 'male';
@@ -581,6 +609,10 @@ export class People {
       name,
       surname: name,
       race,
+      raceAlleles: [race, race],
+      courting: null,
+      courtshipDay: 0,
+      pregnant: null,
       ageDays: (18 + Math.floor(mulberry32(this.seed ^ (id * 7919 + 11))() * 24)) * 120,
       lifespanDays: (70 + Math.floor(mulberry32(this.seed ^ (id * 104729 + 19))() * 21)) * 120 * RACE_LIFESPAN[race],
       sex: mulberry32(this.seed ^ (id * 65537 + 31))() < 0.5 ? 'female' : 'male',
@@ -676,11 +708,30 @@ export class People {
     const child = this.spawnPerson({ x: mother.homeX, y: mother.homeY }, mother.site);
     if (!child) return null;
     child.ageDays = 0;
-    // Race (Valdrin V2): same-race parents pass their race
-    // on; a mixed-race child takes one parent's race,
-    // deterministically by child id.
-    child.race = mother.race === father.race ? mother.race
-      : (mulberry32(this.seed ^ (child.id * 97531 + 53))() < 0.5 ? mother.race : father.race);
+    // Race (Breeding): a real genetic roll from BOTH
+    // parents. Each parent passes one of their two race
+    // alleles; the child carries both. Same-race alleles
+    // give that race; mixed alleles give a deterministic
+    // 50/50 roll for which one shows — so a mixed-race
+    // child of a human and an elf can be either, and can
+    // pass elf ancestry on to their own children. A small
+    // mutation (3%) flips one allele, so a surprise race
+    // can appear rarely. Deterministic per seed + child id.
+    const pickAllele = (parent: Person, salt: number): Race => {
+      const alleles = parent.raceAlleles;
+      return mulberry32(this.seed ^ (child.id * 97531 + salt))() < 0.5 ? alleles[0] : alleles[1];
+    };
+    let alleleA = pickAllele(mother, 53);
+    let alleleB = pickAllele(father, 541);
+    if (mulberry32(this.seed ^ (child.id * 104729 + 77))() < 0.03) {
+      if (mulberry32(this.seed ^ (child.id * 7919 + 101))() < 0.5) alleleA = alleleA === 'elf' ? 'human' : 'elf';
+      else alleleB = alleleB === 'elf' ? 'human' : 'elf';
+    }
+    child.raceAlleles = [alleleA, alleleB];
+    child.race = alleleA === alleleB ? alleleA
+      : (mulberry32(this.seed ^ (child.id * 97531 + 1049))() < 0.5 ? mother.race : father.race);
+    // The birth ends the mother's pregnancy.
+    mother.pregnant = null;
     // Lifespan: average the parents' human-equivalent
     // lifespans, mutate, then scale to the child's race and
     // clamp to that race's band (humans 60–100 years, elves
@@ -981,10 +1032,12 @@ export class People {
 
   /** Game-minutes between steps for this person: a metal
    * axe chops faster, so a chopping step is shorter.
-   * (Other states walk at the person's own pace.) */
+   * (Other states walk at the person's own pace.) A mother
+   * in the last month of pregnancy moves slower. */
   private stepInterval(p: Person): number {
     let mul = p.speed;
     if (p.state === 'chop') mul *= CHOP_SPEED[p.tool];
+    if (p.pregnant && this.lastDay >= p.pregnant.dueDay - 30) mul *= 0.55;
     return STEP_MINUTES / (this.speedMul * mul);
   }
 
@@ -1376,6 +1429,13 @@ export class People {
       this.goRest(p);
       return;
     }
+    // Breeding: a mother in the last month of pregnancy
+    // stays close to home instead of wandering off to work.
+    if (p.pregnant && this.lastDay >= p.pregnant.dueDay - 30
+      && Math.max(Math.abs(p.x - p.homeX), Math.abs(p.y - p.homeY)) > 6) {
+      this.goHome(p);
+      return;
+    }
     // Military orders never outrank survival needs. Once those are
     // handled, the citizen returns to their assigned garrison post.
     if (p.militaryPost) {
@@ -1469,6 +1529,33 @@ export class People {
       return;
     }
     // Live: drift off, or stand and watch the site.
+    // Breeding: a courting person spends time with their
+    // partner when nothing else is pressing — walk to them
+    // when apart, stand beside them when close. Work still
+    // wins most decisions (the pull only fires here, after
+    // every need and job above has had its say).
+    if (p.courting !== null) {
+      const partner = this.people.find((q) => q.id === p.courting);
+      if (partner && partner.site === p.site) {
+        const d = Math.max(Math.abs(partner.x - p.x), Math.abs(partner.y - p.y));
+        if (d > 2 && this.rng() < 0.6) {
+          const dest = this.nearWalkable(partner.x, partner.y, 1) ?? { x: partner.x, y: partner.y };
+          const path = this.findPath({ x: p.x, y: p.y }, dest);
+          if (path) {
+            p.target = dest;
+            p.path = path;
+            p.pathI = 0;
+            p.state = 'walk';
+            if (path.length === 0) { p.state = 'idle'; p.wait = 4; }
+            return;
+          }
+        } else if (d <= 2) {
+          p.state = 'idle';
+          p.wait = 4;
+          return;
+        }
+      }
+    }
     if (this.rng() < 0.45) {
       if (!this.wander(p)) {
         p.state = 'idle';
@@ -3436,8 +3523,8 @@ export class People {
   /** Render list: the gliding render positions (rx/ry) for
    * the live pass, y-sorted by the caller like the plants.
    * bob drives the continuous leg swing. */
-  renderList(): Array<{ id: number; x: number; y: number; facingX: number; tunic: string; name: string; state: PersonState; bob: number; ageDays: number; sex: 'female' | 'male'; race: Race }> {
-    const out: Array<{ id: number; x: number; y: number; facingX: number; tunic: string; name: string; state: PersonState; bob: number; ageDays: number; sex: 'female' | 'male'; race: Race }> = [];
+  renderList(): Array<{ id: number; x: number; y: number; facingX: number; tunic: string; name: string; state: PersonState; bob: number; ageDays: number; sex: 'female' | 'male'; race: Race; pregnant: boolean }> {
+    const out: Array<{ id: number; x: number; y: number; facingX: number; tunic: string; name: string; state: PersonState; bob: number; ageDays: number; sex: 'female' | 'male'; race: Race; pregnant: boolean }> = [];
     for (const p of this.people) {
       out.push({
         id: p.id,
@@ -3451,6 +3538,7 @@ export class People {
         ageDays: p.ageDays,
         sex: p.sex,
         race: p.race,
+        pregnant: p.pregnant !== null,
       });
     }
     return out;
@@ -3664,6 +3752,12 @@ export class People {
     siteName: string | null;
     /** Place-names this person knows. */
     placesKnown: Array<{ key: string; name: string }>;
+    /** Race alleles (Breeding): one from each parent. */
+    raceAlleles: [Race, Race];
+    /** Courtship (Breeding): partner id + the day it started, or null. */
+    courtship: { partnerId: number; startedDay: number } | null;
+    /** Pregnancy (Breeding): due day + conception day, or null. */
+    pregnant: { dueDay: number; conceivedDay: number } | null;
   } | null {
     const p = this.people.find((q) => q.id === id);
     if (!p) return null;
@@ -3712,6 +3806,9 @@ export class People {
       cookedMeals: p.cookedMeals,
       siteName: this.names?.siteName(p.site) ?? null,
       placesKnown: this.names ? this.names.knownPlaces(p.id) : [],
+      raceAlleles: [...p.raceAlleles],
+      courtship: p.courting !== null ? { partnerId: p.courting, startedDay: p.courtshipDay } : null,
+      pregnant: p.pregnant ? { ...p.pregnant } : null,
     };
   }
 
@@ -3755,6 +3852,46 @@ export class People {
     const p = this.people.find((q) => q.id === id);
     if (!p) return false;
     Object.assign(p.traits, patch);
+    return true;
+  }
+
+  /** Courtship (Breeding): mark two people as courting.
+   * Called by Society when a courtship starts, and by the
+   * probe to set one up. Both directions are recorded so
+   * each partner walks to the other. */
+  setCourtship(aId: number, bId: number, day: number): boolean {
+    const a = this.people.find((q) => q.id === aId);
+    const b = this.people.find((q) => q.id === bId);
+    if (!a || !b) return false;
+    a.courting = bId; a.courtshipDay = day;
+    b.courting = aId; b.courtshipDay = day;
+    return true;
+  }
+
+  /** Courtship (Breeding): clear a courtship for both partners. */
+  clearCourtship(aId: number, bId: number): boolean {
+    const a = this.people.find((q) => q.id === aId);
+    const b = this.people.find((q) => q.id === bId);
+    if (a && a.courting === bId) { a.courting = null; a.courtshipDay = 0; }
+    if (b && b.courting === aId) { b.courting = null; b.courtshipDay = 0; }
+    return !!(a || b);
+  }
+
+  /** Pregnancy (Breeding): mark a mother pregnant until
+   * the due day. Called by Society at conception. */
+  setPregnancy(motherId: number, dueDay: number, conceivedDay: number): boolean {
+    const m = this.people.find((q) => q.id === motherId);
+    if (!m || m.sex !== 'female') return false;
+    m.pregnant = { dueDay, conceivedDay };
+    return true;
+  }
+
+  /** Pregnancy (Breeding): clear a pregnancy (birth, or the
+   * mother is gone). */
+  clearPregnancy(motherId: number): boolean {
+    const m = this.people.find((q) => q.id === motherId);
+    if (!m) return false;
+    m.pregnant = null;
     return true;
   }
 

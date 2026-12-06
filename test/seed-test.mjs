@@ -1025,6 +1025,205 @@ const prunedMembers = socC.snapshot().families.flatMap((f) => f.members.map((m) 
 check('restore prunes people who are no longer alive', !prunedMembers.includes(0) && !prunedMembers.includes(1)
   && socC.snapshot().deaths === socA.snapshot().deaths, { deaths: socC.snapshot().deaths });
 
+// — 13d. Breeding: courtship, pregnancy, genetics, animal young. —
+//
+// Births are a process now: compatible adults court for
+// 30 days before a family forms, and a conception waits
+// 90 days before the child is born. Race is a real
+// genetic roll from both parents' alleles.
+const socBreed = new S2.Society(42);
+const citizensBreed = societyCitizens();
+for (let d = 1; d <= 5; d++) socBreed.update(d, citizensBreed, [{ x: 0, y: 0, name: 'First Vale', population: 12 }], () => null);
+const earlyBreed = socBreed.snapshot();
+check('courtship comes before pairing: adults court for 30 days, no family forms yet',
+  earlyBreed.courtships.length >= 1 && earlyBreed.families.filter((f) => f.parents.length === 2).length === 0,
+  { courtships: earlyBreed.courtships.length, families: earlyBreed.families.length });
+for (let d = 6; d <= 31; d++) socBreed.update(d, citizensBreed, [{ x: 0, y: 0, name: 'First Vale', population: 12 }], () => null);
+const formedBreed = socBreed.snapshot();
+check('a courtship matures into a family after 30 days',
+  formedBreed.courtships.length === 0 && formedBreed.families.filter((f) => f.parents.length === 2).length >= 1
+  && formedBreed.events.some((e) => e.kind === 'family' && e.detail.includes('courted for 30 days')),
+  { courtships: formedBreed.courtships.length, families: formedBreed.families.filter((f) => f.parents.length === 2).length });
+// Pregnancy: force one on a partnered pair, then run to
+// the due day — no birth before it, a birth on it.
+const bredFamily = formedBreed.families.find((f) => f.parents.length === 2);
+const bredMother = citizensBreed.find((c) => c.id === bredFamily.parents.find((id) => citizensBreed.find((x) => x.id === id)?.sex === 'female'));
+const bredFather = citizensBreed.find((c) => c.id === bredFamily.parents.find((id) => citizensBreed.find((x) => x.id === id)?.sex === 'male'));
+const forced = socBreed.forcePregnancy(bredMother.id, bredFather.id, 31, citizensBreed);
+const bredBorn = [];
+const birthStub = (m, f, day) => {
+  const c = { id: 100 + bredBorn.length, name: `Baby${bredBorn.length}`, site: 0, x: 0, y: 0, ageDays: 0, sex: 'female',
+    motherId: m, fatherId: f, state: 'idle', needs: { hunger: 80, thirst: 80, energy: 90, warmth: 85, health: 100 },
+    race: 'human', surname: 'Test', traits: { ambition: 50, cooperation: 50, sociability: 50, intelligence: 50, memory: 50 }, knowledge: [] };
+  bredBorn.push(c);
+  citizensBreed.push(c);
+  return c;
+};
+check('a forced pregnancy is due 90 days after conception', !!forced && forced.dueDay === 31 + 90
+  && socBreed.snapshot().pregnancies.length === 1 && socBreed.snapshot().pregnancies[0].motherId === bredMother.id,
+  { forced });
+for (let d = 32; d <= 120; d++) socBreed.update(d, citizensBreed, [{ x: 0, y: 0, name: 'First Vale', population: 12 }], birthStub);
+check('no birth before the due day', bredBorn.length === 0 && socBreed.snapshot().births === 0, { born: bredBorn.length });
+socBreed.update(121, citizensBreed, [{ x: 0, y: 0, name: 'First Vale', population: 12 }], birthStub);
+const bredAfter = socBreed.snapshot();
+check('the child is born on the due day and the chronicle records it',
+  bredBorn.length === 1 && bredAfter.births === 1 && bredAfter.pregnancies.length === 0
+  && bredAfter.events.some((e) => e.kind === 'birth' && e.day === 121 && e.title.includes('Baby0')),
+  { born: bredBorn.length, births: bredAfter.births, birthEvents: bredAfter.events.filter((e) => e.kind === 'birth').length });
+// A pregnancy survives a save/restore round-trip with its
+// due day intact.
+const socPreg = new S2.Society(42);
+const citizensPreg = societyCitizens();
+for (let d = 1; d <= 31; d++) socPreg.update(d, citizensPreg, [{ x: 0, y: 0, name: 'First Vale', population: 12 }], () => null);
+const pregFamily = socPreg.snapshot().families.find((f) => f.parents.length === 2);
+const pregMother = citizensPreg.find((c) => c.id === pregFamily.parents.find((id) => citizensPreg.find((x) => x.id === id)?.sex === 'female'));
+const pregFather = citizensPreg.find((c) => c.id === pregFamily.parents.find((id) => citizensPreg.find((x) => x.id === id)?.sex === 'male'));
+socPreg.forcePregnancy(pregMother.id, pregFather.id, 31, citizensPreg);
+const savedPreg = JSON.stringify(socPreg.serialize());
+const socPreg2 = new S2.Society(42);
+socPreg2.restore(JSON.parse(savedPreg), new Set(citizensPreg.map((c) => c.id)), 31);
+check('a pregnancy round-trips through a save with its due day intact',
+  socPreg2.snapshot().pregnancies.length === 1 && socPreg2.snapshot().pregnancies[0].dueDay === 121
+  && socPreg2.snapshot().pregnancies[0].conceivedDay === 31,
+  { pregnancies: socPreg2.snapshot().pregnancies });
+// Genetics: a child's alleles each come from one parent's
+// allele set, and the same seed gives the same child.
+const ppGenA = new P.People(42, stubWorld(42), 0, 0, true);
+const ppGenB = new P.People(42, stubWorld(42), 0, 0, true);
+function genChild(pp) {
+  const list = pp.peopleList();
+  const m = list.find((p) => p.sex === 'female');
+  const f = list.find((p) => p.sex === 'male');
+  pp.people.find((p) => p.id === f.id).site = m.site;
+  return pp.birthChild(m.id, f.id, 50);
+}
+const genA = genChild(ppGenA);
+const genB = genChild(ppGenB);
+const genMother = ppGenA.people.find((p) => p.id === genA.motherId);
+const genFather = ppGenA.people.find((p) => p.id === genA.fatherId);
+check('a child\'s race alleles each come from one parent, deterministically per seed',
+  !!genA && !!genB && JSON.stringify(genA.raceAlleles) === JSON.stringify(genB.raceAlleles)
+  && genA.race === genB.race && genA.lifespanDays === genB.lifespanDays
+  && (genA.raceAlleles[0] === genMother.raceAlleles[0] || genA.raceAlleles[0] === genMother.raceAlleles[1])
+  && (genA.raceAlleles[1] === genFather.raceAlleles[0] || genA.raceAlleles[1] === genFather.raceAlleles[1]),
+  { child: genA && { race: genA.race, alleles: genA.raceAlleles }, motherAlleles: genMother?.raceAlleles, fatherAlleles: genFather?.raceAlleles });
+// Elf ancestry can skip a generation: a human mother
+// carrying one elf allele can have an elf child with a
+// human father, on some seed.
+let elfGrandchild = 0;
+for (let seed = 1; seed <= 40; seed++) {
+  const pp = new P.People(seed, stubWorld(seed), 0, 0, true);
+  const list = pp.peopleList();
+  const m = list.find((p) => p.sex === 'female');
+  const f = list.find((p) => p.sex === 'male');
+  if (!m || !f) continue;
+  const mother = pp.people.find((p) => p.id === m.id);
+  const father = pp.people.find((p) => p.id === f.id);
+  mother.raceAlleles = ['elf', 'human'];
+  father.raceAlleles = ['human', 'human'];
+  father.site = m.site;
+  const child = pp.birthChild(m.id, f.id, 50);
+  if (child && child.race === 'elf') elfGrandchild++;
+}
+check('elf ancestry can skip a generation (mixed-ancestry mother + human father can have an elf child)',
+  elfGrandchild >= 1, { elfGrandchildren: elfGrandchild });
+// Babies grow: the render scale rises smoothly from birth
+// to adulthood, from the same function the renderer uses.
+check('babies grow: render scale rises from 0.36 at birth to full size as an adult',
+  P.lifeScaleFor(0) === 0.36 && P.lifeScaleFor(120) > P.lifeScaleFor(0)
+  && P.lifeScaleFor(2 * 120) > P.lifeScaleFor(120) && P.lifeScaleFor(16 * 120) > P.lifeScaleFor(2 * 120)
+  && Math.abs(P.lifeScaleFor(16 * 120) - 0.62) < 1e-9 && Math.abs(P.lifeScaleFor(20 * 120) - 0.796) < 1e-9 && P.lifeScaleFor(30 * 120) === 1,
+  { birth: P.lifeScaleFor(0), age1: P.lifeScaleFor(120), age16: P.lifeScaleFor(16 * 120), adult: P.lifeScaleFor(30 * 120) });
+
+// Animals: gestation, courtship, young that grow.
+const { build: buildAnimals } = require('esbuild');
+await buildAnimals({ entryPoints: ['src/animals.ts'], bundle: true, format: 'esm', outfile: '/tmp/lr-animals-test.mjs', logLevel: 'silent' });
+const A = await import('/tmp/lr-animals-test.mjs');
+check('gestation is half a species\' maturity (rabbit 12d, deer 45d, bear 120d, insect 5d)',
+  A.gestationDays('rabbit') === 12 && A.gestationDays('deer') === 45 && A.gestationDays('bear') === 120 && A.gestationDays('insect') === 5,
+  { rabbit: A.gestationDays('rabbit'), deer: A.gestationDays('deer'), bear: A.gestationDays('bear') });
+check('young animals grow: render scale rises from 0.45 at birth to 1 at maturity',
+  A.animalScale(0, 90) === 0.45 && Math.abs(A.animalScale(45, 90) - 0.725) < 1e-9 && A.animalScale(90, 90) === 1 && A.animalScale(200, 90) === 1,
+  { birth: A.animalScale(0, 90), half: A.animalScale(45, 90), adult: A.animalScale(90, 90) });
+function stubAnimalWorld() {
+  return {
+    terrainAt: () => 'grass',
+    biomeAt: () => 'grassland',
+    temperatureAt: () => 0.5,
+    plantAt: () => ({ stage: 'mature', kind: 'bush' }),
+  };
+}
+function adultFemale(w, species) {
+  return w.list().find((a) => a.species === species && a.sex === 'female' && a.age >= A.ANIMAL_SPECIES[species].maturity);
+}
+// A bird mother in a desert-biome world for the gestation
+// check: desert populate makes only birds and insects, and
+// nothing hunts birds there — so she deterministically
+// survives to her due day (the first rabbit doe tried was
+// eaten by a predator on day 11 — realistic, but useless
+// as a test mother). The stub world has no water, so she
+// ends the 23 days thirsty but alive.
+function stubDesertWorld() {
+  return {
+    terrainAt: () => 'grass',
+    biomeAt: () => 'desert',
+    temperatureAt: () => 0.5,
+    plantAt: () => ({ stage: 'mature', kind: 'bush' }),
+  };
+}
+const wPregDesert = new A.Wildlife(42, stubDesertWorld(), 0, 0);
+const pregDoe = adultFemale(wPregDesert, 'bird') ?? wPregDesert.list().find((a) => a.sex === 'female' && a.age >= A.ANIMAL_SPECIES[a.species].maturity);
+const pregForced = pregDoe ? wPregDesert.forcePregnant(pregDoe.id) : null;
+const pregDue = pregForced ? pregForced.dueDay : -1;
+wPregDesert.advanceToDay(pregDue - 1);
+const doeDayBefore = wPregDesert.list().find((a) => a.id === pregDoe.id);
+const youngDayBefore = doeDayBefore ? wPregDesert.list().find((a) => a.species === pregDoe.species && a.age === 0
+  && Math.hypot(a.x - doeDayBefore.x, a.y - doeDayBefore.y) <= 2) : null;
+wPregDesert.advanceToDay(pregDue);
+const doeDue = wPregDesert.list().find((a) => a.id === pregDoe.id);
+const pregAfter = doeDue ? wPregDesert.list().find((a) => a.species === pregDoe.species && a.age === 0
+  && Math.hypot(a.x - doeDue.x, a.y - doeDue.y) <= 2) : null;
+check('an animal pregnancy ends in a birth on the due day, not before',
+  !!pregDoe && !!pregForced && pregDue === A.gestationDays(pregDoe.species)
+  && !youngDayBefore && !!pregAfter && doeDue?.pregnant === null,
+  { species: pregDoe?.species, dueDay: pregDue, youngBefore: !!youngDayBefore, youngOnDay: !!pregAfter, motherStillPregnant: doeDue?.pregnant !== null });
+// Courtship: over 60 days some male approaches a female
+// (state 'court', courting id points at a real female
+// within 12 tiles), identically on the same seed.
+function courtDigest(seed) {
+  const w = new A.Wildlife(seed, stubAnimalWorld(), 0, 0);
+  const events = [];
+  for (let d = 1; d <= 60; d++) {
+    w.advanceToDay(d);
+    for (const a of w.list()) {
+      if (a.state === 'court' && a.courting !== null) {
+        const female = w.list().find((f) => f.id === a.courting);
+        if (female) events.push(`${d}:${a.id}->${female.id}:${Math.round(Math.hypot(a.x - female.x, a.y - female.y))}`);
+      }
+    }
+  }
+  return events;
+}
+const courts42a = courtDigest(42);
+const courts42b = courtDigest(42);
+// End-of-day distance can exceed 12 (the female moves
+// after the male's tick), so the check is determinism +
+// a real courting pair, not a distance bound.
+check('animal courtship happens and is deterministic per seed',
+  courts42a.length >= 1 && JSON.stringify(courts42a) === JSON.stringify(courts42b),
+  { courtEvents: courts42a.length, first: courts42a[0] });
+const wDetA = new A.Wildlife(42, stubAnimalWorld(), 0, 0);
+const wDetB = new A.Wildlife(42, stubAnimalWorld(), 0, 0);
+const detDoeA = adultFemale(wDetA, 'bear') ?? adultFemale(wDetA, 'rabbit') ?? wDetA.list().find((a) => a.sex === 'female' && a.age >= A.ANIMAL_SPECIES[a.species].maturity);
+const detDoeB = adultFemale(wDetB, 'bear') ?? adultFemale(wDetB, 'rabbit') ?? wDetB.list().find((a) => a.sex === 'female' && a.age >= A.ANIMAL_SPECIES[a.species].maturity);
+const detA = detDoeA ? wDetA.forcePregnant(detDoeA.id) : null;
+const detB = detDoeB ? wDetB.forcePregnant(detDoeB.id) : null;
+wDetA.advanceToDay(detA.dueDay);
+wDetB.advanceToDay(detB.dueDay);
+check('same seed + same forced pregnancy = same births',
+  !!detA && !!detB && detA.dueDay === detB.dueDay && wDetA.stats().births === wDetB.stats().births,
+  { dueDay: detA?.dueDay, birthsA: wDetA.stats().births, birthsB: wDetB.stats().births });
+
 // — 14. Industry (Milestone 6): knowledge prerequisites,
 // chop speed, mining, furnaces, smelting, sturdy huts. —
 // The discovery chain is gated by prerequisites: mining

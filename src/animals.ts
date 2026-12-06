@@ -6,7 +6,7 @@ import { hash2 } from './world';
 
 export type AnimalSpecies = 'rabbit' | 'deer' | 'boar' | 'fox' | 'wolf' | 'bear' | 'bird' | 'fish' | 'insect';
 export type AnimalDiet = 'herbivore' | 'omnivore' | 'carnivore';
-export type AnimalState = 'forage' | 'drink' | 'flee' | 'hunt' | 'rest' | 'migrate' | 'dead';
+export type AnimalState = 'forage' | 'drink' | 'flee' | 'hunt' | 'rest' | 'migrate' | 'dead' | 'court';
 
 export interface Animal {
   id: number;
@@ -23,6 +23,13 @@ export interface Animal {
   mateCooldown: number;
   alive: boolean;
   deadAt?: number;
+  /** Pregnancy (Breeding): the day the young is born and
+   * the father's id, or null. Mating starts it; the
+   * offspring appears on the due day, not the same day. */
+  pregnant: { dueDay: number; fatherId: number } | null;
+  /** Courtship (Breeding): the female id this male is
+   * approaching, or null. */
+  courting: number | null;
 }
 
 export interface AnimalWorld {
@@ -66,6 +73,23 @@ export interface WildlifeStats {
   deaths: number;
   predation: number;
   starvation: number;
+  /** Females currently carrying young (Breeding). */
+  pregnant: number;
+}
+
+/** Gestation in days (Breeding): about half the species'
+ * maturity — a rabbit carries for 12 days, a deer for 45,
+ * a bear for 120. Minimum 5 days so even insects gestate. */
+export function gestationDays(species: AnimalSpecies): number {
+  return Math.max(5, Math.round(ANIMAL_SPECIES[species].maturity * 0.5));
+}
+
+/** Render scale by age (Breeding): young animals start at
+ * 45% of adult size and grow to full size at maturity.
+ * Exported so the renderer and tests read the same number. */
+export function animalScale(age: number, maturity: number): number {
+  if (age >= maturity) return 1;
+  return 0.45 + 0.55 * (age / maturity);
 }
 
 export class Wildlife {
@@ -98,6 +122,7 @@ export class Wildlife {
       health: 100, energy: 70 + this.random(id, 3) * 30,
       sex: this.random(id, 4) < 0.5 ? 'female' : 'male',
       state: 'rest', mateCooldown: 0, alive: true,
+      pregnant: null, courting: null,
     };
     this.animals.set(id, a);
     return a;
@@ -195,6 +220,7 @@ export class Wildlife {
     if (a.health <= 0 || a.age > info.lifespan) { this.die(a, false, a.hunger >= 90); return; }
 
     // Predators select the closest eligible prey in their hunting radius.
+    let huntedToday = false;
     if (info.prey.length) {
       let prey: Animal | null = null, dist = 7;
       for (const other of live) {
@@ -205,17 +231,18 @@ export class Wildlife {
       if (prey && dist <= 1.5 && this.random(a.id, day, 91) < 0.72) {
         this.die(prey, true, false);
         a.hunger = clamp(a.hunger - (prey.species === 'deer' ? 65 : 42));
-        a.state = 'hunt';
+        a.state = 'hunt'; huntedToday = true;
       } else if (prey && dist < 7 && a.energy > 15) {
-        a.state = 'hunt'; this.move(a, prey.x, prey.y, day);
+        a.state = 'hunt'; huntedToday = true; this.move(a, prey.x, prey.y, day);
       }
     }
 
     // Flee from nearby predators.
+    let fledToday = false;
     if (a.alive && info.diet !== 'carnivore') {
       const threat = live.find(o => o.alive && ANIMAL_SPECIES[o.species].prey.includes(a.species) && Math.hypot(o.x-a.x,o.y-a.y) < 5);
       if (threat) {
-        a.state = 'flee';
+        a.state = 'flee'; fledToday = true;
         this.move(a, a.x + (a.x - threat.x) * 3, a.y + (a.y - threat.y) * 3, day);
       }
     }
@@ -242,13 +269,47 @@ export class Wildlife {
     }
     if (a.alive && a.energy < 20) a.state = 'rest';
 
+    // Pregnancy (Breeding): a due mother gives birth now —
+    // the young appears on the due day, not the day of
+    // mating. The mother must still be alive and healthy
+    // enough; a dead mother's pregnancy dies with her.
+    if (a.alive && a.sex === 'female' && a.pregnant && day >= a.pregnant.dueDay && this.animals.size < 600) {
+      const child = this.create(a.species, a.x + (r < 0.5 ? 1 : -1), a.y + (r < 0.5 ? -1 : 1), 0);
+      child.hunger = 5; child.health = 100; child.energy = 80;
+      a.pregnant = null; this.births++;
+    }
+
+    // Courtship (Breeding): a healthy adult male approaches
+    // the nearest eligible female of his species and stays
+    // near her — mating happens when he is close, it is not
+    // a teleport. He does not court on a day he fled or
+    // hunted (same-day flags, not the stale state field).
+    if (a.alive && a.sex === 'male' && a.age >= info.maturity && a.mateCooldown === 0 && a.health > 65 && !fledToday && !huntedToday) {
+      let female: Animal | null = null, dist = 13;
+      for (const other of live) {
+        if (!other.alive || other.species !== a.species || other.sex !== 'female') continue;
+        if (other.age < info.maturity || other.mateCooldown !== 0 || other.health <= 65 || other.hunger >= 48 || other.pregnant) continue;
+        const d = Math.hypot(other.x - a.x, other.y - a.y);
+        if (d < dist) { dist = d; female = other; }
+      }
+      if (female) {
+        a.courting = female.id;
+        a.state = 'court';
+        if (dist > 2) this.move(a, female.x, female.y, day);
+      } else {
+        a.courting = null;
+      }
+    }
+
     // Mate only when a healthy adult female has a nearby adult male.
-    if (a.alive && a.sex === 'female' && a.age >= info.maturity && a.mateCooldown === 0 && a.health > 65 && a.hunger < 48 && this.random(a.id, day, 33) < 0.025 && this.animals.size < 600) {
+    // Mating starts a pregnancy (Breeding) — the young is
+    // born after the species' gestation, not on the spot.
+    if (a.alive && a.sex === 'female' && a.age >= info.maturity && a.mateCooldown === 0 && !a.pregnant && a.health > 65 && a.hunger < 48 && this.random(a.id, day, 33) < 0.025 && this.animals.size < 600) {
       const mate = live.find(o => o.alive && o.species === a.species && o.sex === 'male' && o.age >= info.maturity && o.mateCooldown === 0 && Math.hypot(o.x-a.x,o.y-a.y) <= 4);
       if (mate) {
-        const child = this.create(a.species, a.x + (r < 0.5 ? 1 : -1), a.y + (r < 0.5 ? -1 : 1), 0);
-        child.hunger = 5; child.health = 100; child.energy = 80;
-        a.mateCooldown = 180; mate.mateCooldown = 180; this.births++;
+        a.pregnant = { dueDay: day + gestationDays(a.species), fatherId: mate.id };
+        mate.courting = null;
+        a.mateCooldown = 180; mate.mateCooldown = 180;
       }
     }
   }
@@ -267,6 +328,28 @@ export class Wildlife {
   spawn(species: AnimalSpecies, x: number, y: number): Animal | null {
     if (this.animals.size >= 600 || !this.suitable(species, Math.round(x), Math.round(y))) return null;
     return this.create(species, x, y, 0);
+  }
+
+  /** Probe only: move an animal to a tile (sets up
+   * courtship/pregnancy observations without waiting for
+   * two animals to wander into range). */
+  teleportAnimal(id: number, x: number, y: number): boolean {
+    const a = this.animals.get(id);
+    if (!a || !a.alive || !this.suitable(a.species, Math.round(x), Math.round(y))) return false;
+    a.x = Math.round(x); a.y = Math.round(y);
+    return true;
+  }
+
+  /** Probe only: start a pregnancy for a healthy adult
+   * female now, bypassing the mating roll but not the
+   * species' gestation. Returns the due day, or null. */
+  forcePregnant(femaleId: number): { dueDay: number } | null {
+    const a = this.animals.get(femaleId);
+    if (!a || !a.alive || a.sex !== 'female' || a.age < ANIMAL_SPECIES[a.species].maturity || a.pregnant) return null;
+    const dueDay = this.lastDay + gestationDays(a.species);
+    a.pregnant = { dueDay, fatherId: -1 };
+    a.mateCooldown = 180;
+    return { dueDay };
   }
 
   healAt(x: number, y: number): boolean {
@@ -288,7 +371,8 @@ export class Wildlife {
 
   stats(): WildlifeStats {
     const bySpecies: Record<AnimalSpecies, number> = { rabbit:0,deer:0,boar:0,fox:0,wolf:0,bear:0,bird:0,fish:0,insect:0 };
-    for (const a of this.animals.values()) if (a.alive) bySpecies[a.species]++;
-    return { day:this.lastDay,total:Object.values(bySpecies).reduce((s,n)=>s+n,0),bySpecies,births:this.births,deaths:this.deaths,predation:this.predation,starvation:this.starvation };
+    let pregnant = 0;
+    for (const a of this.animals.values()) if (a.alive) { bySpecies[a.species]++; if (a.pregnant) pregnant++; }
+    return { day:this.lastDay,total:Object.values(bySpecies).reduce((s,n)=>s+n,0),bySpecies,births:this.births,deaths:this.deaths,predation:this.predation,starvation:this.starvation,pregnant };
   }
 }
