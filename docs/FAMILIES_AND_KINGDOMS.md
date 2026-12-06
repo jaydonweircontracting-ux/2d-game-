@@ -36,12 +36,15 @@ The family/kingdom layer is an original simulation connected to the existing Peo
 - Growing realms can bring nearby populated outposts into their sphere of influence as their population grows.
 - The world map paints tile-level political ownership with translucent realm colours and crisp borders; `window.__lr.kingdomAt(x, y)` resolves the owning realm or returns `null` for unclaimed land.
 - When a ruler dies or leaves, eligible members of the ruling family are considered before the wider adult population.
-- Citizen levies are drawn from existing adult citizens who already carry tools. Each kingdom records the actual citizen IDs assigned to its levy; strength reflects the tool tier and leadership. No soldiers or equipment are spawned for free.
-- Hostile kingdoms with levies can resolve abstracted border clashes. Outcomes affect stability and war records, but do not yet simulate individual combatants or casualties.
+- Citizen levies are drawn from existing adult citizens who already carry tools. Each kingdom records the actual citizen IDs assigned to its levy; no soldier NPCs are spawned.
+- Levy members train over time when healthy and able to rest. They are organised into companies with actual member IDs, a captain, training level and morale; readiness is affected by training and citizen health/energy.
+- Military equipment is separate from work tools. Stone spears consume a citizen's carried wood and stone; copper, bronze and iron spears consume ingots from the settlement store and require the corresponding learned metalworking knowledge and smithing skill. Bronze/iron mail consumes two ingots. No equipment is created without materials.
+- Army strength now factors in tool tier, weapon tier, armour tier, training and leadership. The Society panel lists companies, members, training, morale, equipment and readiness.
+- Hostile kingdoms with levies can resolve monthly border clashes. The outcome affects stability and war records, and now applies injuries to real levy members; severe injuries can cause death through the existing People death/bones system.
 
 ## Current limitations
 
-This is a first working social/political layer, not a complete human simulation. Household care for young children is abstracted and does not yet consume a measured food allocation. Partnerships are currently matched from age, sex, kinship and personality compatibility rather than a persistent romance/consent/relationship model. Territory radius and diplomatic status are simulated; the flat world map draws simple dashed territory rings and realm labels. Detailed polygon borders, laws, councils, taxation, individual military units, weapon inventories, training, supply lines, tactical combat, conquest of settlements and rebellion are not yet implemented. Births and society state are currently in memory and are not saved across reloads.
+This is a first working social/political layer, not a complete human simulation. Household care for young children is abstracted and does not yet consume a measured food allocation. Partnerships are currently matched from age, sex, kinship and personality compatibility rather than a persistent romance/consent/relationship model. Territory radius and diplomatic status are simulated; the flat world map draws simple dashed territory rings and realm labels. Detailed polygon borders, laws, councils, taxation, troop movement across the map, military supply lines, tactical formations, conquest of settlements and rebellion are not yet implemented. Companies are roster groupings of existing NPCs; they do not yet march as independently pathfinding entities. Births and society state are currently in memory and are not saved across reloads.
 
 ## Validation
 
