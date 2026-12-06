@@ -33,13 +33,13 @@ Building footprints, construction stages, material costs, maintenance, damage an
 Preserve individual Knowledge and DISCOVERIES. Knowledge spreads through teaching, physical books, libraries, apprenticeships and contact between settlements. Discoveries require observation, experimentation, skill and resources. Chronicle births, deaths, migration, discoveries, buildings, disasters, conflicts, treaties and founding events. Books are physical craftable objects; libraries preserve and copy them; books can be lost, damaged or rediscovered.
 
 ### Governance, diplomacy and military
-Councils, leaders, laws, policies, public budgets and factions; trust, grievances, alliances, trade, migration and war. Military units require recruitment, training, equipment, food, command, supply lines, morale and recovery. No free armies or equipment.
+First pass implemented: settlement clusters can form realms at a population threshold, select leaders, track capitals/territory/stability and evolve diplomatic relations through friendly, allied, rival and war states. Remaining: councils, laws, policies, public budgets, factions, trust/grievance simulation, trade diplomacy, migration treaties, military units, supply lines, conquest and rebellion. Military units require recruitment, training, equipment, food, command, supply lines, morale and recovery. No free armies or equipment.
 
 ### Technology progression
 A dependency graph, not a linear level counter. Early fire, stone tools, shelter, cooking, language and farming; pottery, weaving, carpentry, kilns, copper, bronze, iron, steel; roads, bridges, boats, irrigation, mills and writing; later mathematics, navigation, mechanics, engines, electricity, flight and modern industry. Each discovery requires prerequisites, evidence, resources, skilled people and time. Unlock only recipes/buildings that actually exist.
 
 ## Implementation order
-1. Citizen identity, age, family and household persistence.
+1. Citizen identity, age, family and household persistence. (First pass implemented: see docs/FAMILIES_AND_KINGDOMS.md.)
 2. Job registry, workplaces, labour allocation and reservations.
 3. Physical stockpiles, hauling and recipe ledger.
 4. Health, nutrition, services and housing capacity.

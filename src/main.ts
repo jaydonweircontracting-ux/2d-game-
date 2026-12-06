@@ -1,15 +1,11 @@
-// The Long Run — the world only. A seeded, chunk-based 2D land
-// on a canvas: elevation with hills, mountains and plateaus,
-// rivers with tributaries flowing to sea and lake, biomes driven
-// by temperature/rainfall/humidity, ore veins and rock layers
-// under every tile, tree species per biome, and seasons that
-// shift the palette — plus a living layer on top (src/sim.ts):
-// plants that grow, spread and die, soil that wets and dries,
-// rain, and deposits that hold ore and can be mined out. Drag
-// (or WASD/arrows) to pan the view. The circular minimap shows
-// the land around the view; the Map button opens the world map
-// of every chunk generated so far. No character, no NPCs, no
-// gameplay yet — this pass is the land, and getting it right.
+// The Long Run — a seeded 2D living-world civilization sandbox.
+// Procedural terrain, rivers, biomes, geology, elements, seasons,
+// plants, soil, weather and disasters form the natural world.
+// Named people have needs, traits, knowledge, jobs, tools, farms,
+// families, children and ageing. Wildlife has individual needs and
+// food-web behaviour. Settlements can develop into kingdoms with
+// leaders, territory and diplomacy. The simulation is day-stepped;
+// the map and minimap show the world as it changes.
 import {
   World,
   TILE,
@@ -81,6 +77,8 @@ import { People } from './people';
 import type { PersonState } from './people';
 import { Civilization } from './civilization';
 import { SocialHistory } from './social';
+import { Society } from './society';
+import type { SocietyCitizen } from './society';
 import { Disasters, scheduleForDay, disasterWindDir } from './disasters';
 import { Wildlife, ANIMAL_SPECIES } from './animals';
 import type { AnimalSpecies } from './animals';
@@ -173,6 +171,7 @@ let people = makePeople();
 // People/Farm/Industry remain the authoritative simulation systems.
 const civilization = new Civilization();
 let socialHistory = new SocialHistory();
+let society = new Society(world.seed);
 let civilizationDay = -1;
 
 // — Disasters: rain, tornadoes, volcanoes, tsunamis, fires,
@@ -218,6 +217,39 @@ function makeDisasters(): Disasters {
 let disasters = makeDisasters();
 let activeGodPower: 'rain' | 'fire' | 'tornado' | 'volcano' | 'tsunami' | 'quake' | 'mudslide' | null = null;
 const godToolsPanel = document.getElementById('god-tools-panel') as HTMLDivElement | null;
+const societyPanel = document.getElementById('society-panel') as HTMLElement | null;
+const societyReadout = document.getElementById('society-readout') as HTMLPreElement | null;
+document.getElementById('society-btn')?.addEventListener('click', () => {
+  if (societyPanel) societyPanel.hidden = !societyPanel.hidden;
+  renderSocietyPanel();
+});
+document.getElementById('society-close')?.addEventListener('click', () => {
+  if (societyPanel) societyPanel.hidden = true;
+});
+function renderSocietyPanel(): void {
+  if (!societyReadout) return;
+  const snapshot = society.snapshot();
+  const lines = [
+    `Day ${day} · ${snapshot.population} family members · ${snapshot.births} births · ${snapshot.deaths} deaths`,
+    '',
+    `FAMILIES (${snapshot.families.length})`,
+    ...snapshot.families.slice(0, 12).map(f => {
+      const living = f.members.filter(m => m.alive);
+      const children = living.filter(m => m.role === 'child');
+      return `• ${f.name} — ${living.length} living, ${children.length} children · Site ${f.site + 1}`;
+    }),
+    '',
+    `KINGDOMS (${snapshot.kingdoms.length})`,
+    ...(snapshot.kingdoms.length ? snapshot.kingdoms.map(k =>
+      `• ${k.name} — ${k.population} people · ${k.government} · Leader: ${k.leaderName} · ${k.sites.length} settlements · stability ${k.stability}%`
+      + (k.relations.length ? `\n  ${k.relations.map(r => `Realm ${r.kingdomId}: ${r.status} (${r.score})`).join(' · ')}` : '')
+    ) : ['No kingdom has formed yet. Settlements need a stable population of at least 18.']),
+    '',
+    'RECENT FAMILY & KINGDOM HISTORY',
+    ...snapshot.events.slice(-6).reverse().map(e => `Day ${e.day}: ${e.title} — ${e.detail}`),
+  ];
+  societyReadout.textContent = lines.join('\n');
+}
 document.getElementById('god-tools-btn')?.addEventListener('click', () => {
   if (godToolsPanel) godToolsPanel.hidden = !godToolsPanel.hidden;
 });
@@ -582,7 +614,7 @@ interface DrawFigure {
   granary: boolean;
   /** Drawn mirrored when true (hut sprite is asymmetric). */
   flip: boolean;
-  person: { facingX: number; tunic: string; bob: number } | null;
+  person: { facingX: number; tunic: string; bob: number; ageDays: number } | null;
   /** A campfire: drawn procedurally (stone ring, logs, a
    * flickering flame) so it can animate with the clock. */
   fire: { id: number; lit: boolean; fuel: number } | null;
@@ -600,8 +632,9 @@ interface DrawFigure {
 
 /** One person, drawn as a ~10px blocky figure (single-colour
  * tunic, like the video's people), feet at (baseX, baseY). */
-function drawPersonFigure(baseX: number, baseY: number, person: { facingX: number; tunic: string; bob: number }, zoom: number): void {
-  const z = zoom;
+function drawPersonFigure(baseX: number, baseY: number, person: { facingX: number; tunic: string; bob: number; ageDays: number }, zoom: number): void {
+  const lifeScale = person.ageDays < 16 * 120 ? 0.62 : person.ageDays < 21 * 120 ? 0.84 : 1;
+  const z = zoom * lifeScale;
   // Legs: two dark rects, swinging continuously with the
   // distance walked (one full swing per tile) — no discrete
   // flip, so the walk reads as a walk, not a flash.
@@ -1293,7 +1326,7 @@ function drawMain(): void {
     }
     for (const r of people.renderList()) {
       if (r.x < x0 - 1 || r.x > x1 + 1 || r.y < y0 - 1 || r.y > y1 + 1) continue;
-      figures.push({ baseX: ox + (r.x + 0.5) * s, baseY: oy + (r.y + 1) * s, hut: false, granary: false, flip: false, person: { facingX: r.facingX, tunic: r.tunic, bob: r.bob }, fire: null, furnace: null, sturdy: false, shadowRx: 4 });
+      figures.push({ baseX: ox + (r.x + 0.5) * s, baseY: oy + (r.y + 1) * s, hut: false, granary: false, flip: false, person: { facingX: r.facingX, tunic: r.tunic, bob: r.bob, ageDays: r.ageDays }, fire: null, furnace: null, sturdy: false, shadowRx: 4 });
     }
   }
 
@@ -2157,6 +2190,29 @@ function drawMap(): void {
     mapCtx.fillStyle = `rgba(6, 10, 32, ${mapDark.toFixed(3)})`;
     mapCtx.fillRect(0, 0, tiles * scale, tiles * scale);
   }
+  // Kingdom territories: dashed rings around member settlements.
+  // The same radius and site membership are exposed by society() for probes.
+  const territoryColors = ['#ffd166','#7bdff2','#b2f7ef','#f7aef8','#caffbf','#ffadad'];
+  const societySnapshot = society.snapshot();
+  const knownSites = people.siteList();
+  for (const kingdom of societySnapshot.kingdoms) {
+    mapCtx.save();
+    mapCtx.strokeStyle = territoryColors[(kingdom.id - 1) % territoryColors.length];
+    mapCtx.lineWidth = Math.max(1.5, scale * 0.55);
+    mapCtx.setLineDash([Math.max(3, scale * 2), Math.max(2, scale * 1.2)]);
+    for (const siteId of kingdom.sites) {
+      const site = knownSites[siteId];
+      if (!site) continue;
+      const cx = (site.x - ox + 0.5) * scale;
+      const cy = (site.y - oy + 0.5) * scale;
+      mapCtx.beginPath();
+      mapCtx.arc(cx, cy, kingdom.territoryRadius * scale, 0, Math.PI * 2);
+      mapCtx.stroke();
+    }
+    mapCtx.restore();
+    const capital = knownSites[kingdom.capitalSite];
+    if (capital) chip(kingdom.name, (capital.x - ox) * scale, (capital.y - oy - 5) * scale, 'bold 10px Georgia, serif');
+  }
   // Settlements that have been named show their name too —
   // drawn BEFORE the huts, so a hut dot never hides under
   // the settlement's own name chip.
@@ -2648,7 +2704,11 @@ function showPersonCard(id: number): void {
   const pickName = d.pick === 'none' ? 'no pick' : `${d.pick} pick`;
   const oreBits = [`Cu ${d.ore.copper}`, `Sn ${d.ore.tin}`, `Fe ${d.ore.iron}`, `C ${d.ore.coal}`].filter((b) => !b.endsWith(' 0')).join(' ');
   personNameEl.textContent = `${d.name} — ${d.state} · 👷 ${d.profession}`;
-  personStateEl.textContent = `🏡 ${d.siteName ?? `Site ${d.site + 1}`} · 🪵 ${d.carried} wood · 🍎 ${d.food} food · 🌾 ${d.grain} grain · 🍞 ${d.bread} bread · 🌱 ${d.seeds.wheat + d.seeds.barley} seeds · 🔧 ${toolName} · ⛏️ ${pickName}${d.stone > 0 ? ` · 🪨 ${d.stone} stone` : ''}${oreBits ? ` · ⛏️ ${oreBits}` : ''}`;
+  const ageYears = Math.floor(d.ageDays / 120);
+  const lifeStage = ageYears < 2 ? 'infant' : ageYears < 13 ? 'child' : ageYears < 18 ? 'teenager' : ageYears < 60 ? 'adult' : 'elder';
+  const family = society.familyOf(id);
+  const parentNames = people.peopleList().filter(p => p.id === d.motherId || p.id === d.fatherId).map(p => p.name);
+  personStateEl.textContent = `👤 ${ageYears}-year-old ${lifeStage} · ${d.sex} · 👪 ${family?.name ?? 'No family record'}${parentNames.length ? ` · Parents: ${parentNames.join(' & ')}` : ''} · 🏡 ${d.siteName ?? `Site ${d.site + 1}`} · 🪵 ${d.carried} wood · 🍎 ${d.food} food · 🌾 ${d.grain} grain · 🍞 ${d.bread} bread · 🌱 ${d.seeds.wheat + d.seeds.barley} seeds · 🔧 ${toolName} · ⛏️ ${pickName}${d.stone > 0 ? ` · 🪨 ${d.stone} stone` : ''}${oreBits ? ` · ⛏️ ${oreBits}` : ''}`;
   const n = d.needs;
   personNeedsEl.textContent =
     `🍗 ${Math.round(n.hunger)} · 💧 ${Math.round(n.thirst)} · ⚡ ${Math.round(n.energy)} · 🌡️ ${Math.round(n.warmth)} · ❤️ ${Math.round(n.health)}`;
@@ -2834,6 +2894,7 @@ function frame(now: number): void {
     const w = wildlife.stats();
     wildlifeCountsEl.textContent = `Alive: ${w.total} · Rabbits ${w.bySpecies.rabbit} · Deer ${w.bySpecies.deer} · Predators ${w.bySpecies.fox + w.bySpecies.wolf + w.bySpecies.bear}`;
   }
+  if (societyPanel && !societyPanel.hidden && frameCount % 30 === 0) renderSocietyPanel();
   // People step on game time: the clock speed drives them,
   // and a paused clock pauses them.
   people.update(dt, TIME_SPEEDS[timeSpeedIdx], day, minutesOfDay);
@@ -2853,6 +2914,31 @@ function frame(now: number): void {
         knowledge: detail?.knowledge ?? [],
       };
     }));
+    const societyCitizens: SocietyCitizen[] = people.peopleList().map((p) => {
+      const detail = people.personDetail(p.id);
+      const traits = detail?.traits ?? { ambition:50, cooperation:50, sociability:50, intelligence:50, memory:50 };
+      return { id:p.id,name:p.name,site:p.site,x:p.x,y:p.y,ageDays:p.ageDays,sex:p.sex,motherId:p.motherId,fatherId:p.fatherId,
+        state:p.state,needs:p.needs,traits:{ambition:traits.ambition,cooperation:traits.cooperation,sociability:traits.sociability,intelligence:traits.intelligence,memory:traits.memory} };
+    });
+    const societySites = people.siteList().map((site, index) => ({
+      ...site, population:societyCitizens.filter(p => p.site === index).length,
+    }));
+    const previousSocietyEventCount = society.snapshot().events.length;
+    society.update(day,societyCitizens,societySites,(motherId,fatherId,birthDay) => {
+      const child = people.birthChild(motherId,fatherId,birthDay);
+      if (!child) return null;
+      const societyChild: SocietyCitizen = { id:child.id,name:child.name,site:child.site,x:child.x,y:child.y,ageDays:child.ageDays,sex:child.sex,
+        motherId:child.motherId,fatherId:child.fatherId,state:child.state,needs:child.needs,
+        traits:{ambition:child.traits.ambition,cooperation:child.traits.cooperation,sociability:child.traits.sociability,intelligence:child.traits.intelligence,memory:child.traits.memory} };
+      societyCitizens.push(societyChild);
+      return societyChild;
+    });
+    const newSocietyEvents = society.snapshot().events.slice(previousSocietyEventCount);
+    for (const event of newSocietyEvents) {
+      const historyKind = event.kind === 'birth' ? 'population' : event.kind === 'death' ? 'crisis' : event.kind === 'kingdom' ? 'milestone' : 'settlement';
+      civilization.recordEvent(day,historyKind,event.title,event.detail);
+      socialHistory.recordEvent(day,0,event.title,event.detail,people.peopleList().slice(0,5).map(p=>({id:p.id,name:p.name})));
+    }
   }
   // Disasters tick on game time too — and stay paused in
   // testmode, so the probe's world stays still until it
@@ -2932,6 +3018,7 @@ function advanceDays(n: number): void {
     names = new Names(n, camera.x, camera.y);
     people = makePeople();
     socialHistory = new SocialHistory();
+    society = new Society(n);
     civilizationDay = -1;
     disasters = makeDisasters();
     scheduleWarmup();
@@ -3179,6 +3266,11 @@ function advanceDays(n: number): void {
   // world stays still until it turns them on; normal play has
   // them on from boot. —
   civilization: () => civilization.snapshot(),
+  society: () => society.snapshot(),
+  families: () => society.snapshot().families,
+  kingdoms: () => society.snapshot().kingdoms,
+  familyOf: (personId:number) => society.familyOf(personId),
+  societyHistory: () => society.snapshot().events,
   // Emotional life, personal wants, cultural discoveries, oral rumours and books.
   socialHistory: () => socialHistory.snapshot(),
   personMind: (id: number) => socialHistory.person(id),

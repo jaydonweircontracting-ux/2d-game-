@@ -66,8 +66,8 @@ WorldBox publicly describes a living sandbox with creatures that have traits and
 
 1. **Sandbox tools:** current seven powers, then terrain/biome/forest brushes, creature placement and inspect/move/heal tools. Every action must change actual world state and appear in the event history.
 2. **Wildlife simulation:** first playable ecosystem is implemented in `src/animals.ts`: individual rabbits, deer, boars, foxes, wolves, bears, birds, fish and insects; daily needs, habitats, movement, foraging, predation, fleeing, reproduction, deaths, placement tools and population stats. Next: biomass depletion, full insect/aquatic food webs, seasonal migration, packs/herds, disease, domestication and persistence.
-3. **Creature/person life cycles:** families, relationships, ageing, inheritance and social memory. Test that individuals have unique histories and behaviours.
-4. **Kingdoms and settlements:** connect existing people/sites to households, stockpiles, buildings, production and political identity. Test independent settlement growth and collapse.
+3. **Creature/person life cycles:** first family/lineage pass is implemented: named children, parent IDs, age stages, ageing, natural lifespan, family history and household care. Next: richer relationships, family memory and social inheritance of learned knowledge.
+4. **Kingdoms and settlements:** first kingdom pass is implemented: settlement clusters, leaders, capitals, population, stability, territory radius and diplomatic status. Next: visible political borders, laws, succession, stockpiles, production, colonization and independent settlement collapse.
 5. **Diplomacy and war:** relationships, grievances, armies, logistics, rebellion and peace. Test supply, morale and political outcomes.
 6. **Fantasy peoples and powers:** add original species and supernatural powers after the biological/social simulation can support them.
 7. **Late technology:** ships, industrial production, electricity, engines, flight and space exploration; each requires a complete resource/knowledge chain.
@@ -77,5 +77,6 @@ WorldBox publicly describes a living sandbox with creatures that have traits and
 - Existing terrain, ecology, humans, learning, farming, mining, metallurgy, disasters, emotions and oral/written history: implemented to varying depths in their own modules.
 - God powers panel: implemented for rain, fire, tornado, volcano, tsunami, earthquake and mudslide, using the existing real disaster engine.
 - Wildlife first pass: implemented and under automated regression tests; see `docs/WILDLIFE_SIMULATION.md`. It is not yet a complete food-web model or persistent across reloads.
-- Still not implemented: full brush-based world editor, lightning as a selectable power, meteor impacts, nuclear/radiation effects, plague, fantasy races/creatures, households and lineage, kingdoms, colonization/ships, full diplomacy, armies, rebellion, religion, full technology effects, world save/load and map sharing.
+- Family/kingdom first pass: implemented in `src/society.ts`, integrated with actual People births and age progression. Inspect via the Society panel or `window.__lr.society()`. Details and limitations: `docs/FAMILIES_AND_KINGDOMS.md`.
+- Still not implemented: full brush-based world editor, lightning as a selectable power, meteor impacts, nuclear/radiation effects, plague, fantasy races/creatures, physical political-map borders, colonization/ships, complete diplomacy, armies, rebellion, religion, full technology effects, world save/load and map sharing.
 - The WorldBoxUnlocked upload is a small third-party .NET trait-unlock mod, not a WorldBox game build or a reusable implementation of these systems.

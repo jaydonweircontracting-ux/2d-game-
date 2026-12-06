@@ -9,7 +9,7 @@
     "build": "tsc --noEmit && vite build",
     "dev": "vite",
     "preview": "vite preview",
-    "test": "node test/seed-test.mjs && node test/animal-test.mjs"
+    "test": "node test/seed-test.mjs && node test/animal-test.mjs && node test/society-test.mjs"
   },
   "type": "module",
   "version": "0.1.0"
