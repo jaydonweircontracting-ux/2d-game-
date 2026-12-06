@@ -60,7 +60,7 @@ export class SocialHistory {
       const sad=clamp((100-n.health)*0.35+(100-n.hunger)*0.2+(100-n.warmth)*0.2+lonely*0.25);
       const vals:Record<EmotionName,number>={content:clamp(low*0.72+hopeful*0.28),curious,afraid:fear,stressed:stress,lonely,hopeful,angry,sad};
       const emotions=EMOTION_NAMES.map(name=>({name,strength:Math.round(vals[name])})).sort((a,b)=>b.strength-a.strength);
-      const wants:WantValue[]=[
+      const wants=([
         {name:'food',urgency:100-n.hunger,reason:n.hunger<35?'Hungry and seeking something to eat':'Keeping food stores secure'},
         {name:'water',urgency:100-n.thirst,reason:n.thirst<35?'Thirsty and looking for clean water':'Keeping hydrated'},
         {name:'rest',urgency:100-n.energy,reason:n.energy<35?'Exhausted and needs sleep':'Saving energy for later'},
@@ -70,7 +70,7 @@ export class SocialHistory {
         {name:'knowledge',urgency:clamp(t.curiosity*0.65+t.intelligence*0.2+t.creativity*0.15),reason:'Wants to explore, learn and understand'},
         {name:'recognition',urgency:clamp(t.ambition*0.7+t.creativity*0.3),reason:'Wants to contribute and be remembered'},
         {name:'comfort',urgency:clamp((100-n.energy)*0.35+(100-n.warmth)*0.35+(100-n.health)*0.3),reason:'Wants a safer, more comfortable life'},
-      ].sort((a,b)=>b.urgency-a.urgency);
+      ] as WantValue[]).sort((a,b)=>b.urgency-a.urgency);
       const knownDiscoveries=p.knowledge.filter(k=>k.level>=3).map(k=>k.name);
       const mind:PersonMind={id:p.id,name:p.name,mood:emotions[0].name,emotions,wants,knownStories:this.rumours.filter(r=>r.knownBy.includes(p.id)).length,knownDiscoveries};
       mindById.set(p.id,mind);
