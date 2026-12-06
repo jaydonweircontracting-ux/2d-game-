@@ -148,7 +148,7 @@ Settlements can form larger realms when their population and geographic grouping
 
 Open **Society** in the game to inspect family lineages, births, deaths, kingdoms, leaders and recent history. Runtime hooks: `window.__lr.society()`, `families()`, `kingdoms()` and `familyOf(personId)`.
 
-This is a first social/political pass. Child care is simplified and does not yet consume a measured food allocation; relationships are not yet a full romance/consent system; territory is currently data rather than a drawn political border map; laws, succession, armies, conquest and rebellion remain future work. See `docs/FAMILIES_AND_KINGDOMS.md`.
+This is a first social/political pass. Child care is simplified and does not yet consume a measured food allocation; relationships are not yet a full romance/consent system; the flat world map shows simple dashed territory rings rather than detailed polygon borders; laws, succession, armies, conquest and rebellion remain future work. See `docs/FAMILIES_AND_KINGDOMS.md`.
 
 ## Run it
 
