@@ -3978,7 +3978,7 @@ const URL = 'http://localhost:8903/';
   // starts at day 1 and the plates at year 0. —
   await page.goto(URL + '?testmode=1&seed=42', { waitUntil: 'domcontentloaded' });
   await page.waitForFunction(() => window.__lr, { timeout: 15000 });
-  await page.evaluate(() => window.__lr.pause());
+  await page.evaluate(() => { window.__lr.pause(); window.__lr.setPeopleEnabled(true); window.__lr.setPeopleSpeed(20); });
   await sleep(300);
   const plates = await page.evaluate(() => {
     const ids = new Set();
@@ -4176,11 +4176,24 @@ const URL = 'http://localhost:8903/';
     window.__lr.setTimeScale(0);
     window.__lr.panTo(elf.x, elf.y);
     window.__lr.setZoom(2);
-    return { id: elf.id, name: elf.name, surname: elf.surname };
+    return { id: elf.id, name: elf.name, surname: elf.surname, x: elf.x, y: elf.y };
   });
   await sleep(300);
   await page.touchscreen.tap(195, 422);
   await sleep(400);
+  const elfDiag = await page.evaluate(() => {
+    const elf = window.__lr.people().find((p) => p.race === 'elf');
+    const cam = window.__lr.camera();
+    const tx = Math.floor(cam.x), ty = Math.floor(cam.y);
+    return {
+      elfPos: elf ? { x: elf.x, y: elf.y, nan: Number.isNaN(elf.x) || Number.isNaN(elf.y) } : null,
+      camera: cam, zoom: window.__lr.zoom(), globe: window.__lr.globe(),
+      peopleEnabled: window.__lr.peopleEnabled(), timeScale: window.__lr.timeScale(),
+      personAtTapTile: window.__lr.personAt(tx, ty),
+      elAtCentre: (() => { const el = document.elementFromPoint(195, 422); return el ? (el.id || el.tagName) : 'none'; })(),
+      peopleCount: window.__lr.people().length,
+    };
+  });
   const cardV2 = await page.evaluate(() => ({
     hidden: document.getElementById('person-info').hidden,
     name: document.getElementById('person-name').textContent,
@@ -4188,7 +4201,7 @@ const URL = 'http://localhost:8903/';
   }));
   check('tapping the elf shows race, surname and a life summary on the card', !!elfCard && !cardV2.hidden
     && cardV2.name.includes(elfCard.name) && cardV2.name.includes(elfCard.surname) && cardV2.name.includes('Elf')
-    && cardV2.life.includes('Born Day'), { elfCard, cardV2 });
+    && cardV2.life.includes('Born Day'), { elfCard, cardV2, elfDiag });
   // Chronicle panel: opens, lists real events and lives, and a
   // life opens into its full record.
   await page.evaluate(() => { document.getElementById('chronicle-btn').click(); });
