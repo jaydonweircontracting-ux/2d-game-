@@ -1,0 +1,313 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <title>The Long Run</title>
+    <link rel="icon" href="data:," />
+    <style>
+      html, body {
+        margin: 0; padding: 0; overflow: hidden; height: 100%;
+        background: #0a0e1a; touch-action: none;
+        -webkit-user-select: none; user-select: none;
+        -webkit-tap-highlight-color: transparent;
+        font-family: system-ui, -apple-system, sans-serif;
+      }
+      #game { display: block; touch-action: none; }
+      #minimap {
+        position: fixed; top: max(8px, env(safe-area-inset-top)); right: 10px;
+        width: 128px; height: 128px; border-radius: 50%;
+        border: 2px solid rgba(255, 255, 255, 0.55);
+        background: #0a0e1a; z-index: 10;
+        /* Hidden (2026-12-05): the user asked the minimap gone.
+           The canvas and its draw code stay — it may come back. */
+        display: none;
+      }
+      #map-btn {
+        position: fixed; left: 10px; bottom: max(12px, env(safe-area-inset-bottom));
+        padding: 12px 18px; font-size: 16px; font-weight: 600; color: #fff;
+        background: rgba(0, 0, 0, 0.5); border: 2px solid rgba(255, 255, 255, 0.45);
+        border-radius: 10px; cursor: pointer; z-index: 10;
+        /* Hidden (2026-12-05): the user asked the Map button
+           gone. The map panel and its code stay — it opens from
+           the Elements button on the HUD instead. */
+        display: none;
+      }
+      #map-btn:active { background: rgba(255, 255, 255, 0.3); }
+      /* The Elements toggle, moved out of the map panel onto
+         the main HUD (2026-12-05) so the overlay stays
+         reachable without the Map button. Tapping it opens
+         the world map with the overlay on; tapping again
+         toggles the overlay. */
+      #elements-hud-btn {
+        position: fixed; left: 10px; bottom: max(12px, env(safe-area-inset-bottom));
+        padding: 12px 16px; font-size: 16px; font-weight: 600; color: #fff;
+        background: rgba(0, 0, 0, 0.5); border: 2px solid rgba(255, 255, 255, 0.45);
+        border-radius: 10px; cursor: pointer; z-index: 10;
+      }
+      #elements-hud-btn:active { background: rgba(255, 255, 255, 0.3); }
+      #elements-hud-btn.active { background: rgba(255, 215, 120, 0.45); border-color: rgba(255, 215, 120, 0.9); }
+      /* The top calendar bar (2026-12-05): one polished unit
+         for time, date, season and the time-speed control —
+         the old top-left clock pill, the bottom-right season
+         button and the bottom-right speed button, brought
+         together at the top. The season and speed are buttons
+         inside the bar (same ids, same handlers); the bar
+         itself never eats taps (pointer-events none except
+         on the buttons), so dragging the world still works
+         under it. */
+      #clock-label {
+        position: fixed; top: max(8px, env(safe-area-inset-top)); left: 10px; right: 10px;
+        display: flex; align-items: center; justify-content: space-between; gap: 6px;
+        padding: 8px 12px; font-size: 14px; font-weight: 600; color: #fff;
+        background: rgba(0, 0, 0, 0.5); border: 2px solid rgba(255, 255, 255, 0.35);
+        border-radius: 10px; z-index: 10; pointer-events: none; white-space: nowrap;
+      }
+      #clock-label .cal-sep { color: rgba(255, 255, 255, 0.4); font-weight: 400; }
+      #clock-label button {
+        pointer-events: auto; font-size: 14px; font-weight: 600; color: #fff;
+        background: rgba(255, 255, 255, 0.14); border: 1px solid rgba(255, 255, 255, 0.4);
+        border-radius: 7px; padding: 4px 8px; cursor: pointer; white-space: nowrap;
+      }
+      #clock-label button:active { background: rgba(255, 255, 255, 0.3); }
+      #zoom-in, #zoom-out {
+        position: fixed; right: 10px; width: 44px; height: 44px;
+        font-size: 20px; font-weight: 700; color: #fff;
+        background: rgba(0, 0, 0, 0.5); border: 2px solid rgba(255, 255, 255, 0.45);
+        border-radius: 10px; cursor: pointer; z-index: 10;
+      }
+      #zoom-in:active, #zoom-out:active { background: rgba(255, 255, 255, 0.3); }
+      #zoom-in { bottom: max(120px, calc(env(safe-area-inset-bottom) + 108px)); }
+      #zoom-out { bottom: max(172px, calc(env(safe-area-inset-bottom) + 160px)); }
+      #seed-label {
+        position: fixed; bottom: max(14px, env(safe-area-inset-bottom)); left: 50%;
+        transform: translateX(-50%);
+        color: rgba(255, 255, 255, 0.6); font-size: 12px; z-index: 10;
+        pointer-events: none; white-space: nowrap;
+      }
+      #map-panel {
+        position: fixed; inset: 0; z-index: 20;
+        background: rgba(0, 0, 0, 0.85); color: #fff;
+        display: flex; flex-direction: column; align-items: center; justify-content: center;
+        gap: 14px; padding: 20px;
+      }
+      #map-panel[hidden] { display: none; }
+      #map-panel h2 { margin: 0; font-size: 20px; letter-spacing: 0.12em; }
+      #map-canvas {
+        border: 2px solid rgba(255, 255, 255, 0.5); border-radius: 8px;
+        max-width: 92vw; max-height: 70vh;
+      }
+      #map-panel p { margin: 0; color: rgba(255, 255, 255, 0.7); font-size: 13px; text-align: center; }
+      #map-close {
+        padding: 12px 28px; font-size: 16px; font-weight: 600; color: #fff;
+        background: rgba(255, 255, 255, 0.16); border: 2px solid rgba(255, 255, 255, 0.45);
+        border-radius: 10px; cursor: pointer;
+      }
+      #map-close:active { background: rgba(255, 255, 255, 0.35); }
+      #elements-btn, #globe-btn {
+        padding: 10px 22px; font-size: 15px; font-weight: 600; color: #fff;
+        background: rgba(255, 255, 255, 0.16); border: 2px solid rgba(255, 255, 255, 0.45);
+        border-radius: 10px; cursor: pointer;
+      }
+      #elements-btn:active, #globe-btn:active { background: rgba(255, 255, 255, 0.35); }
+      #map-legend { margin: 0; color: rgba(255, 255, 255, 0.75); font-size: 12px; text-align: center; line-height: 1.6; max-width: 92vw; }
+      #map-info { margin: 0; color: #fff; font-size: 13px; text-align: center; min-height: 18px; }
+      /* Tap a person on the ground view to see who they are:
+         needs, traits, knowledge, tools, skills. A parchment
+         card, like the map labels — readable over the world. */
+      #person-info {
+        position: fixed; top: max(56px, calc(env(safe-area-inset-top) + 48px)); left: 10px; right: 10px;
+        max-width: 380px; margin: 0 auto; z-index: 15;
+        background: #f7ead0; color: #1e293b; border: 2px solid #1e40af;
+        border-radius: 10px; padding: 10px 12px; font-size: 13px; line-height: 1.5;
+        box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
+      }
+      #person-info[hidden] { display: none; }
+      #person-info h3 { margin: 0 0 4px 0; font-size: 15px; color: #1e40af; }
+      #person-info .needs { font-size: 12px; }
+      #person-info .traits { font-size: 12px; color: #475569; }
+      #person-info .know { font-size: 12px; }
+      #person-info .life { font-size: 12px; color: #334155; }
+      #person-info #person-special { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+      #person-info .special-btn { font-size: 11px; padding: 3px 7px; border-radius: 10px; border: 1px solid #cbd5e1; background: #f8fafc; color: #475569; cursor: pointer; }
+      #person-info .special-btn.given { background: #fef3c7; border-color: #f59e0b; color: #92400e; font-weight: 600; }
+      /* Event toast (disasters, 2026-12-05): one line under
+         the calendar bar naming the latest world event; fades
+         after a few seconds. Never eats taps. */
+      #event-toast {
+        position: fixed; top: calc(max(8px, env(safe-area-inset-top)) + 46px); left: 50%;
+        transform: translateX(-50%); padding: 6px 12px; font-size: 13px; font-weight: 600;
+        color: #ffd97a; background: rgba(20, 16, 8, 0.72); border: 1px solid rgba(255, 217, 122, 0.5);
+        border-radius: 8px; z-index: 10; pointer-events: none; white-space: nowrap;
+        opacity: 0; transition: opacity 0.6s; max-width: 92vw; overflow: hidden; text-overflow: ellipsis;
+      }
+      #god-tools-btn {
+        position: fixed; right: 10px; bottom: max(12px, env(safe-area-inset-bottom));
+        z-index: 12; padding: 11px 14px; border-radius: 10px;
+        color: #fff; background: rgba(26, 35, 58, 0.88); border: 1px solid rgba(255,255,255,.5);
+        font-size: 14px; font-weight: 700;
+      }
+      #god-tools-panel {
+        position: fixed; right: 10px; bottom: calc(max(12px, env(safe-area-inset-bottom)) + 54px);
+        z-index: 13; width: min(290px, calc(100vw - 20px)); padding: 12px;
+        background: rgba(12, 20, 36, .94); color: #fff; border: 1px solid rgba(255,255,255,.35);
+        border-radius: 12px; box-shadow: 0 8px 28px rgba(0,0,0,.45);
+      }
+      #god-tools-panel[hidden] { display:none; }
+      #god-tools-panel h3 { margin: 0 0 8px; font-size: 14px; }
+      #god-tools-panel p { margin: 0 0 9px; color: #cbd5e1; font-size: 11px; line-height: 1.4; }
+      #god-tool-list { display:grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap:6px; }
+      #god-tool-list button { padding:9px 6px; border-radius:8px; color:#fff; background:#29364f; border:1px solid #718096; font-size:12px; }
+      #god-tool-list button.active { background:#8b5a18; border-color:#ffd27a; }
+      #wildlife-tools { margin-top:12px; border-top:1px solid rgba(255,255,255,.2); padding-top:10px; }
+      #wildlife-tools h4 { margin:0 0 7px; font-size:12px; color:#cbd5e1; }
+      #animal-spawn-list { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:5px; }
+      #animal-spawn-list button { padding:7px 4px; border-radius:7px; color:#fff; background:#304b45; border:1px solid #78958b; font-size:11px; }
+      #animal-spawn-list button.active { background:#8b5a18; border-color:#ffd27a; }
+      #wildlife-counts { margin-top:8px; color:#dbeafe; font-size:11px; line-height:1.5; }
+      #society-btn { position:fixed; left:10px; bottom:calc(max(12px,env(safe-area-inset-bottom)) + 54px); z-index:12; padding:11px 14px; border-radius:10px; color:#fff; background:rgba(55,42,22,.92); border:1px solid rgba(255,220,140,.65); font-size:14px; font-weight:700; }
+      #chronicle-btn { position:fixed; left:10px; bottom:calc(max(12px,env(safe-area-inset-bottom)) + 108px); z-index:12; padding:11px 14px; border-radius:10px; color:#fff; background:rgba(55,42,22,.92); border:1px solid rgba(255,220,140,.65); font-size:14px; font-weight:700; }
+      #chronicle-panel { position:fixed; left:10px; top:calc(max(8px,env(safe-area-inset-top)) + 54px); z-index:16; width:min(350px,calc(100vw - 20px)); max-height:58vh; overflow:auto; padding:12px; color:#f8fafc; background:rgba(18,27,39,.96); border:1px solid rgba(255,220,140,.55); border-radius:12px; box-shadow:0 8px 28px rgba(0,0,0,.45); font-size:12px; line-height:1.5; }
+      #chronicle-panel[hidden] { display:none; }
+      #chronicle-panel h3 { margin:0 0 8px; font-size:14px; color:#ffe2a3; }
+      #chronicle-panel h4 { margin:10px 0 4px; font-size:13px; color:#ffe2a3; }
+      #chronicle-panel p { margin:4px 0; }
+      #chronicle-close { float:right; border:0; background:transparent; color:#fff; font-size:18px; padding:0 4px; }
+      #chronicle-readout button { padding:3px 8px; border-radius:6px; color:#fff; background:#29364f; border:1px solid #718096; font-size:12px; }
+      #library-btn { position:fixed; left:10px; bottom:calc(max(12px,env(safe-area-inset-bottom)) + 162px); z-index:12; padding:11px 14px; border-radius:10px; color:#fff; background:rgba(38,47,64,.94); border:1px solid rgba(180,205,235,.65); font-size:14px; font-weight:700; }
+      #library-panel { position:fixed; right:10px; top:calc(max(8px,env(safe-area-inset-top)) + 54px); z-index:16; width:min(350px,calc(100vw - 20px)); max-height:70vh; overflow:auto; padding:12px; color:#f8fafc; background:rgba(18,27,39,.97); border:1px solid rgba(180,205,235,.55); border-radius:12px; box-shadow:0 8px 28px rgba(0,0,0,.45); font-size:12px; line-height:1.5; }
+      #library-panel[hidden] { display:none; }
+      #library-panel h3,#library-panel h4 { margin:8px 0 5px; color:#d9e9ff; }
+      #library-panel h3 { margin-top:0; font-size:14px; }
+      #library-panel h4 { font-size:12px; }
+      #library-close { float:right; border:0; background:transparent; color:#fff; font-size:18px; padding:0 4px; }
+      #library-panel label { display:block; margin:8px 0 4px; color:#c6d9f0; font-weight:700; }
+      #library-book-select { width:100%; min-width:0; padding:7px; border-radius:6px; color:#f8fafc; background:#26364a; border:1px solid #64748b; }
+      #library-panel pre { margin:4px 0 10px; white-space:pre-wrap; overflow-wrap:anywhere; font:inherit; color:#e5edf7; }
+      #library-culture { margin:4px 0 8px; color:#c8d7e8; }
+      #library-study { margin:10px 0; padding:9px 0; border-top:1px solid rgba(180,205,235,.28); border-bottom:1px solid rgba(180,205,235,.28); }
+      #library-study label { margin-top:6px; }
+      #library-study select { width:100%; min-width:0; padding:7px; border-radius:6px; color:#f8fafc; background:#26364a; border:1px solid #64748b; }
+      #library-study button { width:100%; margin-top:8px; padding:8px; border-radius:7px; color:#fff; background:#354b61; border:1px solid #8095aa; }
+      #library-study-status { margin:6px 0 0; color:#c8d7e8; }
+      #society-panel { position:fixed; left:10px; top:calc(max(8px,env(safe-area-inset-top)) + 54px); z-index:16; width:min(350px,calc(100vw - 20px)); max-height:58vh; overflow:auto; padding:12px; color:#f8fafc; background:rgba(18,27,39,.96); border:1px solid rgba(255,220,140,.55); border-radius:12px; box-shadow:0 8px 28px rgba(0,0,0,.45); white-space:pre-wrap; font-size:12px; line-height:1.5; }
+      #society-panel[hidden] { display:none; }
+      #society-panel h3 { margin:0 0 8px; font-size:14px; color:#ffe2a3; }
+      #society-close { float:right; border:0; background:transparent; color:#fff; font-size:18px; padding:0 4px; }
+      #society-readout { margin:0; white-space:pre-wrap; font:inherit; }
+      #military-orders { display:grid; grid-template-columns:1fr 1fr; gap:6px; margin-top:10px; padding-top:9px; border-top:1px solid rgba(255,220,140,.28); }
+      #military-orders label { grid-column:1/-1; color:#ffe2a3; font-weight:700; }
+      #military-company-select { grid-column:1/-1; min-width:0; padding:7px; border-radius:6px; color:#f8fafc; background:#26364a; border:1px solid #64748b; }
+      #military-orders button { padding:8px 6px; border-radius:7px; color:#fff; background:#354b61; border:1px solid #8095aa; font-size:12px; }
+      #person-close {
+        position: absolute; top: 6px; right: 8px; padding: 2px 8px;
+        font-size: 14px; font-weight: 700; color: #1e40af;
+        background: transparent; border: none; cursor: pointer;
+      }
+    </style>
+    <script type="module" crossorigin src="./assets/index-BM4ux1fu.js"></script>
+  </head>
+  <body>
+    <canvas id="game"></canvas>
+    <canvas id="minimap" width="128" height="128"></canvas>
+    <div id="clock-label"><span id="cal-time">☀️ 12:00</span><span class="cal-sep">·</span><span id="cal-date">Day 1 · Year 1</span><span class="cal-sep">·</span><button id="season-btn" title="Tap to change season">🌻 Summer</button><button id="time-btn">⏱ 1×</button></div>
+    <div id="event-toast"></div>
+    <button id="map-btn">🗺️ Map</button>
+    <button id="elements-hud-btn" title="Elements overlay">⛏️</button>
+    <button id="god-tools-btn">✨ God tools</button>
+    <button id="society-btn">👑 Society</button>
+    <button id="chronicle-btn">📖 Chronicle</button>
+    <section id="chronicle-panel" hidden>
+      <button id="chronicle-close" aria-label="Close">✕</button>
+      <h3>The Chronicle</h3>
+      <div id="chronicle-readout">History is being written…</div>
+    </section>
+    <button id="library-btn">📚 Library</button>
+    <section id="society-panel" hidden>
+      <button id="society-close" aria-label="Close">✕</button>
+      <h3>Families & kingdoms</h3>
+      <pre id="society-readout">Society is forming…</pre>
+      <div id="military-orders">
+        <label for="military-company-select">Military company</label>
+        <select id="military-company-select"><option value="">No companies formed</option></select>
+        <button id="military-order-btn">Order to map location</button>
+        <button id="military-recall-btn">Recall company</button>
+      </div>
+    </section>
+    <section id="library-panel" hidden>
+      <button id="library-close" aria-label="Close">✕</button>
+      <h3>Library & world history</h3>
+      <p id="library-culture">Culture is developing…</p>
+      <label for="library-book-select">Written books</label>
+      <select id="library-book-select"><option value="">No books written yet</option></select>
+      <pre id="library-book-pages">The community has not written a book yet.</pre>
+      <div id="library-study">
+        <h4>Study from this book</h4>
+        <label for="library-reader-select">Reader at this settlement</label>
+        <select id="library-reader-select"><option value="">No eligible readers</option></select>
+        <label for="library-knowledge-select">Recorded topic</label>
+        <select id="library-knowledge-select"><option value="">No recorded topics</option></select>
+        <button id="library-study-btn">Study selected topic</button>
+        <p id="library-study-status">Reading reveals knowledge gradually; prerequisites still apply.</p>
+      </div>
+      <h4>Discoveries</h4>
+      <pre id="library-discoveries">No discoveries recorded.</pre>
+      <h4>Recent oral history</h4>
+      <pre id="library-rumours">No stories recorded.</pre>
+      <h4>Chronicle</h4>
+      <pre id="library-chronicle">No history recorded.</pre>
+    </section>
+    <section id="god-tools-panel" hidden>
+      <h3>World powers</h3>
+      <p>Choose a power, then tap the world to use it. Select the same power again to exit.</p>
+      <div id="god-tool-list">
+        <button data-god-power="rain">🌧 Rain</button>
+        <button data-god-power="fire">🔥 Fire</button>
+        <button data-god-power="tornado">🌪 Tornado</button>
+        <button data-god-power="volcano">🌋 Volcano</button>
+        <button data-god-power="tsunami">🌊 Tsunami</button>
+        <button data-god-power="quake">🌎 Earthquake</button>
+        <button data-god-power="mudslide">⛰ Mudslide</button>
+      </div>
+      <div id="wildlife-tools">
+        <h4>Place living creatures</h4>
+        <div id="animal-spawn-list">
+          <button data-animal-spawn="rabbit">🐇 Rabbit</button>
+          <button data-animal-spawn="deer">🦌 Deer</button>
+          <button data-animal-spawn="boar">🐗 Boar</button>
+          <button data-animal-spawn="fox">🦊 Fox</button>
+          <button data-animal-spawn="wolf">🐺 Wolf</button>
+          <button data-animal-spawn="bear">🐻 Bear</button>
+          <button data-animal-spawn="bird">🐦 Bird</button>
+          <button data-animal-spawn="fish">🐟 Fish</button>
+          <button data-animal-spawn="insect">🐞 Insect</button>
+        </div>
+        <div id="wildlife-counts">Wildlife populations loading…</div>
+      </div>
+    </section>
+    <button id="zoom-in" aria-label="Zoom in">＋</button>
+    <button id="zoom-out" aria-label="Zoom out">−</button>
+    <div id="seed-label"></div>
+    <div id="person-info" hidden>
+      <button id="person-close" aria-label="Close">✕</button>
+      <h3 id="person-name"></h3>
+      <div id="person-state"></div>
+      <div id="person-needs" class="needs"></div>
+      <div id="person-traits" class="traits"></div>
+      <div id="person-mind" class="mind"></div>
+      <div id="person-know" class="know"></div>
+      <div id="person-life" class="life"></div>
+      <div id="person-special"></div>
+    </div>
+    <div id="map-panel" hidden>
+      <h2 id="map-title">WORLD MAP</h2>
+      <canvas id="map-canvas"></canvas>
+      <p>Every chunk generated so far. The white dot is where you are looking.</p>
+      <button id="globe-btn">🌍 Globe</button>
+      <button id="elements-btn">⛏️ Elements: Off</button>
+      <div id="map-legend"></div>
+      <p id="map-info">Turn on Elements to see every deposit in view.</p>
+      <button id="map-close">Close</button>
+    </div>
+  </body>
+</html>
