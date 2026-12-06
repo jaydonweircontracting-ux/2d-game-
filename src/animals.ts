@@ -1,0 +1,271 @@
+// animals.ts — persistent, deterministic wildlife and food-web simulation.
+// Individuals live on the same seeded world as plants, climate and people.
+// The model is intentionally regional and day-stepped: no per-frame animal AI.
+
+import { hash2 } from './world';
+
+export type AnimalSpecies = 'rabbit' | 'deer' | 'boar' | 'fox' | 'wolf' | 'bear' | 'bird' | 'fish';
+export type AnimalDiet = 'herbivore' | 'omnivore' | 'carnivore';
+export type AnimalState = 'forage' | 'drink' | 'flee' | 'hunt' | 'rest' | 'migrate' | 'dead';
+
+export interface Animal {
+  id: number;
+  species: AnimalSpecies;
+  x: number;
+  y: number;
+  age: number;
+  hunger: number;
+  thirst: number;
+  health: number;
+  energy: number;
+  sex: 'female' | 'male';
+  state: AnimalState;
+  mateCooldown: number;
+  alive: boolean;
+}
+
+export interface AnimalWorld {
+  terrainAt(x: number, y: number): string;
+  biomeAt(x: number, y: number): string;
+  temperatureAt(x: number, y: number): number;
+  plantAt?(x: number, y: number): { stage: string; kind: string } | null;
+}
+
+export interface AnimalSpeciesInfo {
+  diet: AnimalDiet;
+  maturity: number;
+  lifespan: number;
+  speed: number;
+  biomes: string[];
+  prey: AnimalSpecies[];
+  color: string;
+  size: number;
+}
+
+export const ANIMAL_SPECIES: Record<AnimalSpecies, AnimalSpeciesInfo> = {
+  rabbit: { diet: 'herbivore', maturity: 24, lifespan: 900, speed: 3, biomes: ['grassland','forest','denseForest','wetland','tundra'], prey: [], color: '#b99a70', size: 0.34 },
+  deer: { diet: 'herbivore', maturity: 90, lifespan: 2200, speed: 4, biomes: ['grassland','forest','denseForest','wetland','tundra'], prey: [], color: '#a97845', size: 0.62 },
+  boar: { diet: 'omnivore', maturity: 110, lifespan: 1800, speed: 3, biomes: ['forest','denseForest','grassland','wetland'], prey: ['rabbit'], color: '#695044', size: 0.58 },
+  fox: { diet: 'carnivore', maturity: 100, lifespan: 1500, speed: 4, biomes: ['grassland','forest','denseForest','tundra'], prey: ['rabbit','bird'], color: '#d56e32', size: 0.42 },
+  wolf: { diet: 'carnivore', maturity: 150, lifespan: 1900, speed: 5, biomes: ['forest','denseForest','grassland','tundra','snow'], prey: ['rabbit','deer','boar'], color: '#777b83', size: 0.58 },
+  bear: { diet: 'omnivore', maturity: 240, lifespan: 4200, speed: 3, biomes: ['forest','denseForest','mountain','tundra'], prey: ['rabbit','deer','boar','fish'], color: '#59402f', size: 0.78 },
+  bird: { diet: 'omnivore', maturity: 45, lifespan: 1100, speed: 5, biomes: ['grassland','forest','denseForest','wetland','beach','desert','tundra'], prey: ['insect'], color: '#d7d1b7', size: 0.24 },
+  fish: { diet: 'herbivore', maturity: 60, lifespan: 1300, speed: 3, biomes: ['ocean','lake','freshwater'], prey: [], color: '#7bb7c8', size: 0.32 },
+};
+
+const LAND_SPECIES: AnimalSpecies[] = ['rabbit','deer','boar','fox','wolf','bear','bird'];
+const clamp = (v: number, lo = 0, hi = 100): number => Math.max(lo, Math.min(hi, v));
+const key = (x: number, y: number): string => `${x},${y}`;
+
+export interface WildlifeStats {
+  day: number;
+  total: number;
+  bySpecies: Record<AnimalSpecies, number>;
+  births: number;
+  deaths: number;
+  predation: number;
+  starvation: number;
+}
+
+export class Wildlife {
+  private animals = new Map<number, Animal>();
+  private nextId = 1;
+  private lastDay = 0;
+  private births = 0;
+  private deaths = 0;
+  private predation = 0;
+  private starvation = 0;
+  private readonly seed: number;
+  private readonly world: AnimalWorld;
+
+  constructor(seed: number, world: AnimalWorld, startX: number, startY: number) {
+    this.seed = seed | 0;
+    this.world = world;
+    this.populate(startX, startY);
+  }
+
+  private random(id: number, day: number, salt = 0): number {
+    return hash2(id * 17 + salt, day * 31 + salt * 7, this.seed ^ 0x71f15e);
+  }
+
+  private create(species: AnimalSpecies, x: number, y: number, age = 0): Animal {
+    const id = this.nextId++;
+    const a: Animal = {
+      id, species, x: Math.round(x), y: Math.round(y), age,
+      hunger: 12 + this.random(id, 1) * 22,
+      thirst: 10 + this.random(id, 2) * 22,
+      health: 100, energy: 70 + this.random(id, 3) * 30,
+      sex: this.random(id, 4) < 0.5 ? 'female' : 'male',
+      state: 'rest', mateCooldown: 0, alive: true,
+    };
+    this.animals.set(id, a);
+    return a;
+  }
+
+  private suitable(species: AnimalSpecies, x: number, y: number): boolean {
+    const terrain = this.world.terrainAt(x, y);
+    const biome = this.world.biomeAt(x, y);
+    if (species === 'fish') return terrain === 'water' || terrain === 'shallow';
+    if (terrain === 'water' || terrain === 'shallow' || terrain === 'rock') return false;
+    return ANIMAL_SPECIES[species].biomes.includes(biome);
+  }
+
+  private populate(cx: number, cy: number): void {
+    const candidates: Array<{x:number;y:number;biome:string;terrain:string}> = [];
+    for (let y = cy - 36; y <= cy + 36; y += 2) {
+      for (let x = cx - 36; x <= cx + 36; x += 2) {
+        const terrain = this.world.terrainAt(x, y);
+        const biome = this.world.biomeAt(x, y);
+        if (terrain !== 'water' && terrain !== 'shallow' && terrain !== 'rock') candidates.push({x,y,biome,terrain});
+      }
+    }
+    const selected = candidates.filter(p => hash2(p.x, p.y, this.seed ^ 0xa11a1) > 0.68);
+    for (const p of selected) {
+      const r = hash2(p.x, p.y, this.seed ^ 0xa11a2);
+      const species: AnimalSpecies = p.biome === 'desert' ? 'bird'
+        : p.biome === 'snow' || p.biome === 'tundra' ? (r < 0.45 ? 'rabbit' : r < 0.75 ? 'wolf' : 'deer')
+        : r < 0.30 ? 'rabbit' : r < 0.52 ? 'deer' : r < 0.64 ? 'bird'
+        : r < 0.76 ? 'boar' : r < 0.86 ? 'fox' : r < 0.95 ? 'wolf' : 'bear';
+      if (this.suitable(species, p.x, p.y) && this.animals.size < 110) {
+        const age = Math.floor(hash2(p.x, p.y, this.seed ^ 0xa11a3) * ANIMAL_SPECIES[species].maturity * 2);
+        this.create(species, p.x, p.y, age);
+      }
+    }
+    // Seed fish in nearby lakes/rivers/ocean shorelines.
+    for (let y = cy - 36; y <= cy + 36 && this.animals.size < 130; y += 3) {
+      for (let x = cx - 36; x <= cx + 36 && this.animals.size < 130; x += 3) {
+        const t = this.world.terrainAt(x, y);
+        if ((t === 'water' || t === 'shallow') && hash2(x, y, this.seed ^ 0xf15) > 0.72) this.create('fish', x, y, 30);
+      }
+    }
+  }
+
+  private nearbyWater(x: number, y: number): boolean {
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+      const t = this.world.terrainAt(x + dx, y + dy);
+      if (t === 'water' || t === 'shallow') return true;
+    }
+    return false;
+  }
+
+  private move(a: Animal, tx: number, ty: number, day: number): void {
+    const info = ANIMAL_SPECIES[a.species];
+    let bestX = a.x, bestY = a.y, best = -Infinity;
+    for (let dy = -info.speed; dy <= info.speed; dy++) {
+      for (let dx = -info.speed; dx <= info.speed; dx++) {
+        if (Math.abs(dx) + Math.abs(dy) > info.speed) continue;
+        const x = a.x + dx, y = a.y + dy;
+        if (!this.suitable(a.species, x, y)) continue;
+        const dist = Math.hypot(tx - x, ty - y);
+        const score = -dist + this.random(a.id, day, dx * 13 + dy * 29) * 1.5;
+        if (score > best) { best = score; bestX = x; bestY = y; }
+      }
+    }
+    a.x = bestX; a.y = bestY;
+  }
+
+  private die(a: Animal, byPredator: boolean, starvation: boolean): void {
+    if (!a.alive) return;
+    a.alive = false; a.state = 'dead'; this.deaths++;
+    if (byPredator) this.predation++;
+    if (starvation) this.starvation++;
+  }
+
+  private tick(a: Animal, day: number, live: Animal[]): void {
+    if (!a.alive) return;
+    const info = ANIMAL_SPECIES[a.species];
+    const r = this.random(a.id, day);
+    a.age++;
+    a.hunger = clamp(a.hunger + (info.diet === 'carnivore' ? 5.2 : 4.2));
+    a.thirst = clamp(a.thirst + 5.5);
+    a.energy = clamp(a.energy + (r < 0.45 ? 5 : -2));
+    if (a.mateCooldown > 0) a.mateCooldown--;
+
+    // Severe weather/temperature gradually harms animals outside their tolerance.
+    const temp = this.world.temperatureAt(a.x, a.y);
+    if ((temp < 0.08 && a.species !== 'wolf' && a.species !== 'bear') || (temp > 0.96 && a.species === 'rabbit')) a.health -= 2;
+    if (a.hunger >= 100 || a.thirst >= 100) a.health -= 8;
+    if (a.health <= 0 || a.age > info.lifespan) { this.die(a, false, a.hunger >= 90); return; }
+
+    // Predators select the closest eligible prey in their hunting radius.
+    if (info.prey.length) {
+      let prey: Animal | null = null, dist = 7;
+      for (const other of live) {
+        if (!other.alive || !info.prey.includes(other.species)) continue;
+        const d = Math.hypot(other.x - a.x, other.y - a.y);
+        if (d < dist) { dist = d; prey = other; }
+      }
+      if (prey && dist <= 1.5 && this.random(a.id, day, 91) < 0.72) {
+        this.die(prey, true, false);
+        a.hunger = clamp(a.hunger - (prey.species === 'deer' ? 65 : 42));
+        a.state = 'hunt';
+      } else if (prey && dist < 7 && a.energy > 15) {
+        a.state = 'hunt'; this.move(a, prey.x, prey.y, day);
+      }
+    }
+
+    // Flee from nearby predators.
+    if (a.alive && info.diet !== 'carnivore') {
+      const threat = live.find(o => o.alive && ANIMAL_SPECIES[o.species].prey.includes(a.species) && Math.hypot(o.x-a.x,o.y-a.y) < 5);
+      if (threat) {
+        a.state = 'flee';
+        this.move(a, a.x + (a.x - threat.x) * 3, a.y + (a.y - threat.y) * 3, day);
+      }
+    }
+
+    if (a.alive && a.thirst > 45) {
+      if (this.nearbyWater(a.x, a.y)) { a.thirst = clamp(a.thirst - 65); a.state = 'drink'; }
+      else this.move(a, a.x + (r < 0.5 ? 1 : -1) * 5, a.y + (r < 0.5 ? -1 : 1) * 5, day);
+    }
+    if (a.alive && a.hunger > 38 && info.diet !== 'carnivore') {
+      const plant = this.world.plantAt?.(a.x, a.y);
+      if (plant && plant.stage !== 'dead') {
+        a.hunger = clamp(a.hunger - (plant.kind === 'tree' ? 22 : 34));
+        a.state = 'forage';
+      } else {
+        this.move(a, a.x + Math.round((r - 0.5) * 8), a.y + Math.round((this.random(a.id, day, 17) - 0.5) * 8), day);
+        const nearbyPlant = this.world.plantAt?.(a.x, a.y);
+        if (nearbyPlant && nearbyPlant.stage !== 'dead') a.hunger = clamp(a.hunger - 26);
+        a.state = 'forage';
+      }
+    } else if (a.alive && a.hunger > 38 && info.diet === 'omnivore' && this.random(a.id, day, 21) < 0.35) {
+      a.hunger = clamp(a.hunger - 18); a.state = 'forage';
+    }
+    if (a.alive && a.energy < 20) a.state = 'rest';
+
+    // Mate only when a healthy adult female has a nearby adult male.
+    if (a.alive && a.sex === 'female' && a.age >= info.maturity && a.mateCooldown === 0 && a.health > 65 && a.hunger < 48 && this.random(a.id, day, 33) < 0.025 && live.length < 480) {
+      const mate = live.find(o => o.alive && o.species === a.species && o.sex === 'male' && o.age >= info.maturity && o.mateCooldown === 0 && Math.hypot(o.x-a.x,o.y-a.y) <= 4);
+      if (mate) {
+        const child = this.create(a.species, a.x + (r < 0.5 ? 1 : -1), a.y + (r < 0.5 ? -1 : 1), 0);
+        child.hunger = 5; child.health = 100; child.energy = 80;
+        a.mateCooldown = 180; mate.mateCooldown = 180; this.births++;
+      }
+    }
+  }
+
+  advanceToDay(day: number): void {
+    const target = Math.max(1, Math.floor(day));
+    if (target <= this.lastDay) return;
+    for (let d = this.lastDay + 1; d <= target; d++) {
+      const live = [...this.animals.values()].filter(a => a.alive);
+      for (const a of live) this.tick(a, d, live);
+      for (const [id, a] of this.animals) if (!a.alive && d - this.lastDay > 20) this.animals.delete(id);
+      this.lastDay = d;
+    }
+  }
+
+  list(): Animal[] {
+    return [...this.animals.values()].filter(a => a.alive).map(a => ({ ...a }));
+  }
+
+  at(x: number, y: number): Animal | null {
+    return this.list().find(a => a.x === x && a.y === y) ?? null;
+  }
+
+  stats(): WildlifeStats {
+    const bySpecies: Record<AnimalSpecies, number> = { rabbit:0,deer:0,boar:0,fox:0,wolf:0,bear:0,bird:0,fish:0 };
+    for (const a of this.animals.values()) if (a.alive) bySpecies[a.species]++;
+    return { day:this.lastDay,total:Object.values(bySpecies).reduce((s,n)=>s+n,0),bySpecies,births:this.births,deaths:this.deaths,predation:this.predation,starvation:this.starvation };
+  }
+}
