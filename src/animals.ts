@@ -132,23 +132,23 @@ export class Wildlife {
         this.create(species, p.x, p.y, age);
       }
     }
-    // Insects are the base of the food web and are common in productive land biomes.
-    for (let y = cy - 32; y <= cy + 32 && this.animals.size < 180; y += 3) {
-      for (let x = cx - 32; x <= cx + 32 && this.animals.size < 180; x += 3) {
-        if (this.suitable('insect', x, y) && hash2(x, y, this.seed ^ 0x1a5ec7) > 0.55) this.create('insect', x, y, 3);
-      }
-    }
-    // Insects are the base of the food web and are common in productive land biomes.
-    for (let y = cy - 32; y <= cy + 32 && this.animals.size < 180; y += 3) {
-      for (let x = cx - 32; x <= cx + 32 && this.animals.size < 180; x += 3) {
-        if (this.suitable('insect', x, y) && hash2(x, y, this.seed ^ 0x1a5ec7) > 0.55) this.create('insect', x, y, 3);
-      }
-    }
     // Seed fish in nearby lakes/rivers/ocean shorelines.
     for (let y = cy - 36; y <= cy + 36 && this.animals.size < 130; y += 3) {
       for (let x = cx - 36; x <= cx + 36 && this.animals.size < 130; x += 3) {
         const t = this.world.terrainAt(x, y);
         if ((t === 'water' || t === 'shallow') && hash2(x, y, this.seed ^ 0xf15) > 0.72) this.create('fish', x, y, 30);
+      }
+    }
+    // Insects are the base of the food web and are common in productive land biomes.
+    for (let y = cy - 32; y <= cy + 32 && this.animals.size < 180; y += 3) {
+      for (let x = cx - 32; x <= cx + 32 && this.animals.size < 180; x += 3) {
+        if (this.suitable('insect', x, y) && hash2(x, y, this.seed ^ 0x1a5ec7) > 0.55) this.create('insect', x, y, 3);
+      }
+    }
+    // Insects are the base of the food web and are common in productive land biomes.
+    for (let y = cy - 32; y <= cy + 32 && this.animals.size < 180; y += 3) {
+      for (let x = cx - 32; x <= cx + 32 && this.animals.size < 180; x += 3) {
+        if (this.suitable('insect', x, y) && hash2(x, y, this.seed ^ 0x1a5ec7) > 0.55) this.create('insect', x, y, 3);
       }
     }
   }
