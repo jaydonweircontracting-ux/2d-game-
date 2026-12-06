@@ -588,7 +588,7 @@ export class People {
     }
     for (let i = 0; i < PEOPLE_START; i++) {
       const site = this.sites[i % this.sites.length];
-      this.spawnPerson(site, i);
+      this.spawnPerson(site, i % this.sites.length);
     }
   }
 
