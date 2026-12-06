@@ -4623,7 +4623,19 @@ const URL = 'http://localhost:8903/';
     !!raid && raidAfter.raided, { raid, raidAfter });
 
   // 5b — Plague: a forced outbreak infects and sickens.
-  const plagueVictim = await page.evaluate((site) => window.__lr.forcePlague(site), raidSite);
+  // forcePlague needs living citizens AT the site — the
+  // realm's first site may be empty by now (migration and
+  // journeys move everyone out), so try each realm site
+  // until one yields a victim.
+  const plagueVictim = await page.evaluate(() => {
+    const realm = window.__lr.kingdoms()[0];
+    if (!realm) return null;
+    for (const site of realm.sites) {
+      const v = window.__lr.forcePlague(site);
+      if (v !== null) return v;
+    }
+    return null;
+  });
   await page.evaluate(() => { window.__lr.setTimeScale(0); window.__lr.advanceDays(5); });
   await sleep(600);
   const plagueAfter = plagueVictim !== null ? await page.evaluate((victim) => {
@@ -4794,6 +4806,26 @@ const URL = 'http://localhost:8903/';
 
   // — Empty Island: life goals, walls, castles, roads,
   // journeys, ships, pirates and the arc. —
+  // The arc needs a first fire — the V3 section's chunked
+  // advance never lights one, so build one the same way the
+  // M5 section does if the arc has no fire stage yet.
+  const arcHasFire = await page.evaluate(() => window.__lr.arc().some((s) => s.stage === 'fire'));
+  if (!arcHasFire) {
+    await page.evaluate(() => {
+      const p = window.__lr.people()[0];
+      if (!p) return;
+      window.__lr.setPersonKnowledge(p.id, 'stone-cutting', 4);
+      window.__lr.setPersonKnowledge(p.id, 'fire', 1);
+      window.__lr.setPersonCarried(p.id, 5, 0);
+      window.__lr.setPersonNeeds(p.id, { hunger: 90, thirst: 90, energy: 90, warmth: 80, health: 100 });
+      for (let i = 0; i < 10; i++) {
+        const res = window.__lr.experimentPerson(p.id, 'fire');
+        if (res && res.success) break;
+      }
+    });
+    await page.evaluate(() => { window.__lr.setTimeScale(0); window.__lr.advanceDays(1); });
+    await sleep(600);
+  }
   const eiSites = await page.evaluate(() => {
     const sites = window.__lr.peopleSites();
     let bestSite = 0, bestPop = -1;
