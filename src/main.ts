@@ -132,7 +132,7 @@ function makeWildlife(): Wildlife {
   }, camera.x, camera.y);
 }
 let wildlife = makeWildlife();
-let wildlifeVisible = !testMode;
+let wildlifeVisible = true;
 let activeAnimalSpawn: AnimalSpecies | null = null;
 // Place-names: seeded, deterministic — continents, areas and
 // chunks, from the same seed as the world.
@@ -142,6 +142,7 @@ let names = new Names(world.seed, camera.x, camera.y);
 // paths they walk wear into dirt. Paused in testmode so the
 // probe's world stays still until it turns them on.
 const testMode = new URLSearchParams(location.search).get('testmode') === '1';
+wildlifeVisible = !testMode;
 function makePeople(): People {
   const start = world.startCenter();
   const pp = new People(world.seed, {
@@ -1415,6 +1416,38 @@ function drawMain(): void {
     gameCtx.restore();
   }
   while (fi < figures.length) drawFigure(figures[fi++]);
+
+  // Individual wildlife is rendered as small, readable pixel creatures.
+  // It shares world coordinates with plants and people and is hidden on the planet overview.
+  if (wildlifeVisible && zoom >= PLANET_ZOOM) {
+    for (const a of wildlife.list()) {
+      if (a.x < x0 || a.x > x1 || a.y < y0 || a.y > y1) continue;
+      const info = ANIMAL_SPECIES[a.species];
+      const ax = ox + (a.x + 0.5) * s;
+      const ay = oy + (a.y + 0.72) * s;
+      const r = Math.max(1.1, info.size * 4.2 * zoom);
+      gameCtx.save();
+      gameCtx.translate(ax, ay);
+      gameCtx.fillStyle = info.color;
+      if (a.species === 'fish') {
+        gameCtx.beginPath(); gameCtx.ellipse(0, 0, r * 1.45, r * 0.65, 0, 0, Math.PI * 2); gameCtx.fill();
+        gameCtx.beginPath(); gameCtx.moveTo(-r, 0); gameCtx.lineTo(-r * 1.8, -r * 0.8); gameCtx.lineTo(-r * 1.8, r * 0.8); gameCtx.closePath(); gameCtx.fill();
+      } else if (a.species === 'bird') {
+        gameCtx.beginPath(); gameCtx.ellipse(0, 0, r, r * 0.58, 0, 0, Math.PI * 2); gameCtx.fill();
+        gameCtx.beginPath(); gameCtx.moveTo(r * 0.5, -r * 0.1); gameCtx.lineTo(r * 1.6, -r * 0.5); gameCtx.lineTo(r * 1.1, r * 0.35); gameCtx.closePath(); gameCtx.fill();
+      } else if (a.species === 'insect') {
+        gameCtx.fillRect(-r, -r * 0.5, r * 2, r);
+        gameCtx.strokeStyle = '#403b22'; gameCtx.lineWidth = Math.max(0.6, zoom * 0.7);
+        gameCtx.beginPath(); gameCtx.moveTo(-r * 0.4, 0); gameCtx.lineTo(-r, r); gameCtx.moveTo(r * 0.4, 0); gameCtx.lineTo(r, r); gameCtx.stroke();
+      } else {
+        gameCtx.beginPath(); gameCtx.ellipse(0, 0, r * 1.35, r * 0.75, 0, 0, Math.PI * 2); gameCtx.fill();
+        gameCtx.beginPath(); gameCtx.arc(r * 0.95, -r * 0.22, r * 0.52, 0, Math.PI * 2); gameCtx.fill();
+        gameCtx.strokeStyle = '#35291f'; gameCtx.lineWidth = Math.max(0.7, zoom * 0.8);
+        gameCtx.beginPath(); gameCtx.moveTo(-r * 0.6, r * 0.3); gameCtx.lineTo(-r * 0.8, r); gameCtx.moveTo(r * 0.25, r * 0.3); gameCtx.lineTo(r * 0.35, r); gameCtx.stroke();
+      }
+      gameCtx.restore();
+    }
+  }
 
   // Fruit on fruiting trees, drawn over the canopies.
   for (const d of fruitDots) {
