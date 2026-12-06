@@ -4,7 +4,7 @@
 
 import { hash2 } from './world';
 
-export type AnimalSpecies = 'rabbit' | 'deer' | 'boar' | 'fox' | 'wolf' | 'bear' | 'bird' | 'fish';
+export type AnimalSpecies = 'rabbit' | 'deer' | 'boar' | 'fox' | 'wolf' | 'bear' | 'bird' | 'fish' | 'insect';
 export type AnimalDiet = 'herbivore' | 'omnivore' | 'carnivore';
 export type AnimalState = 'forage' | 'drink' | 'flee' | 'hunt' | 'rest' | 'migrate' | 'dead';
 
@@ -22,6 +22,7 @@ export interface Animal {
   state: AnimalState;
   mateCooldown: number;
   alive: boolean;
+  deadAt?: number;
 }
 
 export interface AnimalWorld {
@@ -50,10 +51,10 @@ export const ANIMAL_SPECIES: Record<AnimalSpecies, AnimalSpeciesInfo> = {
   wolf: { diet: 'carnivore', maturity: 150, lifespan: 1900, speed: 5, biomes: ['forest','denseForest','grassland','tundra','snow'], prey: ['rabbit','deer','boar'], color: '#777b83', size: 0.58 },
   bear: { diet: 'omnivore', maturity: 240, lifespan: 4200, speed: 3, biomes: ['forest','denseForest','mountain','tundra'], prey: ['rabbit','deer','boar','fish'], color: '#59402f', size: 0.78 },
   bird: { diet: 'omnivore', maturity: 45, lifespan: 1100, speed: 5, biomes: ['grassland','forest','denseForest','wetland','beach','desert','tundra'], prey: ['insect'], color: '#d7d1b7', size: 0.24 },
-  fish: { diet: 'herbivore', maturity: 60, lifespan: 1300, speed: 3, biomes: ['ocean','lake','freshwater'], prey: [], color: '#7bb7c8', size: 0.32 },
+  fish: { diet: 'omnivore', maturity: 60, lifespan: 1300, speed: 3, biomes: ['ocean','lake','freshwater'], prey: [], color: '#7bb7c8', size: 0.32 },
+  insect: { diet: 'herbivore', maturity: 5, lifespan: 120, speed: 2, biomes: ['grassland','forest','denseForest','wetland','beach','desert','tundra'], prey: [], color: '#9b8b42', size: 0.12 },
 };
 
-const LAND_SPECIES: AnimalSpecies[] = ['rabbit','deer','boar','fox','wolf','bear','bird'];
 const clamp = (v: number, lo = 0, hi = 100): number => Math.max(lo, Math.min(hi, v));
 const key = (x: number, y: number): string => `${x},${y}`;
 
@@ -166,7 +167,7 @@ export class Wildlife {
 
   private die(a: Animal, byPredator: boolean, starvation: boolean): void {
     if (!a.alive) return;
-    a.alive = false; a.state = 'dead'; this.deaths++;
+    a.alive = false; a.state = 'dead'; a.deadAt = this.lastDay + 1; this.deaths++;
     if (byPredator) this.predation++;
     if (starvation) this.starvation++;
   }
@@ -250,7 +251,7 @@ export class Wildlife {
     for (let d = this.lastDay + 1; d <= target; d++) {
       const live = [...this.animals.values()].filter(a => a.alive);
       for (const a of live) this.tick(a, d, live);
-      for (const [id, a] of this.animals) if (!a.alive && d - this.lastDay > 20) this.animals.delete(id);
+      for (const [id, a] of this.animals) if (!a.alive && a.deadAt !== undefined && d - a.deadAt > 30) this.animals.delete(id);
       this.lastDay = d;
     }
   }
@@ -264,7 +265,7 @@ export class Wildlife {
   }
 
   stats(): WildlifeStats {
-    const bySpecies: Record<AnimalSpecies, number> = { rabbit:0,deer:0,boar:0,fox:0,wolf:0,bear:0,bird:0,fish:0 };
+    const bySpecies: Record<AnimalSpecies, number> = { rabbit:0,deer:0,boar:0,fox:0,wolf:0,bear:0,bird:0,fish:0,insect:0 };
     for (const a of this.animals.values()) if (a.alive) bySpecies[a.species]++;
     return { day:this.lastDay,total:Object.values(bySpecies).reduce((s,n)=>s+n,0),bySpecies,births:this.births,deaths:this.deaths,predation:this.predation,starvation:this.starvation };
   }
