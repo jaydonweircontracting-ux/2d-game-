@@ -250,6 +250,23 @@ export class Society {
     return winner?names[winner[0]]:'Oral tradition';
   }
   private leadership(p:SocietyCitizen):number{return p.traits.ambition*0.35+p.traits.cooperation*0.25+p.traits.intelligence*0.25+p.traits.sociability*0.15;}
+  /** Political owner of a world coordinate. Overlapping spheres are
+   * resolved by the nearest member settlement relative to each realm's radius. */
+  territoryAt(x:number,y:number,settlements:SocietySettlement[]):number|null {
+    let owner:number|null=null,bestRatio=1;
+    for(const kingdom of this.kingdoms.values()){
+      let nearest=Infinity;
+      for(const siteId of kingdom.sites){
+        const site=settlements[siteId];if(!site)continue;
+        nearest=Math.min(nearest,Math.hypot(site.x-x,site.y-y));
+      }
+      const ratio=nearest/Math.max(1,kingdom.territoryRadius);
+      if(ratio<=1&&(ratio<bestRatio||(ratio===bestRatio&&owner!==null&&kingdom.population>(this.kingdoms.get(owner)?.population??0)))){
+        bestRatio=ratio;owner=kingdom.id;
+      }
+    }
+    return owner;
+  }
   snapshot():SocietySnapshot {
     return {day:this.lastDay<0?1:this.lastDay,families:[...this.families.values()].map(f=>({...f,parents:[...f.parents],members:f.members.map(m=>({...m}))})),
       kingdoms:[...this.kingdoms.values()].map(k=>({...k,sites:[...k.sites],relations:[...k.relations],territorySites:[...k.territorySites],succession:[...k.succession],levyIds:[...k.levyIds]})),events:this.events.slice(-120).map(e=>({...e})),
