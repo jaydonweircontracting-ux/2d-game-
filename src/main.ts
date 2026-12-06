@@ -2190,11 +2190,53 @@ function drawMap(): void {
     mapCtx.fillStyle = `rgba(6, 10, 32, ${mapDark.toFixed(3)})`;
     mapCtx.fillRect(0, 0, tiles * scale, tiles * scale);
   }
-  // Kingdom territories: dashed rings around member settlements.
-  // The same radius and site membership are exposed by society() for probes.
+  // Political territory: translucent owned land with crisp borders.
+  // Ownership is a nearest-settlement influence field, constrained by each
+  // kingdom's current territory radius. This is a real tile overlay, not only
+  // decorative rings around settlement centres.
   const territoryColors = ['#ffd166','#7bdff2','#b2f7ef','#f7aef8','#caffbf','#ffadad'];
   const societySnapshot = society.snapshot();
   const knownSites = people.siteList();
+  const territoryOwners = new Int32Array(tiles * tiles);
+  territoryOwners.fill(-1);
+  mapCtx.save();
+  mapCtx.globalAlpha = 0.18;
+  for (let ty = 0; ty < tiles; ty++) {
+    for (let tx = 0; tx < tiles; tx++) {
+      const kingdomId = society.territoryAt(ox + tx + 0.5, oy + ty + 0.5, knownSites);
+      if (kingdomId === null) continue;
+      const ownerIndex = societySnapshot.kingdoms.findIndex(k => k.id === kingdomId);
+      if (ownerIndex < 0) continue;
+      territoryOwners[ty * tiles + tx] = ownerIndex;
+      mapCtx.fillStyle = territoryColors[ownerIndex % territoryColors.length];
+      mapCtx.fillRect(tx * scale, ty * scale, scale, scale);
+    }
+  }
+  mapCtx.restore();
+  // Draw the actual border where an owned tile meets another realm or
+  // unclaimed land. The dashed settlement rings remain as local influence cues.
+  mapCtx.save();
+  mapCtx.lineWidth = Math.max(1, scale * 0.7);
+  mapCtx.setLineDash([]);
+  for (let ownerIndex = 0; ownerIndex < societySnapshot.kingdoms.length; ownerIndex++) {
+    mapCtx.strokeStyle = territoryColors[ownerIndex % territoryColors.length];
+    mapCtx.beginPath();
+    for (let ty = 0; ty < tiles; ty++) {
+      for (let tx = 0; tx < tiles; tx++) {
+        if (territoryOwners[ty * tiles + tx] !== ownerIndex) continue;
+        const left = tx > 0 ? territoryOwners[ty * tiles + tx - 1] : -1;
+        const right = tx + 1 < tiles ? territoryOwners[ty * tiles + tx + 1] : -1;
+        const up = ty > 0 ? territoryOwners[(ty - 1) * tiles + tx] : -1;
+        const down = ty + 1 < tiles ? territoryOwners[(ty + 1) * tiles + tx] : -1;
+        if (left !== ownerIndex) { mapCtx.moveTo(tx * scale, ty * scale); mapCtx.lineTo(tx * scale, (ty + 1) * scale); }
+        if (right !== ownerIndex) { mapCtx.moveTo((tx + 1) * scale, ty * scale); mapCtx.lineTo((tx + 1) * scale, (ty + 1) * scale); }
+        if (up !== ownerIndex) { mapCtx.moveTo(tx * scale, ty * scale); mapCtx.lineTo((tx + 1) * scale, ty * scale); }
+        if (down !== ownerIndex) { mapCtx.moveTo(tx * scale, (ty + 1) * scale); mapCtx.lineTo((tx + 1) * scale, (ty + 1) * scale); }
+      }
+    }
+    mapCtx.stroke();
+  }
+  mapCtx.restore();
   for (const kingdom of societySnapshot.kingdoms) {
     mapCtx.save();
     mapCtx.strokeStyle = territoryColors[(kingdom.id - 1) % territoryColors.length];
@@ -3272,6 +3314,7 @@ function advanceDays(n: number): void {
   society: () => society.snapshot(),
   families: () => society.snapshot().families,
   kingdoms: () => society.snapshot().kingdoms,
+  kingdomAt: (x:number,y:number) => society.territoryAt(x,y,people.siteList()),
   familyOf: (personId:number) => society.familyOf(personId),
   societyHistory: () => society.snapshot().events,
   // Emotional life, personal wants, cultural discoveries, oral rumours and books.
