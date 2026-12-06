@@ -4626,13 +4626,13 @@ const URL = 'http://localhost:8903/';
   const plagueVictim = await page.evaluate((site) => window.__lr.forcePlague(site), raidSite);
   await page.evaluate(() => { window.__lr.setTimeScale(0); window.__lr.advanceDays(5); });
   await sleep(600);
-  const plagueAfter = plagueVictim ? await page.evaluate((victim) => {
+  const plagueAfter = plagueVictim !== null ? await page.evaluate((victim) => {
     const d = window.__lr.personDetail(victim);
     return { infected: window.__lr.kingdomInfected(), health: d?.needs.health ?? null,
       plagueEvent: window.__lr.chronicle().some((e) => e.title.includes('Plague')) };
   }, plagueVictim) : null;
   check('a forced plague infects and sickens, recorded in the chronicle',
-    !!plagueVictim && (plagueAfter?.infected.length ?? 0) >= 1 && (plagueAfter?.health ?? 100) < 100 && !!plagueAfter?.plagueEvent,
+    plagueVictim !== null && (plagueAfter?.infected.length ?? 0) >= 1 && (plagueAfter?.health ?? 100) < 100 && !!plagueAfter?.plagueEvent,
     { plagueVictim, plagueAfter });
 
   // 5c — Rot: stored food spoils, recorded in the chronicle.
@@ -4644,17 +4644,23 @@ const URL = 'http://localhost:8903/';
     rotSites: window.__lr.kingdom().rotSites,
   }), raidSite);
   check('rot takes hold in stored food, recorded in the chronicle',
-    rotAfter.rotEvent && rotAfter.rotSites.includes(raidSite), { rotAfter });
+    rotAfter.rotEvent && rotAfter.rotSites.some((r) => r.site === raidSite), { rotAfter });
 
   // 6 — Burial: a grove burial is recorded on the life record
   // and enriches the soil where the person last stood.
   await page.evaluate(() => { window.__lr.setTimeScale(0); window.__lr.advanceDays(1); });
   await sleep(600);
   const burialTarget = await page.evaluate(() => {
-    const ps = window.__lr.people();
+    // The target must live in the realm whose burial law we
+    // set — the first adult in the list may have migrated to
+    // another settlement or no realm at all, and would be
+    // burned by default instead of laid in the grove.
+    const realm = window.__lr.kingdoms()[0];
+    if (!realm) return null;
+    const ps = window.__lr.people().filter((q) => realm.sites.includes(q.site));
     const p = ps.find((q) => q.ageDays >= 18 * 120) ?? ps[0];
-    if (!p || !window.__lr.kingdoms()[0]) return null;
-    window.__lr.setBurial(window.__lr.kingdoms()[0].id, 'grove');
+    if (!p) return null;
+    window.__lr.setBurial(realm.id, 'grove');
     const soil = window.__lr.soilAt(p.x, p.y);
     window.__lr.killPerson(p.id, 'test burial');
     return { id: p.id, x: p.x, y: p.y, fertility: soil.fertility };
@@ -4680,9 +4686,16 @@ const URL = 'http://localhost:8903/';
     const ps = window.__lr.people();
     const cand = ps.find((p) => p.ageDays >= 18 * 120
       && (window.__lr.personDetail(p.id)?.traits?.ambition ?? 99) <= 70
-      && ps.some((q) => q.id !== p.id && q.site === p.site && q.food > 0
-        && Math.max(Math.abs(q.x - p.x), Math.abs(q.y - p.y)) <= 3));
+      && ps.some((q) => q.id !== p.id && q.site === p.site));
     if (!cand) return null;
+    const victim = ps.find((q) => q.id !== cand.id && q.site === cand.site);
+    if (!victim) return null;
+    // Nobody carries food at the moment the probe looks — hand
+    // the victim food outright and put the thief beside them,
+    // so the theft the justice system picks up has something
+    // to steal.
+    window.__lr.setPersonCarried(victim.id, victim.carried ?? 0, 5);
+    window.__lr.directPerson(cand.id, victim.x, victim.y);
     window.__lr.forceCrime(cand.id);
     return { id: cand.id, site: cand.site };
   });
@@ -4733,7 +4746,20 @@ const URL = 'http://localhost:8903/';
   const rebelSite = await page.evaluate(() => {
     const k = window.__lr.kingdoms()[0];
     if (!k || !k.sites.length) return null;
-    const site = k.sites[0];
+    // The farthest site from the capital: the leader's faith
+    // cannot reach it to convert the dissenters, so the
+    // unrest survives the 30-day clock. The nearest site
+    // converts back to the leader's faith within a day and
+    // the counter resets forever.
+    const sites = window.__lr.peopleSites();
+    const cap = sites[k.capitalSite];
+    let site = k.sites[0]; let best = -1;
+    for (const s of k.sites) {
+      const xy = sites[s];
+      if (!xy) continue;
+      const d = Math.hypot(xy.x - cap.x, xy.y - cap.y);
+      if (d > best) { best = d; site = s; }
+    }
     window.__lr.setTaxRate(k.id, 0.5);
     window.__lr.forceFaith(k.leaderId, 'hearth');
     const ps = window.__lr.people().filter((p) => p.site === site && p.id !== k.leaderId);
@@ -4742,9 +4768,9 @@ const URL = 'http://localhost:8903/';
   });
   let rebelState = null;
   for (let i = 0; i < 34; i++) {
-    // Re-apply the grove faith every few days: the leader
+    // Re-apply the grove faith every day: the leader
     // preaches, and converts would collapse the dissent.
-    if (i % 5 === 4 && rebelSite) {
+    if (rebelSite) {
       await page.evaluate((r) => {
         const leader = window.__lr.kingdoms().find((k) => k.id === r.kingdomId)?.leaderId;
         const ps = window.__lr.people().filter((p) => p.site === r.site && p.id !== leader);

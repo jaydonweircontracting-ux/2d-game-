@@ -1114,6 +1114,14 @@ export class People {
   }
 
   private step(p: Person, mins: number): void {
+    // A forced death (killPerson, murder, plague) sets health
+    // to 0 — check BEFORE the needs tick, or a well-fed
+    // person heals back above 0 in decayNeeds (HEALTH_HEAL)
+    // and never dies at all.
+    if (p.needs.health <= 0) {
+      this.die(p);
+      return;
+    }
     // Needs tick first: every step is game time, so decay
     // is per game-minute and independent of step rate.
     this.decayNeeds(p, mins);
