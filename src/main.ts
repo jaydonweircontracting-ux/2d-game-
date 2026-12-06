@@ -2194,6 +2194,29 @@ function drawMap(): void {
     mapCtx.fillStyle = `rgba(6, 10, 32, ${mapDark.toFixed(3)})`;
     mapCtx.fillRect(0, 0, tiles * scale, tiles * scale);
   }
+  // Kingdom territories: dashed rings around member settlements.
+  // The same radius and site membership are exposed by society() for probes.
+  const territoryColors = ['#ffd166','#7bdff2','#b2f7ef','#f7aef8','#caffbf','#ffadad'];
+  const societySnapshot = society.snapshot();
+  const knownSites = people.siteList();
+  for (const kingdom of societySnapshot.kingdoms) {
+    mapCtx.save();
+    mapCtx.strokeStyle = territoryColors[(kingdom.id - 1) % territoryColors.length];
+    mapCtx.lineWidth = Math.max(1.5, scale * 0.55);
+    mapCtx.setLineDash([Math.max(3, scale * 2), Math.max(2, scale * 1.2)]);
+    for (const siteId of kingdom.sites) {
+      const site = knownSites[siteId];
+      if (!site) continue;
+      const cx = (site.x - ox + 0.5) * scale;
+      const cy = (site.y - oy + 0.5) * scale;
+      mapCtx.beginPath();
+      mapCtx.arc(cx, cy, kingdom.territoryRadius * scale, 0, Math.PI * 2);
+      mapCtx.stroke();
+    }
+    mapCtx.restore();
+    const capital = knownSites[kingdom.capitalSite];
+    if (capital) chip(kingdom.name, (capital.x - ox) * scale, (capital.y - oy - 5) * scale, 'bold 10px Georgia, serif');
+  }
   // Settlements that have been named show their name too —
   // drawn BEFORE the huts, so a hut dot never hides under
   // the settlement's own name chip.
