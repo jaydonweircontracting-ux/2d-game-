@@ -868,6 +868,20 @@ function stubWorld(seed) {
     },
   };
 }
+/** Same stub, but the water is one finite river (y=0,
+ * x -80..80) instead of infinite diagonals: sites on
+ * both banks are reachable from each other by routing
+ * around the river's ends, which is what journeys need. */
+function journeyStubWorld(seed) {
+  const base = stubWorld(seed);
+  return {
+    ...base,
+    terrainAt(x, y) {
+      if (y === 0 && Math.abs(x) <= 80) return 'water';
+      return base.terrainAt(x, y) === 'water' ? 'grass' : base.terrainAt(x, y);
+    },
+  };
+}
 function peopleDigest(people) {
   return JSON.stringify({
     list: people.peopleList(),
@@ -1704,6 +1718,116 @@ const ppTier = new P.People(42, stubWorld(42), 0, 0, true);
 check('site tiers: camp at day 1, timber at day 31, town at day 91', ppTier.siteTier(0, 1) === 0 && ppTier.siteTier(0, 31) === 1 && ppTier.siteTier(0, 91) === 2, {
   t1: ppTier.siteTier(0, 1), t31: ppTier.siteTier(0, 31), t91: ppTier.siteTier(0, 91),
 });
+
+// — 13c. Empty Island: life goals, walls, castles, roads,
+// journeys. Same seed + same fixed dt = identical goals,
+// walls, roads and journeys; a wall is a real barrier
+// (walkable() false on a wall tile, true on a gate), a
+// castle is the top tier, a road never fades, and a
+// traveller walks to another settlement and comes home.
+const ppE1 = new P.People(42, stubWorld(42), 0, 0, true);
+const ppE2 = new P.People(42, stubWorld(42), 0, 0, true);
+// Drive across a day boundary: goals are picked in the
+// day-change block, so a day-1-only drive never picks one.
+for (let f = 0; f < 300; f++) {
+  ppE1.update(1 / 60, 6, 1, 12 * 60);
+  ppE2.update(1 / 60, 6, 1, 12 * 60);
+}
+for (let f = 0; f < 300; f++) {
+  ppE1.update(1 / 60, 6, 2, 12 * 60);
+  ppE2.update(1 / 60, 6, 2, 12 * 60);
+}
+const goalsE1 = ppE1.peopleList().map((p) => ppE1.personDetail(p.id)?.goal?.kind ?? null);
+const goalsE2 = ppE2.peopleList().map((p) => ppE2.personDetail(p.id)?.goal?.kind ?? null);
+check('same seed + same fixed dt = same life goals', JSON.stringify(goalsE1) === JSON.stringify(goalsE2), { goals: goalsE1 });
+check('adults pick life goals from their own state', goalsE1.some((g) => g !== null), { goals: goalsE1 });
+const goalPerson = ppE1.peopleList().find((p) => p.ageDays >= 16 * 120);
+check('setGoal gives a person a goal directly', !!goalPerson && ppE1.setGoal(goalPerson.id, 'learn-craft') && ppE1.personDetail(goalPerson.id)?.goal?.kind === 'learn-craft', { id: goalPerson?.id });
+// Walls: a forced wall is complete, its tiles block
+// movement, and its gates stay open.
+const ppW = new P.People(42, stubWorld(42), 0, 0, true);
+const wallBefore = ppW.wallAt(0);
+check('a fresh site has an incomplete wall ring', wallBefore.total > 0 && wallBefore.built === 0 && !wallBefore.complete, { wall: wallBefore });
+check('forcing a wall completes the ring', ppW.forceWall(0) && ppW.wallAt(0).complete && ppW.wallAt(0).built === ppW.wallAt(0).total, { wall: ppW.wallAt(0) });
+// Every non-empty ring has a way through, even where
+// the coast or forest blocks both side midpoints (the
+// gate falls back to any valid ring tile).
+const gateOk = ppW.siteList().every((s, i) => ppW.wallRing(i).length === 0 || ppW.wallGates(i).length >= 1);
+check('every walled settlement has at least one gate', gateOk, { gates: ppW.siteList().map((s, i) => ppW.wallGates(i).length) });
+const wallTile = ppW.wallTilesList(0)[0];
+const gateTile = ppW.wallGates(0)[0];
+check('a wall tile blocks movement and a gate does not', !!wallTile && !ppW.walkable(wallTile.x, wallTile.y) && (!gateTile || ppW.walkable(gateTile.x, gateTile.y)), { wallTile, gateTile });
+// A person outside a walled settlement can still reach
+// inside — the path goes through a gate, the only way in.
+const outsider = ppW.peopleList().find((p) => p.site === 0);
+const site0 = ppW.siteList()[0];
+let reachedInside = false;
+if (outsider && site0) {
+  ppW.directPerson(outsider.id, site0.x + 10, site0.y);
+  ppW.orderPersonTo(outsider.id, site0.x, site0.y);
+  for (let f = 0; f < 1500 && !reachedInside; f++) {
+    ppW.update(1 / 60, 6, 1, 12 * 60);
+    const d = ppW.personDetail(outsider.id);
+    if (d && Math.max(Math.abs(d.x - site0.x), Math.abs(d.y - site0.y)) <= 2) reachedInside = true;
+  }
+}
+check('a person outside a walled settlement reaches the inside through a gate', reachedInside, { outsider: outsider?.id });
+// Castles: a forced castle is the top tier.
+const ppC2 = new P.People(42, stubWorld(42), 0, 0, true);
+check('forcing a castle completes the keep and makes the site tier 3', ppC2.forceCastle(0) && ppC2.castleAt(0)?.builtDay !== null && ppC2.siteTier(0, 1) === 3, { castle: ppC2.castleAt(0), tier: ppC2.siteTier(0, 1) });
+// Roads: a trail worn to a road never fades below the
+// floor, and roadsIn reports it.
+const ppR = new P.People(42, stubWorld(42), 0, 0, true);
+const roadTiles = [{ x: 5, y: 5 }, { x: 6, y: 5 }, { x: 7, y: 5 }];
+for (const t of roadTiles) ppR.setTrailWear(t.x, t.y, 0.9);
+check('a worn trail becomes a maintained road', roadTiles.every((t) => ppR.isRoad(t.x, t.y)) && ppR.roadsIn(0, 0, 10, 10).length === 3, { roads: ppR.roadsIn(0, 0, 10, 10).length });
+for (let f = 0; f < 600; f++) ppR.update(1 / 60, 6, 2, 12 * 60);
+check('a maintained road never fades below the floor', roadTiles.every((t) => ppR.isRoad(t.x, t.y) && ppR.trailWearAt(t.x, t.y) >= 0.5), { wear: roadTiles.map((t) => ppR.trailWearAt(t.x, t.y)) });
+// Journeys: a traveller walks to another settlement,
+// visits, and comes home — deterministically. The
+// journey stub uses a FINITE river (the main stub's
+// water is infinite diagonals, which no 4-directional
+// path can ever cross, so no inter-site return is
+// possible there); the finite river ends, so paths
+// route around it, like the real game's rivers.
+const ppJ1 = new P.People(42, journeyStubWorld(42), 0, 0, true);
+const ppJ2 = new P.People(42, journeyStubWorld(42), 0, 0, true);
+const traveller = ppJ1.peopleList().find((p) => p.site === 0 && p.ageDays >= 16 * 120);
+const traveller2 = ppJ2.peopleList().find((p) => p.id === traveller?.id);
+const destSite = ppJ1.siteList().length > 1 ? 1 : null;
+if (traveller && traveller2 && destSite !== null) {
+  // Place both travellers beside the destination first,
+  // so the journey's path is short and the walk is quick.
+  const dest = ppJ1.siteList()[destSite];
+  ppJ1.directPerson(traveller.id, dest.x + 2, dest.y);
+  ppJ2.directPerson(traveller2.id, dest.x + 2, dest.y);
+  const started1 = ppJ1.forceJourney(traveller.id, destSite);
+  const started2 = ppJ2.forceJourney(traveller2.id, destSite);
+  check('a journey starts to another settlement', started1 && started2 && ppJ1.journeys().some((j) => j.id === traveller.id), { traveller: traveller?.id, destSite });
+  for (let f = 0; f < 300; f++) {
+    ppJ1.update(1 / 60, 6, 1, 12 * 60);
+    ppJ2.update(1 / 60, 6, 1, 12 * 60);
+  }
+  const d1 = ppJ1.personDetail(traveller.id);
+  const d2 = ppJ2.personDetail(traveller2.id);
+  check('same seed + same fixed dt = same journey state', d1?.state === d2?.state && d1?.site === d2?.site && d1?.x === d2?.x && d1?.y === d2?.y, { s1: d1?.state, s2: d2?.state, site1: d1?.site, site2: d2?.site });
+  check('a traveller arrives and visits the destination settlement', d1?.site === destSite && d1?.state === 'visit', { state: d1?.state, site: d1?.site });
+  // Skip the long stay and watch the return leg walk home
+  // (no teleport mid-journey: directPerson resets the
+  // traveller's state and home, stranding the journey).
+  ppJ1.setJourneyWait(traveller.id, 1);
+  let home = false;
+  for (let f = 0; f < 3000 && !home; f++) {
+    ppJ1.update(1 / 60, 6, 1, 12 * 60);
+    const d = ppJ1.personDetail(traveller.id);
+    // The return completes the journey; the traveller may
+    // then move on with the frontier if the home site
+    // fills (siteFull), so completion — not the final
+    // site — is the assertion.
+    if (d && d.journey === null && d.journeysDone >= 1) home = true;
+  }
+  check('a traveller comes home and the journey completes', home, { journeysDone: ppJ1.personDetail(traveller.id)?.journeysDone });
+}
 check('no scars before any building', ppTier.scarsIn(-100, -100, 100, 100).length === 0, {});
 
 const simFails = results.filter((r) => !r.ok).length;

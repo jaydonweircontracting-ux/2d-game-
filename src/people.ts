@@ -116,7 +116,17 @@ export type PersonState =
   | 'toFurnace'
   | 'smelt'
   | 'buildFurnace'
-  | 'makeTool';
+  | 'makeTool'
+  /** Empty Island — a journey between settlements, on foot
+   * ('travel' there, 'visit' while staying, 'travel' home),
+   * by ship ('sail' rides a ship route), or building the
+   * settlement's defences ('buildWall' a palisade tile,
+   * 'buildCastle' the keep). */
+  | 'travel'
+  | 'visit'
+  | 'sail'
+  | 'buildWall'
+  | 'buildCastle';
 
 /** A person's needs, 0–100. Hunger and thirst fall over
  * game time; energy falls while active and restores while
@@ -168,6 +178,61 @@ export interface SiteGovernance {
 }
 export const DEFAULT_WAGES: Record<Trade, number> = { farming: 3, mining: 1, smithing: 2, wood: 1 };
 
+/** Empty Island — life goals. A goal is a long-term aim a
+ * person picks for themselves from their own state (needs,
+ * traits, knowledge, site) and that STEERS the brain: the
+ * person chooses work and journeys that serve it, through
+ * the same decide() everyone uses — there is no second
+ * brain. A completed goal is recorded in the life record
+ * and chronicled by main.ts (drainGoalEvents). The wants
+ * layer (social.ts) feeds goals: a person whose wants
+ * keep naming family, craft or travel will pick that goal. */
+export type GoalKind = 'build-house' | 'learn-craft' | 'raise-family' | 'see-far-coast' | 'found-settlement' | 'master-trade';
+export interface Goal { kind: GoalKind; detail: string; startedDay: number; }
+export const GOAL_LABEL: Record<GoalKind, string> = {
+  'build-house': 'Build a house',
+  'learn-craft': 'Learn a craft',
+  'raise-family': 'Raise a family',
+  'see-far-coast': 'See the far coast',
+  'found-settlement': 'Found a settlement',
+  'master-trade': 'Master a trade',
+};
+/** A journey between settlements (Empty Island roads +
+ * travel): on foot the person walks a real BFS path and
+ * stays as a visitor; by sea they ride a ship route at
+ * ship speed (1 tile per 30 game-minutes) and disembark
+ * at the far end. Cargo is real grain/bread taken from
+ * the home granary and stored at the destination. */
+export interface Journey {
+  destSite: number;
+  homeSite: number;
+  phase: 'out' | 'visit' | 'home' | 'sail-out' | 'sail-home';
+  /** Ship route tiles when travelling by sea. */
+  route: Array<{ x: number; y: number }>;
+  /** Position along the route (float — the ship moves a
+   * fraction of a tile per step). */
+  routePos: number;
+  cargoGrain: number;
+  cargoBread: number;
+  /** Steps left visiting before the return leg. */
+  wait: number;
+}
+/** One ship route as main.ts computes it (valdrin.ts):
+ * the site the ship sails from and the tiles it visits. */
+export interface ShipRouteIn { homeSite: number; tiles: Array<{ x: number; y: number }>; }
+/** A castle under construction or standing (Empty Island):
+ * a stone keep at the settlement centre, built by
+ * residents carrying stone and wood to it. Towers are the
+ * four ring corners of the palisade, drawn by the renderer. */
+export interface Castle {
+  site: number;
+  x: number;
+  y: number;
+  stone: number;
+  wood: number;
+  builtDay: number | null;
+}
+
 /** Skill XP multipliers by race (Valdrin V2 trade
  * affinities): elves favour woodcraft and gathering,
  * humans favour farming, cooking and metalcraft.
@@ -212,6 +277,8 @@ export interface LifeRecord {
   /** How the dead were laid to rest (Valdrin V3 burial):
    * 'burn' (the pyre) or 'grove' (fed to the grove). */
   burial: 'burn' | 'grove' | null;
+  /** Life goals completed (Empty Island): kind + day. */
+  goals: Array<{ kind: string; day: number }>;
 }
 
 /** Military equipment is separate from working tools. Gear is
@@ -246,6 +313,18 @@ export interface Person {
    * it started. Set by Society through setCourtship. */
   courting: number | null;
   courtshipDay: number;
+  /** Life goal (Empty Island): the long-term aim steering
+   * this person's choices, or null; goalsDone lists the
+   * ones completed (kind + day). A journey in progress
+   * (roads + travel) or null; journeysDone counts
+   * completed round trips. movedToNewSite is set when a
+   * site-full move carries this person to a new site —
+   * the 'found-settlement' goal completes on it. */
+  goal: Goal | null;
+  goalsDone: Array<{ kind: GoalKind; day: number }>;
+  journey: Journey | null;
+  journeysDone: number;
+  movedToNewSite: boolean;
   /** Pregnancy (Breeding): the day the child is due and
    * the day it was conceived, or null. Set by Society
    * through setPregnancy; cleared when the child is born. */
@@ -383,6 +462,8 @@ export interface Fire {
   site: number;
   fuel: number;
   lit: boolean;
+  /** The day the fire was built (the arc's first-fire beat). */
+  day: number;
 }
 
 /** Bones left where a person died of hunger, thirst or cold. */
@@ -432,6 +513,30 @@ const BUILD_STEPS = 3;
 const TRAIL_GAIN = 0.05;
 const TRAIL_SHOW = 0.3;
 const TRAIL_DECAY = 0.95;
+// — Empty Island: walls, castles, roads, journeys. —
+// A palisade ring stands this many tiles (Chebyshev) from
+// the settlement centre; a wall tile costs 1 wood. A castle
+// keep costs this much stone and wood, delivered by
+// residents. A trail becomes a maintained road at this wear
+// and never fades below the floor. A visit lasts this many
+// steps (2 game-minutes each) before the traveller heads home.
+const WALL_RADIUS = 6;
+const CASTLE_STONE = 10;
+const CASTLE_WOOD = 10;
+const ROAD_WEAR = 0.8;
+const ROAD_FLOOR = 0.5;
+const JOURNEY_VISIT_STEPS = 360;
+// Journey legs run between settlements, up to ~200
+// tiles apart: the BFS explores a diamond of ~2d^2
+// nodes, so a 200-tile leg needs ~80,000 nodes —
+// far above the 20,000 routine-path cap. Journeys
+// are rare (a few starts per game-day), so the
+// one-off cost is fine.
+const JOURNEY_MAX_NODES = 150000;
+const WALL_MIN_HUTS = 3;
+const WALL_MIN_POP = 6;
+const CASTLE_MIN_POP = 12;
+const CASTLE_MIN_GRAIN = 20;
 
 // — Needs: rates per game-hour. Hunger empties in ~33h, thirst
 // in ~25h, energy in ~33h of activity; a night chills an
@@ -568,6 +673,7 @@ export class People {
       jobs: (r.jobs ?? []).map((j) => ({ ...j })),
       discoveries: (r.discoveries ?? []).map((d) => ({ ...d })),
       burial: r.burial ?? null,
+      goals: (r.goals ?? []).map((g) => ({ ...g })),
     }]));
   }
   /** Place-names (src/names.ts): people create names by
@@ -612,6 +718,22 @@ export class People {
    * (main.ts) once a day. The brain reads it; it never
    * orders anyone directly. */
   private governance = new Map<number, SiteGovernance>();
+  /** Empty Island — palisade walls, per site: the set of
+   * built wall tiles (keys "x,y"). barrierTiles is the
+   * union of wall tiles and castle keeps — walkable()
+   * blocks them, so pathfinding routes through the gates
+   * (ring tiles deliberately left unbuilt). Castles are
+   * the top settlement tier: a stone keep + towers. Roads
+   * are trail tiles that reached ROAD_WEAR and are now
+   * maintained — they never fade. goalEvents drains to
+   * main.ts so a completed goal is chronicled. shipRoutes
+   * is set by main.ts (valdrin.ts) so journeys can sail. */
+  private walls = new Map<number, Set<string>>();
+  private barrierTiles = new Set<string>();
+  private castles: Castle[] = [];
+  private roads = new Set<string>();
+  private goalEvents: Array<{ id: number; name: string; kind: GoalKind; day: number }> = [];
+  private shipRoutes: ShipRouteIn[] = [];
 
   /** Set the day's governance for every settlement
    * (Valdrin V3): called by main.ts after the kingdom
@@ -737,6 +859,11 @@ export class People {
       jailedUntil: 0,
       workDone: { farming: 0, mining: 0, smithing: 0, wood: 0 },
       pendingDeathCause: null,
+      goal: null,
+      goalsDone: [],
+      journey: null,
+      journeysDone: 0,
+      movedToNewSite: false,
     };
     this.people.push(p);
     // The life record opens at birth and is kept forever.
@@ -758,6 +885,7 @@ export class People {
       deathDay: null,
       deathCause: null,
       burial: null,
+      goals: [],
     });
     return p;
   }
@@ -950,6 +1078,12 @@ export class People {
     if (this.huts.some((h) => h.x === x && h.y === y)) return false;
     if (this.fires.some((f) => f.x === x && f.y === y)) return false;
     if (this.industry.furnaces.some((f) => f.x === x && f.y === y)) return false;
+    // Palisade walls and castle keeps are real barriers:
+    // pathfinding routes around them and through the gates
+    // (ring tiles left unbuilt). A person standing ON a tile
+    // that just became a wall is still allowed to leave it —
+    // callers that path FROM a barrier tile pass through.
+    if (this.barrierTiles.has(key(x, y))) return false;
     return true;
   }
 
@@ -1043,6 +1177,24 @@ export class People {
           if (k.level >= 3 && !rec.discoveries.some((d) => d.id === k.id)) {
             rec.discoveries.push({ id: k.id, name: k.name, day });
           }
+        }
+      }
+      // Life goals (Empty Island): an adult without a goal
+      // picks one from their own state; a goal already held
+      // is checked for completion first. A completed goal is
+      // recorded in the life record and drained to the
+      // chronicle by main.ts. Travellers also set out here:
+      // about 1 in 100 adults a day walks to another
+      // settlement (more when they are curious), carrying
+      // goods when their granary has a surplus.
+      for (const p of this.people) {
+        if (p.ageDays < 16 * 120) continue;
+        if (p.goal) this.checkGoal(p);
+        if (!p.goal && !p.journey) this.pickGoal(p);
+        if (!p.journey && p.jailedUntil < day && !p.militaryPost && p.pregnant === null && p.courting === null && this.sites.length > 1) {
+          const roll = this.rng();
+          const curious = p.traits.curiosity / 100;
+          if (roll < 0.005 + 0.02 * curious) this.startJourney(p, this.nearestOtherSite(p.site), false);
         }
       }
     }
@@ -1186,6 +1338,68 @@ export class People {
       case 'build': {
         p.buildLeft--;
         if (p.buildLeft <= 0) this.finishBuild(p);
+        break;
+      }
+      // Empty Island — building the defences, and journeys.
+      case 'buildWall': {
+        p.buildLeft--;
+        if (p.buildLeft <= 0) this.finishBuildWall(p);
+        break;
+      }
+      case 'buildCastle': {
+        p.buildLeft--;
+        if (p.buildLeft <= 0) this.finishBuildCastle(p);
+        break;
+      }
+      case 'travel': {
+        // No path left (arrive() normally handles arrival):
+        // the destination is unreachable — end the leg.
+        if (p.journey) this.arriveJourney(p);
+        else p.state = 'idle';
+        break;
+      }
+      case 'visit': {
+        // Stay a while, then head home.
+        if (p.journey) {
+          p.journey.wait--;
+          if (p.journey.wait <= 0) this.leaveVisit(p);
+        } else {
+          p.state = 'idle';
+        }
+        break;
+      }
+      case 'sail': {
+        // Ride the ship route at ship speed: one tile per
+        // 30 game-minutes, one step per 2 game-minutes.
+        const j = p.journey;
+        if (!j || j.route.length === 0) { p.state = 'idle'; break; }
+        j.routePos += STEP_MINUTES / 30;
+        const idx = Math.min(j.route.length - 1, Math.floor(j.routePos));
+        const tile = j.route[idx];
+        p.prevX = p.x; p.prevY = p.y;
+        p.facingX = Math.sign(tile.x - p.x); p.facingY = Math.sign(tile.y - p.y);
+        p.x = tile.x; p.y = tile.y;
+        this.notePosition(p);
+        if (j.routePos >= j.route.length - 1) {
+          // Disembark at the far end.
+          const end = j.route[j.route.length - 1];
+          const ashore = this.nearWalkable(end.x, end.y, 3) ?? { x: this.sites[j.destSite]?.x ?? p.x, y: this.sites[j.destSite]?.y ?? p.y };
+          p.prevX = p.x; p.prevY = p.y; p.x = ashore.x; p.y = ashore.y; p.rx = p.x; p.ry = p.y;
+          if (j.phase === 'sail-out') {
+            if (j.cargoGrain > 0) { this.farm.store(j.destSite, 'grain', j.cargoGrain); j.cargoGrain = 0; }
+            if (j.cargoBread > 0) { this.farm.store(j.destSite, 'bread', j.cargoBread); j.cargoBread = 0; }
+            p.site = j.destSite;
+            j.phase = 'visit';
+            j.wait = JOURNEY_VISIT_STEPS;
+            p.state = 'visit';
+          } else {
+            p.site = j.homeSite;
+            p.journey = null;
+            p.journeysDone += 1;
+            p.state = 'idle';
+            p.wait = 1;
+          }
+        }
         break;
       }
       case 'toFood': {
@@ -1548,6 +1762,14 @@ export class People {
     // wait one decision. (tryLearn returns false unless a
     // lesson is actually open, so work still runs normally.)
     if (this.tryLearn(p)) return;
+    // A journey interrupted (hunger, a site-full move)
+    // resumes its leg before anything else is chosen.
+    if (this.resumeJourney(p)) return;
+    // A life goal steers the day (Empty Island): the person
+    // chooses work and journeys that serve it — build a
+    // house, learn a craft, raise a family, see the far
+    // coast, found a settlement, master a trade.
+    if (this.doGoalWork(p)) return;
     // Work (Valdrin V3 governance): the realm's wages and
     // decree steer which job a person picks — the brain
     // still decides, the law only shifts the weights.
@@ -1555,6 +1777,11 @@ export class People {
     // the front of the queue. Milling, baking and fruit
     // stay after the trades, as before.
     if (this.doWork(p)) return;
+    // Walls and castles (Empty Island): after the day's
+    // work, surplus wood and stone go to the settlement's
+    // defences — a palisade tile, or the keep.
+    if (this.doWallWork(p)) return;
+    if (this.doCastleWork(p)) return;
     // Mill grain to flour, at home (hand-milling is a
     // sit-down job, not a walk).
     if (
@@ -1693,7 +1920,7 @@ export class People {
    * the fire — chop when any of those is open. */
   private doWoodWork(p: Person): boolean {
     const fire = this.fireAtSite(p.site);
-    if (this.hutsAt(p.site) < HUTS_PER_SITE || this.needsWood(p) || (fire && fire.lit && fire.fuel < 12)) {
+    if (this.hutsAt(p.site) < HUTS_PER_SITE || this.needsWood(p) || (fire && fire.lit && fire.fuel < 12) || this.wallNeeded(p.site)) {
       this.pickTree(p);
       return true;
     }
@@ -2602,7 +2829,7 @@ export class People {
           const y = p.homeY + dy;
           if (!this.walkable(x, y)) continue;
           p.carried -= FIRE_WOOD;
-          this.fires.push({ id: this.nextFire++, x, y, site: p.site, fuel: FIRE_FUEL_START, lit: true });
+          this.fires.push({ id: this.nextFire++, x, y, site: p.site, fuel: FIRE_FUEL_START, lit: true, day: this.lastDay });
           this.version++;
           return;
         }
@@ -2689,6 +2916,15 @@ export class People {
         if (p.wait <= 0) p.wait = 2;
         break;
       }
+      case 'travel': {
+        // Reached the end of a journey leg: board the ship,
+        // settle in as a visitor, or finish the trip home.
+        this.arriveJourney(p);
+        break;
+      }
+      // 'buildWall' / 'buildCastle': the path ended beside
+      // the tile — the step() countdown builds it; the
+      // state stays as set.
       default:
         break;
     }
@@ -3566,6 +3802,9 @@ export class People {
       p.site = newIdx;
       p.homeX = next.x;
       p.homeY = next.y;
+      // Empty Island — the move completes a
+      // 'found-settlement' goal for anyone holding one.
+      p.movedToNewSite = true;
       const door = this.doorstepFor(next.x, next.y);
       p.doorX = door.x;
       p.doorY = door.y;
@@ -3587,6 +3826,10 @@ export class People {
     const after = Math.min(1, before + TRAIL_GAIN);
     this.trails.set(k, after);
     if (before < TRAIL_SHOW && after >= TRAIL_SHOW) this.version++;
+    // Empty Island — a trail walked enough becomes a
+    // MAINTAINED road: it joins the road set and never
+    // fades. Journeys between settlements wear roads in.
+    if (before < ROAD_WEAR && after >= ROAD_WEAR) this.roads.add(k);
     if (this.trails.size > 8000) {
       // Prune the faintest trails first.
       for (const [kk, v] of this.trails) {
@@ -3598,6 +3841,12 @@ export class People {
 
   private decayTrails(): void {
     for (const [k, v] of this.trails) {
+      // Maintained roads never fade below the floor — the
+      // settlement keeps them clear.
+      if (this.roads.has(k)) {
+        if (v < ROAD_FLOOR) this.trails.set(k, ROAD_FLOOR);
+        continue;
+      }
       const nv = v * TRAIL_DECAY;
       if (nv < 0.05) this.trails.delete(k);
       else this.trails.set(k, nv);
@@ -3611,8 +3860,750 @@ export class People {
   setTrailWear(x: number, y: number, wear: number): boolean {
     const t = this.w.terrainAt(x, y);
     if (t !== 'grass' && t !== 'dirt' && t !== 'sand') return false;
-    this.trails.set(key(x, y), Math.max(0, Math.min(1, wear)));
+    const k = key(x, y);
+    this.trails.set(k, Math.max(0, Math.min(1, wear)));
+    if (wear >= ROAD_WEAR) this.roads.add(k);
     return true;
+  }
+  /** Is this tile a maintained road? (Empty Island.) */
+  isRoad(x: number, y: number): boolean {
+    return this.roads.has(key(x, y));
+  }
+  /** Maintained road tiles in a rectangle (map + globe). */
+  roadsIn(x0: number, y0: number, x1: number, y1: number): Array<{ x: number; y: number }> {
+    const out: Array<{ x: number; y: number }> = [];
+    for (const k of this.roads) {
+      const [x, y] = k.split(',').map(Number);
+      if (x >= x0 && x <= x1 && y >= y0 && y <= y1) out.push({ x, y });
+    }
+    return out;
+  }
+  /** All journeys currently under way. */
+  journeys(): Array<{ id: number; name: string; destSite: number; homeSite: number; phase: string; bySea: boolean; cargoGrain: number; cargoBread: number }> {
+    return this.people.filter((p) => p.journey !== null).map((p) => ({
+      id: p.id, name: p.name, destSite: p.journey!.destSite, homeSite: p.journey!.homeSite,
+      phase: p.journey!.phase, bySea: p.journey!.route.length > 0,
+      cargoGrain: p.journey!.cargoGrain, cargoBread: p.journey!.cargoBread,
+    }));
+  }
+
+  // — Empty Island: life goals, walls, castles, roads,
+  // journeys. Everything here extends the existing brain
+  // and the existing world data — no parallel registry. —
+
+  /** Ship routes as main.ts computes them (valdrin.ts):
+   * set once a day so journeys can ride a ship. */
+  setShipRoutes(routes: ShipRouteIn[]): void {
+    this.shipRoutes = routes;
+  }
+
+  /** Completed goals since the last drain — main.ts
+   * chronicles them. */
+  drainGoalEvents(): Array<{ id: number; name: string; kind: GoalKind; day: number }> {
+    const out = this.goalEvents;
+    this.goalEvents = [];
+    return out;
+  }
+
+  /** Probe only: give a person a goal directly. */
+  setGoal(id: number, kind: GoalKind): boolean {
+    const p = this.people.find((q) => q.id === id);
+    if (!p) return false;
+    const detail = kind === 'learn-craft'
+      ? (DISCOVERIES.find((d) => { const l = p.knowledge.levelOf(d.id); return l >= 1 && l < 3; })?.id ?? 'farming')
+      : kind === 'master-trade'
+        ? 'farming'
+        : kind === 'build-house' || kind === 'found-settlement'
+          ? 'a house of their own'
+          : kind === 'raise-family'
+            ? 'a family'
+            : 'the far coast';
+    p.goal = { kind, detail, startedDay: this.lastDay };
+    return true;
+  }
+
+  /** Pick a life goal from the person's own state: the
+   * highest-scored aim wins; ties break by kind name, so
+   * the pick is deterministic for a given state. */
+  private pickGoal(p: Person): void {
+    // A fresh goal starts clean: a settlement move in the
+    // past does not complete a goal picked afterwards.
+    p.movedToNewSite = false;
+    const t = p.traits;
+    const huts = this.hutsAt(p.site);
+    const scores: Array<[GoalKind, number, string]> = [];
+    if (huts < HUTS_PER_SITE) {
+      scores.push(['build-house', t.ambition * 0.6 + (100 - p.needs.warmth) * 0.2, 'a house of their own']);
+    }
+    const half = DISCOVERIES.find((d) => { const l = p.knowledge.levelOf(d.id); return l >= 1 && l < 3; });
+    if (half) scores.push(['learn-craft', t.curiosity + t.intelligence * 0.5, half.id]);
+    if (p.courting === null && p.ageDays >= 16 * 120 && p.ageDays < 50 * 120) {
+      scores.push(['raise-family', t.sociability + t.ambition * 0.4, 'a family']);
+    }
+    if (p.journeysDone === 0 && this.sites.length > 1) {
+      scores.push(['see-far-coast', t.curiosity, 'the far coast']);
+    }
+    if (huts >= HUTS_PER_SITE) {
+      scores.push(['found-settlement', t.ambition + t.curiosity * 0.5, 'a new settlement']);
+    }
+    const practised = (['farming', 'mining', 'smithing', 'wood'] as Trade[]).find((tr) => {
+      const sk: SkillId = tr === 'wood' ? 'woodworking' : tr;
+      return skillLevel(p.skills[sk]) >= 1 && skillLevel(p.skills[sk]) < 3;
+    });
+    if (practised) scores.push(['master-trade', t.ambition + t.creativity * 0.5, practised]);
+    if (scores.length === 0) return;
+    scores.sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1));
+    p.goal = { kind: scores[0][0], detail: scores[0][2], startedDay: this.lastDay };
+  }
+
+  /** Check a held goal for completion; a goal that has
+   * run 120 days without progress is set aside — people
+   * change their minds. */
+  private checkGoal(p: Person): void {
+    const g = p.goal;
+    if (!g) return;
+    let done = false;
+    switch (g.kind) {
+      case 'build-house':
+        done = this.hutsAt(p.site) >= HUTS_PER_SITE;
+        break;
+      case 'learn-craft': {
+        const d = DISCOVERIES.find((x) => x.id === g.detail);
+        done = !!d && p.knowledge.levelOf(d.id) >= 3;
+        break;
+      }
+      case 'raise-family':
+        done = p.courting !== null || p.pregnant !== null;
+        break;
+      case 'see-far-coast':
+        done = p.journeysDone > 0;
+        break;
+      case 'found-settlement':
+        done = p.movedToNewSite;
+        break;
+      case 'master-trade': {
+        const sk: SkillId = g.detail === 'wood' ? 'woodworking' : (g.detail as SkillId);
+        done = skillLevel(p.skills[sk]) >= 3;
+        break;
+      }
+    }
+    if (!done) {
+      if (this.lastDay - g.startedDay > 120) p.goal = null;
+      return;
+    }
+    p.goalsDone.push({ kind: g.kind, day: this.lastDay });
+    const rec = this.lives.get(p.id);
+    if (rec) rec.goals.push({ kind: g.kind, day: this.lastDay });
+    this.goalEvents.push({ id: p.id, name: p.name, kind: g.kind, day: this.lastDay });
+    p.goal = null;
+    p.movedToNewSite = false;
+  }
+
+  /** The nearest other adult at this person's settlement
+   * (for the 'raise-family' goal: seek company). */
+  private nearestAdultAtSite(p: Person): Person | null {
+    let best: Person | null = null;
+    let bestD = Infinity;
+    for (const q of this.people) {
+      if (q.id === p.id || q.site !== p.site || q.ageDays < 16 * 120) continue;
+      const d = Math.max(Math.abs(q.x - p.x), Math.abs(q.y - p.y));
+      if (d < bestD) { bestD = d; best = q; }
+    }
+    return best;
+  }
+
+  /** The nearest other settlement, or null. */
+  private nearestOtherSite(siteIdx: number): number | null {
+    const s = this.sites[siteIdx];
+    if (!s) return null;
+    let best: number | null = null;
+    let bestD = Infinity;
+    for (let i = 0; i < this.sites.length; i++) {
+      if (i === siteIdx) continue;
+      const d = Math.hypot(this.sites[i].x - s.x, this.sites[i].y - s.y);
+      if (d < bestD) { bestD = d; best = i; }
+    }
+    return best;
+  }
+
+  /** The farthest settlement from this one. */
+  private farthestSite(siteIdx: number): number | null {
+    const s = this.sites[siteIdx];
+    if (!s) return null;
+    let best: number | null = null;
+    let bestD = -1;
+    for (let i = 0; i < this.sites.length; i++) {
+      if (i === siteIdx) continue;
+      const d = Math.hypot(this.sites[i].x - s.x, this.sites[i].y - s.y);
+      if (d > bestD) { bestD = d; best = i; }
+    }
+    return best;
+  }
+
+  /** Walk toward the thing a craft needs to be learned
+   * near: wild grain for farming, rock for stone-cutting,
+   * a tree for wooden tools, a deposit for mining, a fire
+   * or furnace for fire, cooking and metalcraft. */
+  private seekLearning(p: Person, discId: string): boolean {
+    let target: { x: number; y: number } | null = null;
+    if (discId === 'farming' || discId === 'wooden-tools') {
+      const want = discId === 'farming' ? 'crop' : 'tree';
+      let bestD = Infinity;
+      for (let dy = -20; dy <= 20 && !target; dy++) {
+        for (let dx = -20; dx <= 20; dx++) {
+          const x = p.x + dx, y = p.y + dy;
+          const pl = this.w.plantAt(x, y);
+          if (!pl || pl.kind !== want) continue;
+          const d = Math.max(Math.abs(dx), Math.abs(dy));
+          if (d < bestD) { bestD = d; target = { x, y }; }
+        }
+      }
+      if (target) target = this.nearWalkable(target.x, target.y, 1) ?? target;
+    } else if (discId === 'stone-cutting') {
+      let bestD = Infinity;
+      for (let dy = -20; dy <= 20; dy++) {
+        for (let dx = -20; dx <= 20; dx++) {
+          const x = p.x + dx, y = p.y + dy;
+          if (this.w.terrainAt(x, y) !== 'rock') continue;
+          const d = Math.max(Math.abs(dx), Math.abs(dy));
+          if (d < bestD) { bestD = d; target = { x, y }; }
+        }
+      }
+    } else if (discId === 'mining') {
+      if (!this.w.depositAt) return false;
+      let bestD = Infinity;
+      for (let dy = -20; dy <= 20; dy++) {
+        for (let dx = -20; dx <= 20; dx++) {
+          const x = p.x + dx, y = p.y + dy;
+          if (!this.w.depositAt(x, y)) continue;
+          const d = Math.max(Math.abs(dx), Math.abs(dy));
+          if (d < bestD) { bestD = d; target = { x, y }; }
+        }
+      }
+      if (target) target = this.nearWalkable(target.x, target.y, 1) ?? target;
+    } else {
+      // Fire, cooking, smelting, bronze, iron: the fire or
+      // the furnace is where the learning happens.
+      const fire = this.fireAtSite(p.site);
+      const furn = this.industry.furnaces.find((f) => f.site === p.site);
+      target = furn ? { x: furn.x, y: furn.y } : fire ? { x: fire.x, y: fire.y } : null;
+      if (target) target = this.nearWalkable(target.x, target.y, 1) ?? target;
+    }
+    if (!target) return false;
+    if (Math.max(Math.abs(target.x - p.x), Math.abs(target.y - p.y)) <= 1) return false;
+    const path = this.findPath({ x: p.x, y: p.y }, target);
+    if (!path || path.length === 0) return false;
+    p.path = path; p.pathI = 0; p.state = 'walk'; p.wait = 2;
+    return true;
+  }
+
+  /** A journey interrupted (hunger, a site-full move, a
+   * god-tool nudge) resumes its current leg instead of
+   * stranding the traveller: the visit continues, the
+   * walk re-paths, the ship is boarded again. A leg with
+   * no route at all ends the journey. */
+  private resumeJourney(p: Person): boolean {
+    const j = p.journey;
+    if (!j) return false;
+    if (p.state === 'travel' || p.state === 'visit' || p.state === 'sail') return false;
+    if (j.phase === 'visit') { p.state = 'visit'; p.wait = 1; return true; }
+    if (j.phase === 'sail-out' || j.phase === 'sail-home') {
+      if (j.route.length === 0) { p.journey = null; return false; }
+      const board = j.phase === 'sail-out' ? j.route[0] : j.route[j.route.length - 1];
+      const spot = this.nearWalkable(board.x, board.y, 2);
+      if (!spot) { p.journey = null; return false; }
+      if (spot.x === p.x && spot.y === p.y) { p.state = 'sail'; return true; }
+      const path = this.findPath({ x: p.x, y: p.y }, spot, JOURNEY_MAX_NODES);
+      if (!path || path.length === 0) { p.journey = null; return false; }
+      p.path = path; p.pathI = 0; p.state = 'travel';
+      return true;
+    }
+    const target = j.phase === 'out' ? this.sites[j.destSite] : this.sites[j.homeSite];
+    if (!target) { p.journey = null; return false; }
+    const door = this.doorstepFor(target.x, target.y);
+    const path = this.findPath({ x: p.x, y: p.y }, door, JOURNEY_MAX_NODES);
+    if (!path || path.length === 0) { p.journey = null; return false; }
+    p.path = path; p.pathI = 0; p.state = 'travel';
+    return true;
+  }
+
+  /** A life goal steers the day: the person chooses work
+   * and journeys that serve it, through the same decide()
+   * everyone uses. Returns true when it set a state. */
+  private doGoalWork(p: Person): boolean {
+    const g = p.goal;
+    if (!g) return false;
+    switch (g.kind) {
+      case 'build-house':
+      case 'found-settlement': {
+        if (this.hutsAt(p.site) < HUTS_PER_SITE) {
+          if (p.carried >= HUT_WOOD) { this.goHome(p); return true; }
+          return this.doWoodWork(p);
+        }
+        return false;
+      }
+      case 'learn-craft': {
+        const disc = DISCOVERIES.find((d) => d.id === g.detail);
+        if (!disc || p.knowledge.levelOf(disc.id) >= 3) return false;
+        if (this.tryLearn(p)) return true;
+        return this.seekLearning(p, disc.id);
+      }
+      case 'raise-family': {
+        if (p.courting !== null) return false;
+        const other = this.nearestAdultAtSite(p);
+        if (!other) return false;
+        const d = Math.max(Math.abs(other.x - p.x), Math.abs(other.y - p.y));
+        if (d <= 2) return false;
+        const adj = this.nearWalkable(other.x, other.y, 2);
+        if (!adj) return false;
+        const path = this.findPath({ x: p.x, y: p.y }, adj);
+        if (!path || path.length === 0) return false;
+        p.path = path; p.pathI = 0; p.state = 'walk'; p.wait = 2;
+        return true;
+      }
+      case 'see-far-coast': {
+        if (p.journey) return false;
+        const dest = this.farthestSite(p.site);
+        if (dest === null) return false;
+        return this.startJourney(p, dest, true);
+      }
+      case 'master-trade': {
+        const trade = g.detail as Trade;
+        if (trade === 'farming') return this.doFarmWork(p);
+        if (trade === 'mining') return this.doMineWork(p);
+        if (trade === 'smithing') return this.doIndustryWork(p);
+        if (trade === 'wood') return this.doWoodWork(p);
+        return false;
+      }
+    }
+    return false;
+  }
+
+  // — Walls and castles —
+
+  /** The palisade ring for a site: tiles at Chebyshev
+   * radius WALL_RADIUS that can hold a wall (dry land,
+   * no tree, no hut/fire/furnace), minus the two gate
+   * tiles. Deterministic for a given site. */
+  wallRing(siteIdx: number): Array<{ x: number; y: number }> {
+    const s = this.sites[siteIdx];
+    if (!s) return [];
+    const gates = this.wallGates(siteIdx);
+    const gateKeys = new Set(gates.map((g) => key(g.x, g.y)));
+    const out: Array<{ x: number; y: number }> = [];
+    for (let dy = -WALL_RADIUS; dy <= WALL_RADIUS; dy++) {
+      for (let dx = -WALL_RADIUS; dx <= WALL_RADIUS; dx++) {
+        if (Math.max(Math.abs(dx), Math.abs(dy)) !== WALL_RADIUS) continue;
+        const x = s.x + dx, y = s.y + dy;
+        if (gateKeys.has(key(x, y))) continue;
+        if (!this.wallTileOk(x, y)) continue;
+        out.push({ x, y });
+      }
+    }
+    return out;
+  }
+
+  /** A tile can hold a wall: dry land, no tree standing
+   * on it, no hut, fire or furnace. */
+  private wallTileOk(x: number, y: number): boolean {
+    const t = this.w.terrainAt(x, y);
+    if (t === 'water' || t === 'shallow') return false;
+    const pl = this.w.plantAt(x, y);
+    if (pl && pl.kind === 'tree') return false;
+    if (this.huts.some((h) => h.x === x && h.y === y)) return false;
+    if (this.fires.some((f) => f.x === x && f.y === y)) return false;
+    if (this.industry.furnaces.some((f) => f.x === x && f.y === y)) return false;
+    return true;
+  }
+
+  /** The two gates: the midpoints of two sides of the
+   * ring, picked by seed hash — the only way through the
+   * wall. A side whose midpoint cannot hold a wall has a
+   * natural gap instead. If NO side midpoint can hold a
+   * wall (coast, forest), the gate falls back to any
+   * valid ring tile, so the wall always has a way
+   * through instead of sealing the settlement shut. */
+  wallGates(siteIdx: number): Array<{ x: number; y: number }> {
+    const s = this.sites[siteIdx];
+    if (!s) return [];
+    const sides = [
+      { x: 0, y: -WALL_RADIUS },
+      { x: WALL_RADIUS, y: 0 },
+      { x: 0, y: WALL_RADIUS },
+      { x: -WALL_RADIUS, y: 0 },
+    ];
+    const h = mulberry32(this.seed ^ (siteIdx * 7919 + 13));
+    const first = Math.floor(h() * 4);
+    let second = Math.floor(h() * 4);
+    if (second === first) second = (second + 2) % 4;
+    const out: Array<{ x: number; y: number }> = [];
+    for (const i of [first, second]) {
+      const gx = s.x + sides[i].x, gy = s.y + sides[i].y;
+      if (this.wallTileOk(gx, gy)) out.push({ x: gx, y: gy });
+    }
+    if (out.length === 0) {
+      for (let dy = -WALL_RADIUS; dy <= WALL_RADIUS && out.length === 0; dy++) {
+        for (let dx = -WALL_RADIUS; dx <= WALL_RADIUS; dx++) {
+          if (Math.max(Math.abs(dx), Math.abs(dy)) !== WALL_RADIUS) continue;
+          if (this.wallTileOk(s.x + dx, s.y + dy)) { out.push({ x: s.x + dx, y: s.y + dy }); break; }
+        }
+      }
+    }
+    return out;
+  }
+
+  /** Wall state for a site: built/total/complete + gates. */
+  wallAt(siteIdx: number): { built: number; total: number; complete: boolean; gates: Array<{ x: number; y: number }> } {
+    const ring = this.wallRing(siteIdx);
+    const built = this.walls.get(siteIdx);
+    const n = built ? ring.filter((t) => built.has(key(t.x, t.y))).length : 0;
+    return { built: n, total: ring.length, complete: ring.length > 0 && n >= ring.length, gates: this.wallGates(siteIdx) };
+  }
+
+  /** Built wall tiles for a site (rendering + probes). */
+  wallTilesList(siteIdx: number): Array<{ x: number; y: number }> {
+    const ring = this.wallRing(siteIdx);
+    const built = this.walls.get(siteIdx);
+    if (!built) return [];
+    return ring.filter((t) => built.has(key(t.x, t.y)));
+  }
+
+  /** A settlement qualifies for a palisade when it is a
+   * real village (3+ huts, 6+ people) and the ring is not
+   * yet complete. */
+  wallNeeded(siteIdx: number): boolean {
+    if (!this.sites[siteIdx]) return false;
+    if (this.hutsAt(siteIdx) < WALL_MIN_HUTS) return false;
+    const pop = this.people.filter((p) => p.site === siteIdx).length;
+    if (pop < WALL_MIN_POP) return false;
+    return !this.wallAt(siteIdx).complete;
+  }
+
+  private nextWallTile(siteIdx: number): { x: number; y: number } | null {
+    const ring = this.wallRing(siteIdx);
+    const built = this.walls.get(siteIdx);
+    for (const t of ring) {
+      if (!built || !built.has(key(t.x, t.y))) return t;
+    }
+    return null;
+  }
+
+  /** The four ring corners (tower positions for a castle):
+   * the corners that are built wall tiles. */
+  wallCorners(siteIdx: number): Array<{ x: number; y: number }> {
+    const s = this.sites[siteIdx];
+    if (!s) return [];
+    const built = this.walls.get(siteIdx);
+    if (!built) return [];
+    const corners = [
+      { x: s.x - WALL_RADIUS, y: s.y - WALL_RADIUS },
+      { x: s.x + WALL_RADIUS, y: s.y - WALL_RADIUS },
+      { x: s.x - WALL_RADIUS, y: s.y + WALL_RADIUS },
+      { x: s.x + WALL_RADIUS, y: s.y + WALL_RADIUS },
+    ];
+    return corners.filter((c) => built.has(key(c.x, c.y)));
+  }
+
+  /** The castle at a site, if one is under construction or
+   * standing. */
+  castleAt(siteIdx: number): Castle | null {
+    return this.castles.find((c) => c.site === siteIdx) ?? null;
+  }
+
+  castlesList(): Castle[] {
+    return this.castles.map((c) => ({ ...c }));
+  }
+
+  /** A castle rises when the wall stands and the
+   * settlement is large and rich enough: 12+ people and
+   * 20+ grain in the granary. */
+  castleNeeded(siteIdx: number): boolean {
+    if (!this.sites[siteIdx]) return false;
+    if (!this.wallAt(siteIdx).complete) return false;
+    const pop = this.people.filter((p) => p.site === siteIdx).length;
+    if (pop < CASTLE_MIN_POP) return false;
+    if (this.farm.granary(siteIdx).grain < CASTLE_MIN_GRAIN) return false;
+    return true;
+  }
+
+  /** Probe only: complete a site's wall at once. */
+  forceWall(siteIdx: number): boolean {
+    const ring = this.wallRing(siteIdx);
+    if (ring.length === 0) return false;
+    const set = new Set<string>();
+    for (const t of ring) {
+      set.add(key(t.x, t.y));
+      this.barrierTiles.add(key(t.x, t.y));
+    }
+    this.walls.set(siteIdx, set);
+    return true;
+  }
+
+  /** Probe only: complete a site's castle at once
+   * (the wall is completed first). */
+  forceCastle(siteIdx: number): boolean {
+    if (!this.forceWall(siteIdx)) return false;
+    if (this.castleAt(siteIdx)) {
+      const c = this.castleAt(siteIdx)!;
+      c.stone = CASTLE_STONE; c.wood = CASTLE_WOOD; c.builtDay = this.lastDay;
+      this.barrierTiles.add(key(c.x, c.y));
+      return true;
+    }
+    const keep = this.keepTile(siteIdx);
+    if (!keep) return false;
+    const castle: Castle = { site: siteIdx, x: keep.x, y: keep.y, stone: CASTLE_STONE, wood: CASTLE_WOOD, builtDay: this.lastDay };
+    this.castles.push(castle);
+    this.barrierTiles.add(key(keep.x, keep.y));
+    return true;
+  }
+
+  /** The keep stands just off the settlement centre, on
+   * the nearest walkable tile to a point 2 tiles out. */
+  private keepTile(siteIdx: number): { x: number; y: number } | null {
+    const s = this.sites[siteIdx];
+    if (!s) return null;
+    return this.nearWalkable(s.x + 2, s.y + 2, 3) ?? this.nearWalkable(s.x, s.y, 3);
+  }
+
+  /** Walk to a wall tile and build it (1 wood). Called
+   * after doWork, so work comes first and walls are built
+   * from surplus wood. */
+  private doWallWork(p: Person): boolean {
+    if (!this.wallNeeded(p.site)) return false;
+    if (p.carried < 1) return false;
+    const tile = this.nextWallTile(p.site);
+    if (!tile) return false;
+    const adj = this.adjacentWalkable(tile.x, tile.y);
+    if (!adj) return false;
+    if (adj.x === p.x && adj.y === p.y) {
+      p.state = 'buildWall';
+      p.buildLeft = 3;
+      p.target = tile;
+      return true;
+    }
+    const path = this.findPath({ x: p.x, y: p.y }, adj);
+    if (!path || path.length === 0) return false;
+    p.path = path; p.pathI = 0;
+    p.state = 'buildWall';
+    p.buildLeft = 3;
+    p.target = tile;
+    return true;
+  }
+
+  /** A walkable tile adjacent to a target (deterministic
+   * order: N, E, S, W), so a builder stands beside what
+   * they build instead of on it. */
+  private adjacentWalkable(x: number, y: number): { x: number; y: number } | null {
+    for (const d of [{ x: 0, y: -1 }, { x: 1, y: 0 }, { x: 0, y: 1 }, { x: -1, y: 0 }]) {
+      if (this.walkable(x + d.x, y + d.y)) return { x: x + d.x, y: y + d.y };
+    }
+    return null;
+  }
+
+  private finishBuildWall(p: Person): void {
+    const tile = p.target;
+    p.target = null;
+    p.state = 'idle';
+    p.wait = 1;
+    if (!tile || p.carried < 1) return;
+    const set = this.walls.get(p.site) ?? new Set<string>();
+    set.add(key(tile.x, tile.y));
+    this.walls.set(p.site, set);
+    this.barrierTiles.add(key(tile.x, tile.y));
+    p.carried -= 1;
+  }
+
+  /** Walk to the keep and deliver carried stone and wood.
+   * The keep is finished when 10 stone and 10 wood have
+   * been delivered; then it blocks movement like a wall. */
+  private doCastleWork(p: Person): boolean {
+    const castle = this.castleAt(p.site);
+    if (castle && castle.builtDay !== null) return false;
+    if (!castle && !this.castleNeeded(p.site)) return false;
+    const keep = castle ?? (() => {
+      const k = this.keepTile(p.site);
+      if (!k) return null;
+      const c: Castle = { site: p.site, x: k.x, y: k.y, stone: 0, wood: 0, builtDay: null };
+      this.castles.push(c);
+      return c;
+    })();
+    if (!keep) return false;
+    if (p.stone < 1 && p.carried < 1) return false;
+    const adj = this.adjacentWalkable(keep.x, keep.y);
+    if (!adj) return false;
+    if (adj.x === p.x && adj.y === p.y) {
+      p.state = 'buildCastle';
+      p.buildLeft = 3;
+      return true;
+    }
+    const path = this.findPath({ x: p.x, y: p.y }, adj);
+    if (!path || path.length === 0) return false;
+    p.path = path; p.pathI = 0;
+    p.state = 'buildCastle';
+    p.buildLeft = 3;
+    return true;
+  }
+
+  private finishBuildCastle(p: Person): void {
+    const castle = this.castleAt(p.site);
+    p.state = 'idle';
+    p.wait = 1;
+    if (!castle || castle.builtDay !== null) return;
+    castle.stone += p.stone;
+    castle.wood += p.carried;
+    p.stone = 0;
+    p.carried = 0;
+    if (castle.stone >= CASTLE_STONE && castle.wood >= CASTLE_WOOD) {
+      castle.builtDay = this.lastDay;
+      this.barrierTiles.add(key(castle.x, castle.y));
+    }
+  }
+
+  // — Journeys (roads + travel) —
+
+  /** Start a journey to another settlement. By sea the
+   * person first walks to the ship's boarding tile, then
+   * rides the route at ship speed. On foot they walk a
+   * real BFS path and stay as a visitor. A trader takes
+   * granary surplus (5 grain) to a settlement that is
+   * short — real goods, moved by hand. */
+  startJourney(p: Person, destSite: number | null, bySea: boolean): boolean {
+    if (destSite === null || destSite === p.site) return false;
+    if (!this.sites[destSite]) return false;
+    if (p.journey) return false;
+    const dest = this.sites[destSite];
+    let cargoGrain = 0;
+    const homeGranary = this.farm.granary(p.site);
+    const destGranary = this.farm.granary(destSite);
+    if (homeGranary.grain >= 15 && destGranary.grain < 5) {
+      cargoGrain = this.farm.take(p.site, 'grain', 5);
+    }
+    if (bySea) {
+      const r = this.shipRoutes.find((rt) => rt.homeSite === p.site);
+      if (r && r.tiles.length > 2) {
+        const end = r.tiles[r.tiles.length - 1];
+        if (Math.hypot(end.x - dest.x, end.y - dest.y) <= 12) {
+          const board = this.nearWalkable(r.tiles[0].x, r.tiles[0].y, 2);
+          if (board) {
+            p.journey = { destSite, homeSite: p.site, phase: 'sail-out', route: r.tiles, routePos: 0, cargoGrain, cargoBread: 0, wait: JOURNEY_VISIT_STEPS };
+            if (board.x === p.x && board.y === p.y) {
+              p.state = 'sail';
+              return true;
+            }
+            const path = this.findPath({ x: p.x, y: p.y }, board, JOURNEY_MAX_NODES);
+            if (!path || path.length === 0) { p.journey = null; return false; }
+            p.path = path; p.pathI = 0; p.state = 'travel';
+            return true;
+          }
+        }
+      }
+      // No usable sea route: fall back to the land road.
+      bySea = false;
+    }
+    const door = this.doorstepFor(dest.x, dest.y);
+    const path = this.findPath({ x: p.x, y: p.y }, door, JOURNEY_MAX_NODES);
+    if (!path || path.length === 0) return false;
+    p.journey = { destSite, homeSite: p.site, phase: 'out', route: [], routePos: 0, cargoGrain, cargoBread: 0, wait: JOURNEY_VISIT_STEPS };
+    p.path = path; p.pathI = 0; p.state = 'travel';
+    return true;
+  }
+
+  /** Probe only: force a journey now (land unless a ship
+   * route serves the destination). */
+  forceJourney(id: number, destSite: number): boolean {
+    const p = this.people.find((q) => q.id === id);
+    if (!p) return false;
+    return this.startJourney(p, destSite, true);
+  }
+
+  /** Probe only: set the steps left visiting on a journey
+   * (lets a test skip the long stay and watch the return). */
+  setJourneyWait(id: number, n: number): boolean {
+    const p = this.people.find((q) => q.id === id);
+    if (!p || !p.journey) return false;
+    p.journey.wait = Math.max(0, Math.floor(n));
+    return true;
+  }
+
+  /** A journey leg has ended: the traveller arrives.
+   * Outbound arrival makes them a visitor of the new
+   * settlement (they count there, gossip there, learn
+   * its faith); the walk home ends the journey. Cargo is
+   * stored in the destination granary, and the path just
+   * walked is worn in toward a road. */
+  private arriveJourney(p: Person): void {
+    const j = p.journey;
+    if (!j) { p.state = 'idle'; return; }
+    if (j.phase === 'sail-out' && j.route.length > 0) {
+      // Reached the boarding tile: board the ship.
+      p.state = 'sail';
+      p.path = [];
+      p.pathI = 0;
+      return;
+    }
+    if (j.phase === 'out') {
+      this.boostPath(p.path);
+      if (j.cargoGrain > 0) { this.farm.store(j.destSite, 'grain', j.cargoGrain); j.cargoGrain = 0; }
+      if (j.cargoBread > 0) { this.farm.store(j.destSite, 'bread', j.cargoBread); j.cargoBread = 0; }
+      p.site = j.destSite;
+      j.phase = 'visit';
+      p.state = 'visit';
+      p.wait = 1;
+      return;
+    }
+    if (j.phase === 'home') {
+      this.boostPath(p.path);
+      p.site = j.homeSite;
+      p.journey = null;
+      p.journeysDone += 1;
+      p.state = 'idle';
+      p.wait = 1;
+      return;
+    }
+    p.state = 'idle';
+  }
+
+  /** A journey wears its path toward a road: every tile
+   * of the walked path gains wear, and tiles past the
+   * road threshold become maintained roads. */
+  private boostPath(path: Array<{ x: number; y: number }>): void {
+    for (const t of path) {
+      const k = key(t.x, t.y);
+      const before = this.trails.get(k) ?? 0;
+      const after = Math.min(1, before + 0.15);
+      this.trails.set(k, after);
+      if (before < ROAD_WEAR && after >= ROAD_WEAR) this.roads.add(k);
+    }
+  }
+
+  /** The visit is over: head home — by ship if the
+   * journey came by sea, on foot otherwise. */
+  private leaveVisit(p: Person): void {
+    const j = p.journey;
+    if (!j) { p.state = 'idle'; return; }
+    if (j.route.length > 0) {
+      // Sail home along the same route, reversed.
+      const board = this.nearWalkable(j.route[j.route.length - 1].x, j.route[j.route.length - 1].y, 2);
+      if (board) {
+        j.phase = 'sail-home';
+        j.route = [...j.route].reverse();
+        j.routePos = 0;
+        if (board.x === p.x && board.y === p.y) { p.state = 'sail'; return; }
+        const path = this.findPath({ x: p.x, y: p.y }, board, JOURNEY_MAX_NODES);
+        if (path && path.length > 0) {
+          p.path = path; p.pathI = 0; p.state = 'travel';
+          return;
+        }
+      }
+      j.route = [];
+    }
+    j.phase = 'home';
+    const home = this.sites[j.homeSite];
+    if (!home) { p.journey = null; p.state = 'idle'; return; }
+    const door = this.doorstepFor(home.x, home.y);
+    const path = this.findPath({ x: p.x, y: p.y }, door, JOURNEY_MAX_NODES);
+    if (!path || path.length === 0) { p.journey = null; p.state = 'idle'; return; }
+    p.path = path; p.pathI = 0; p.state = 'travel';
   }
 
   trailsIn(x0: number, y0: number, x1: number, y1: number): Array<{ x: number; y: number; wear: number }> {
@@ -3815,6 +4806,10 @@ export class People {
     if (!site) return 0;
     const pop = this.people.filter((p) => p.site === siteIdx).length;
     const age = day - site.foundedDay;
+    // Tier 3 (Empty Island): a castle town — the wall
+    // stands and the keep is built.
+    const castle = this.castleAt(siteIdx);
+    if (castle && castle.builtDay !== null) return 3;
     if (pop >= 12 || age >= 90) return 2;
     if (pop >= 6 || age >= 30) return 1;
     return 0;
@@ -3921,6 +4916,14 @@ export class People {
     jailedUntil: number;
     /** Work done since the last wage payment, by trade (Valdrin V3). */
     workDone: Record<Trade, number>;
+    /** Life goal (Empty Island): the aim steering this
+     * person, or null; completed goals; the journey they
+     * are on, or null. */
+    goal: { kind: GoalKind; label: string; detail: string; startedDay: number } | null;
+    goalsDone: Array<{ kind: GoalKind; day: number }>;
+    journey: { destSite: number; homeSite: number; phase: string; bySea: boolean; cargoGrain: number; cargoBread: number } | null;
+    /** Completed round trips (Empty Island). */
+    journeysDone: number;
   } | null {
     const p = this.people.find((q) => q.id === id);
     if (!p) return null;
@@ -3976,6 +4979,10 @@ export class People {
       faith: p.faith,
       jailedUntil: p.jailedUntil,
       workDone: { ...p.workDone },
+      goal: p.goal ? { kind: p.goal.kind, label: GOAL_LABEL[p.goal.kind], detail: p.goal.detail, startedDay: p.goal.startedDay } : null,
+      goalsDone: p.goalsDone.map((g) => ({ ...g })),
+      journey: p.journey ? { destSite: p.journey.destSite, homeSite: p.journey.homeSite, phase: p.journey.phase, bySea: p.journey.route.length > 0, cargoGrain: p.journey.cargoGrain, cargoBread: p.journey.cargoBread } : null,
+      journeysDone: p.journeysDone,
     };
   }
 

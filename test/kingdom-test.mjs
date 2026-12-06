@@ -59,6 +59,10 @@ function makeWorld(seed, opts = {}) {
     granary: (site) => granaries.get(site) ?? { grain: 0, flour: 0, bread: 0, fruit: 0 },
     metalStock: (site) => metals.get(site) ?? ZERO_METAL(),
     furnaceSites,
+    // Empty Island: walled/castle/coastal sites (opts).
+    walledSites: new Set(opts.walled ?? []),
+    castleSites: new Set(opts.castles ?? []),
+    coastalSites: new Set(opts.coastal ?? []),
   };
   const hooks = {
     addCoin: (id, n) => { const p = citizens.find((c) => c.id === id); if (p) p.coin += n; spies.coins.push({ id, n }); },
@@ -374,6 +378,62 @@ function makeWorld(seed, opts = {}) {
   check(!snap.kingdoms.some((k) => k.sites.includes(1)), 'a rebelled site should stand independent');
   const save = society.serialize();
   check(Array.isArray(save.siteRealm) && save.siteRealm.some(([s, r]) => s === 1 && r === null), 'the override should persist in the save');
+}
+
+// 15. Empty Island — walls, castles and sea raids: a
+// palisade doubles the defenders, a castle never falls,
+// and a pirate raid from the sea is chronicled as one.
+{
+  // A weak unwalled settlement is looted: the granary
+  // loses 30% of its grain.
+  const open = makeWorld(7, { grain: 100 });
+  const raidOpen = open.kingdom.forceRaid(0, open.settlements);
+  check(raidOpen && raidOpen.origin === 'land', 'a forced land raid carries origin land');
+  open.run(3);
+  check(open.granaries.get(0).grain < 100, `an unwalled settlement is looted, grain ${open.granaries.get(0).grain}`);
+  check(open.spies.events.some((e) => e.title.includes('is raided')), 'the looting is chronicled');
+
+  // The same raid on a walled settlement is driven off:
+  // defenders count double (6 people -> 2 base, 4
+  // walled — still short of strength 5? 6 people * 0.35
+  // = 2, doubled = 4 < 5, so use a bigger levy: 12
+  // people at the site).
+  const walled = makeWorld(7, { grain: 100, walled: [0], sites: [0] });
+  for (let i = 6; i < 12; i++) walled.citizens.push(citizen(i, 0, i, 0));
+  walled.settlements[0].population = 12;
+  const raidWalled = walled.kingdom.forceRaid(0, walled.settlements);
+  check(raidWalled && raidWalled.strength === 5, 'a forced raid has strength 5');
+  walled.run(3);
+  check(walled.granaries.get(0).grain === 100, `a walled settlement keeps its grain, grain ${walled.granaries.get(0).grain}`);
+  check(walled.spies.events.some((e) => e.title.includes('driven off') && e.detail.includes('palisade')), 'the palisade hold is chronicled');
+
+  // A castle never falls, even against a stronger raid.
+  const castled = makeWorld(7, { grain: 100, castles: [0], sites: [0] });
+  const raidCastle = castled.kingdom.forceRaid(0, castled.settlements);
+  check(raidCastle && raidCastle.strength === 5, 'a forced raid on a castle has strength 5');
+  castled.run(3);
+  check(castled.granaries.get(0).grain === 100, `a castle keeps its grain, grain ${castled.granaries.get(0).grain}`);
+  check(castled.spies.damage.length === 0, 'a castle raid wounds nobody');
+  check(castled.spies.events.some((e) => e.title.includes('driven off') && e.detail.includes('castle')), 'the castle hold is chronicled');
+
+  // A sea raid: forced with origin sea, chronicled as
+  // black sails, and looting it names the pirates.
+  const sea = makeWorld(7, { grain: 100, coastal: [0] });
+  const raidSea = sea.kingdom.forceRaid(0, sea.settlements, 'sea');
+  check(raidSea && raidSea.origin === 'sea', 'a forced sea raid carries origin sea');
+  sea.run(3);
+  check(sea.spies.events.some((e) => e.detail.includes('pirates') || e.detail.includes('Pirates')), 'a sea raid names the pirates in the chronicle');
+  check(sea.granaries.get(0).grain < 100, `an unwalled coastal settlement is looted from the sea, grain ${sea.granaries.get(0).grain}`);
+
+  // The same sea raid on a walled coastal settlement is
+  // driven off back to its black sails.
+  const seaWalled = makeWorld(7, { grain: 100, walled: [0], coastal: [0], sites: [0] });
+  for (let i = 6; i < 12; i++) seaWalled.citizens.push(citizen(i, 0, i, 0));
+  seaWalled.settlements[0].population = 12;
+  seaWalled.kingdom.forceRaid(0, seaWalled.settlements, 'sea');
+  seaWalled.run(3);
+  check(seaWalled.granaries.get(0).grain === 100, `a walled coastal settlement keeps its grain, grain ${seaWalled.granaries.get(0).grain}`);
+  check(seaWalled.spies.events.some((e) => e.title.includes('driven off') && e.detail.includes('black sails')), 'the sea raid is driven back to its black sails');
 }
 
 console.log('kingdom-test: all checks passed');

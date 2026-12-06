@@ -68,6 +68,10 @@ export interface RaidState {
   id: number; day: number; site: number; kingdomId: number | null;
   strength: number; status: 'marching' | 'battle' | 'done';
   untilDay: number; x: number; y: number;
+  /** Empty Island — where the raid comes from: 'land'
+   * marches overland, 'sea' lands from black sails off
+   * the coast (a coastal site only). */
+  origin: 'land' | 'sea';
 }
 export interface CrimeRecord {
   id: number; day: number; kind: CrimeKind; thiefId: number; victimId: number | null;
@@ -80,6 +84,13 @@ export interface KingdomEnv {
   granary(site: number): GranaryStock;
   metalStock(site: number): MetalStock;
   furnaceSites: Set<number>;
+  /** Empty Island — the settlements with a complete
+   * palisade (raiders face double defenders), with a
+   * castle (the raid always breaks), and on the coast
+   * (pirates can land there from the sea). */
+  walledSites: Set<number>;
+  castleSites: Set<number>;
+  coastalSites: Set<number>;
 }
 
 export interface KingdomHooks {
@@ -492,7 +503,7 @@ export class KingdomSystems {
           if (target === undefined) continue;
           this.raids.push({ id: this.nextRaid++, day, site: target, kingdomId: foe.id,
             strength: 3 + Math.floor(hash(this.seed, day, foe.id) * 6), status: 'marching',
-            untilDay: day + 2, x: settlements[target].x, y: settlements[target].y });
+            untilDay: day + 2, x: settlements[target].x, y: settlements[target].y, origin: 'land' });
           hooks.recordEvent(day, 'raid', `Raiders march on ${settlements[target].name ?? `Site ${target + 1}`}`,
             `A war band from ${k.name} marches on ${foe.name} — two days out.`);
           hooks.toast(`⚔️ Raiders march on ${settlements[target].name ?? `Site ${target + 1}`}`);
@@ -502,24 +513,42 @@ export class KingdomSystems {
     if (hash(this.seed, day, 999) < 0.002 * elapsed && siteIds.length) {
       const site = siteIds[Math.floor(hash(this.seed, day, 555) * siteIds.length)];
       if (!this.raids.some((r) => r.site === site)) {
+        // The Black Sails (Empty Island): a coastal
+        // settlement can be raided from the sea — pirates
+        // land from black sails off the coast.
+        const fromSea = env.coastalSites.has(site) && hash(this.seed, day, 777) < 0.5;
         this.raids.push({ id: this.nextRaid++, day, site, kingdomId: null,
           strength: 3 + Math.floor(hash(this.seed, day, site) * 6), status: 'marching',
-          untilDay: day + 2, x: settlements[site].x, y: settlements[site].y });
-        hooks.recordEvent(day, 'raid', `Free raiders march on ${settlements[site].name ?? `Site ${site + 1}`}`,
-          `A band of raiders with no banner marches on the settlement — two days out.`);
-        hooks.toast(`⚔️ Raiders march on ${settlements[site].name ?? `Site ${site + 1}`}`);
+          untilDay: day + 2, x: settlements[site].x, y: settlements[site].y, origin: fromSea ? 'sea' : 'land' });
+        if (fromSea) {
+          hooks.recordEvent(day, 'raid', `Black sails off ${settlements[site].name ?? `Site ${site + 1}`}`,
+            `Pirates land from the sea and march on the settlement — two days out.`);
+          hooks.toast(`🏴‍☠️ Black sails off ${settlements[site].name ?? `Site ${site + 1}`}`);
+        } else {
+          hooks.recordEvent(day, 'raid', `Free raiders march on ${settlements[site].name ?? `Site ${site + 1}`}`,
+            `A band of raiders with no banner marches on the settlement — two days out.`);
+          hooks.toast(`⚔️ Raiders march on ${settlements[site].name ?? `Site ${site + 1}`}`);
+        }
       }
     }
     for (const raid of [...this.raids]) {
       if (raid.status === 'marching' && day >= raid.untilDay) {
         raid.status = 'battle';
-        const defenders = Math.floor((bySite.get(raid.site)?.length ?? 0) * 0.35);
+        // Walls and castles (Empty Island): a palisade
+        // lets half as many defenders hold the gate, so
+        // the levy counts double; a castle never falls —
+        // the raid breaks on the keep with nothing taken.
+        const walled = env.walledSites.has(raid.site);
+        const castled = env.castleSites.has(raid.site);
+        const defenders = Math.floor((bySite.get(raid.site)?.length ?? 0) * 0.35) * (walled ? 2 : 1);
         const sitePeople = bySite.get(raid.site) ?? [];
-        if (defenders >= raid.strength) {
-          const wounded = sitePeople[Math.floor(hash(this.seed, day, raid.id) * Math.max(1, sitePeople.length))];
+        if (castled || defenders >= raid.strength) {
+          const wounded = castled ? null : sitePeople[Math.floor(hash(this.seed, day, raid.id) * Math.max(1, sitePeople.length))];
           if (wounded) hooks.damageCitizen(wounded.id, 20);
           hooks.recordEvent(day, 'raid', `The raid on ${settlements[raid.site].name ?? `Site ${raid.site + 1}`} is driven off`,
-            `The levy holds — the raiders break and run${wounded ? `, leaving ${wounded.name} wounded` : ''}.`);
+            castled
+              ? `The raiders break on the castle walls and run${raid.origin === 'sea' ? ', back to their black sails' : ''} — nothing is taken.`
+              : `The levy holds${walled ? ' behind the palisade' : ''} — the raiders break and run${raid.origin === 'sea' ? ', back to their black sails' : ''}${wounded ? `, leaving ${wounded.name} wounded` : ''}.`);
           raid.status = 'done';
         } else {
           for (const kind of FOOD_GOODS) {
@@ -529,7 +558,7 @@ export class KingdomSystems {
           const levy = sitePeople.slice().sort((a, b) => a.id - b.id);
           for (let i = 0; i < Math.min(2, levy.length); i++) hooks.damageCitizen(levy[i].id, 30);
           hooks.recordEvent(day, 'raid', `${settlements[raid.site].name ?? `Site ${raid.site + 1}`} is raided`,
-            `The raiders break through and loot the granary${levy.length ? `, wounding ${levy.slice(0, 2).map((p) => p.name).join(' and ')}` : ''}.`);
+            `${raid.origin === 'sea' ? 'The pirates' : 'The raiders'} break through and loot the granary${levy.length ? `, wounding ${levy.slice(0, 2).map((p) => p.name).join(' and ')}` : ''}.`);
           hooks.toast(`⚔️ ${settlements[raid.site].name ?? `Site ${raid.site + 1}`} is raided!`);
           raid.status = 'done';
         }
@@ -807,12 +836,12 @@ export class KingdomSystems {
   forceRot(site: number): void {
     this.rotSites.set(site, Math.max(1, this.lastDay) + 10);
   }
-  forceRaid(site: number, settlements: SocietySettlement[]): RaidState | null {
+  forceRaid(site: number, settlements: SocietySettlement[], origin: 'land' | 'sea' = 'land'): RaidState | null {
     const s = settlements[site];
     if (!s) return null;
     const day = Math.max(1, this.lastDay);
     const raid: RaidState = { id: this.nextRaid++, day, site, kingdomId: null,
-      strength: 5, status: 'marching', untilDay: day + 2, x: s.x, y: s.y };
+      strength: 5, status: 'marching', untilDay: day + 2, x: s.x, y: s.y, origin };
     this.raids.push(raid);
     return { ...raid };
   }
@@ -871,7 +900,7 @@ export class KingdomSystems {
     this.infected = new Map(save.infected.map((p) => [p.id, { ...p }]));
     this.recoveredUntil = new Map(save.recoveredUntil);
     this.rotSites = new Map(save.rotSites);
-    this.raids = save.raids.map((r) => ({ ...r }));
+    this.raids = save.raids.map((r) => ({ ...r, origin: r.origin ?? 'land' }));
     this.crimes = save.crimes.map((c) => ({ ...c, witnesses: [...c.witnesses] }));
     this.unrestDays = new Map(save.unrestDays);
     this.nextRaid = save.nextRaid;

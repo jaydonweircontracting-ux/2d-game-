@@ -28,12 +28,12 @@ export interface MilitaryCompany {id:number;name:string;captainId:number;memberI
 export interface KingdomRecord {
   id:number;name:string;foundedDay:number;capitalSite:number;leaderId:number;leaderName:string;
   sites:number[];population:number;families:number;territoryRadius:number;stability:number;
-  government:'clan council'|'chiefdom'|'kingdom';relations:KingdomRelation[];
+  government:'clan council'|'chiefdom'|'kingdom'|'empire';relations:KingdomRelation[];
   culture:string;army:number;armyStrength:number;levyIds:number[];territorySites:number[];succession:number[];
   warsWon:number;warsLost:number;
   companies:MilitaryCompany[];training:number;readiness:number;weaponed:number;armoured:number;rations:number;supply:number;
 }
-export interface SocietyEvent {day:number;kind:'family'|'birth'|'death'|'kingdom'|'diplomacy'|'succession'|'military'|'expansion'|'market'|'faith'|'law'|'plague'|'raid'|'burial'|'justice'|'conquest'|'rebellion';title:string;detail:string}
+export interface SocietyEvent {day:number;kind:'family'|'birth'|'death'|'kingdom'|'diplomacy'|'succession'|'military'|'expansion'|'market'|'faith'|'law'|'plague'|'raid'|'burial'|'justice'|'conquest'|'rebellion'|'landing'|'challenge'|'empire'|'goal'|'voyage'|'journey';title:string;detail:string}
 export interface SocietySnapshot {
   day:number;families:FamilyRecord[];kingdoms:KingdomRecord[];events:SocietyEvent[];
   population:number;births:number;deaths:number;
@@ -426,12 +426,21 @@ export class Society {
         if(!leaderCandidate)continue;
         kingdom={id,name:`${capital.name} Realm`,foundedDay:day,capitalSite:capital.site,leaderId:leaderCandidate.id,leaderName:leaderCandidate.name,
           sites:siteIds,population:pop,families:0,territoryRadius:18+Math.sqrt(pop)*5,stability:65,
-          government:pop>=50?'kingdom':pop>=30?'chiefdom':'clan council',relations:[],
+          government:this.governmentFor(pop,siteIds.length),relations:[],
           culture,army,armyStrength:army*(1+avgTier*0.08+avgTraining/100*0.2+avgWeapon*0.12+avgArmor*0.1+leaderCandidate.traits.ambition/900)*(0.75+avgSupply*0.0025),
           levyIds:[...levyIds],territorySites:[...siteIds],succession:[leaderCandidate.id],warsWon:0,warsLost:0,
           companies,training:Math.round(avgTraining),readiness,weaponed,armoured,rations:totalRations,supply:Math.round(avgSupply)};
         this.kingdoms.set(id,kingdom);
         this.event(day,'kingdom',`The ${kingdom.name} is founded`,`${leaderCandidate.name} becomes the first leader of a realm uniting ${siteIds.length} settlement(s).`);
+        // A realm born a kingdom or an empire (Empty
+        // Island arc): the founding already says so, but
+        // the arc reads the government milestone itself.
+        if(kingdom.government==='kingdom'){
+          this.event(day,'kingdom',`${kingdom.name} becomes a kingdom`,`${leaderCandidate.name} now rules ${pop} people — the settlements answer to one crown.`);
+        }
+        if(kingdom.government==='empire'){
+          this.event(day,'empire',`${kingdom.name} becomes an empire`,`${leaderCandidate.name} now rules ${pop} people across ${siteIds.length} settlements — the first empire of the island.`);
+        }
         if(army>0)this.event(day,'military',`${kingdom.name} raises its first levy`,`${army} adult citizens with working tools are available for defence; this is a citizen levy, not a standing professional army.`);
       }else{
         const oldCulture=kingdom.culture,oldArmy=kingdom.army;
@@ -461,7 +470,31 @@ export class Society {
         kingdom.companies=companies;kingdom.training=Math.round(avgTraining);kingdom.readiness=readiness;kingdom.weaponed=weaponed;kingdom.armoured=armoured;kingdom.rations=totalRations;kingdom.supply=Math.round(avgSupply);
         kingdom.armyStrength=army*(1+avgTier*0.08+avgTraining/100*0.2+avgWeapon*0.12+avgArmor*0.1+(leaderCandidate?.traits.ambition??50)/900)*(0.75+avgSupply*0.0025);
         kingdom.territoryRadius=18+Math.sqrt(pop)*5+Math.max(0,siteIds.length-1)*12;
-        kingdom.government=pop>=50?'kingdom':pop>=30?'chiefdom':'clan council';
+        // The challenge (Empty Island): once a month, a
+        // rival whose leadership clearly exceeds the
+        // sitting leader's takes the throne — the first
+        // challenge in the island's story came within a
+        // generation of the first leader.
+        if(day%30===0&&leaderCandidate&&leaderCandidate.id!==kingdom.leaderId){
+          const current=realmCitizens.find(p=>p.id===kingdom!.leaderId);
+          if(current&&this.leadership(leaderCandidate)>this.leadership(current)+10){
+            const former=kingdom.leaderName;
+            kingdom.leaderId=leaderCandidate.id;kingdom.leaderName=leaderCandidate.name;
+            kingdom.succession.push(leaderCandidate.id);
+            this.event(day,'challenge',`${leaderCandidate.name} challenges ${former} for ${kingdom.name}`,
+              `${leaderCandidate.name} stands before the settlement and claims the leadership — and the people follow. ${former} steps aside.`);
+          }
+        }
+        const newGov=this.governmentFor(pop,siteIds.length);
+        if(newGov==='kingdom'&&kingdom.government!=='kingdom'&&kingdom.government!=='empire'){
+          this.event(day,'kingdom',`${kingdom.name} becomes a kingdom`,
+            `${kingdom.leaderName} now rules ${pop} people — the settlements answer to one crown.`);
+        }
+        if(newGov==='empire'&&kingdom.government!=='empire'){
+          this.event(day,'empire',`${kingdom.name} becomes an empire`,
+            `${kingdom.leaderName} now rules ${pop} people across ${siteIds.length} settlements — the first empire of the island.`);
+        }
+        kingdom.government=newGov;
       }
       kingdom.families=[...this.families.values()].filter(f=>siteIds.includes(f.site)&&f.members.some(m=>m.alive)).length;
       // Unrest (Valdrin V3) drags stability down: a realm
@@ -523,6 +556,14 @@ export class Society {
     return winner?names[winner[0]]:'Oral tradition';
   }
   private leadership(p:SocietyCitizen):number{return p.traits.ambition*0.35+p.traits.cooperation*0.25+p.traits.intelligence*0.25+p.traits.sociability*0.15;}
+  /** Government tier (Empty Island): an empire is the top
+   * of the arc — 80+ people across 4+ settlements. */
+  private governmentFor(pop:number,sites:number):KingdomRecord['government']{
+    if(pop>=80&&sites>=4)return 'empire';
+    if(pop>=50)return 'kingdom';
+    if(pop>=30)return 'chiefdom';
+    return 'clan council';
+  }
   /** Order a company of real citizens to march to a map coordinate. */
   orderCompany(companyId:number,x:number,y:number):boolean {
     if(!Number.isFinite(x)||!Number.isFinite(y))return false;

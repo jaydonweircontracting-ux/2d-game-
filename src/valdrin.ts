@@ -191,6 +191,34 @@ export function shipAt(route: ShipRoute, day: number, minutes: number): ShipPos 
   };
 }
 
+/** The beached founding boat (Empty Island): the first
+ * site's shore, where the founders dragged their boats
+ * ashore on the first day. One boat, on dry land beside
+ * the nearest water, facing it — the landing, kept. */
+export interface BeachedBoat { x: number; y: number; dirX: number; dirY: number }
+export function beachedBoat(
+  w: World,
+  sites: Array<{ x: number; y: number }>,
+): BeachedBoat | null {
+  const first = sites[0];
+  if (!first) return null;
+  const water = nearestWater(w, first.x, first.y, 12);
+  if (!water) return null;
+  // The shore tile nearest the water: dry land beside it.
+  let best: { x: number; y: number } | null = null;
+  let bestD = Infinity;
+  for (let dy = -12; dy <= 12; dy++) {
+    for (let dx = -12; dx <= 12; dx++) {
+      const x = first.x + dx, y = first.y + dy;
+      if (!isLand(w, x, y)) continue;
+      const d = Math.hypot(x - water.x, y - water.y);
+      if (d < bestD) { bestD = d; best = { x, y }; }
+    }
+  }
+  if (!best) return null;
+  return { x: best.x, y: best.y, dirX: Math.sign(water.x - best.x), dirY: Math.sign(water.y - best.y) };
+}
+
 /** Bridges: where a trail would cross a river near a site.
  * A river tile whose two opposite neighbours are land is a
  * crossing: the bridge spans land-to-land across the channel.

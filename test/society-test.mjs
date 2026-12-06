@@ -92,4 +92,51 @@ console.log('PASS: weapon and armour counts reflect real equipment on levy membe
 console.log('PASS: ruling-family succession is recorded when a leader dies');
 console.log('PASS: family deaths are retained without double-counting');
 console.log('PASS: same seed and daily inputs produce identical society history');
+// Empty Island — the challenge and the empire: a rival
+// whose leadership clearly exceeds the sitting leader's
+// takes the throne once a month, and a realm of 80+ people
+// across 4+ settlements becomes an empire.
+{
+  const society = new Society(4242);
+  const mkTraits = (ambition) => ({ ambition, cooperation: 72, sociability: 78, intelligence: 66, memory: 70 });
+  const people = [];
+  for (let site = 0; site < 4; site++) {
+    for (let i = 0; i < 25; i++) {
+      const id = site * 100 + i;
+      people.push({ id, name: `Citizen${id}`, site, x: site * 10, y: 0, ageDays: 25 * 120, sex: i % 2 === 0 ? 'female' : 'male',
+        motherId: null, fatherId: null, state: 'idle', needs: { hunger: 75, thirst: 75, energy: 80, warmth: 80, health: 100 },
+        traits: mkTraits(50 + (i % 5)), tool: 'stone', weapon: 'none', armor: 'none', rations: 2, knowledge: [] });
+    }
+  }
+  const settlements = [
+    { x: 0, y: 0, name: 'First Vale', population: 25 },
+    { x: 10, y: 0, name: 'Second Vale', population: 25 },
+    { x: 0, y: 10, name: 'Third Vale', population: 25 },
+    { x: 10, y: 10, name: 'Fourth Vale', population: 25 },
+  ];
+  for (let day = 1; day <= 60; day++) society.update(day, people, settlements, () => null);
+  const snap = society.snapshot();
+  if (snap.kingdoms.length !== 1) throw new Error(`four close settlements should form one realm, got ${snap.kingdoms.length}`);
+  const realm = snap.kingdoms[0];
+  if (realm.population < 80) throw new Error(`the realm should hold 80+ people, got ${realm.population}`);
+  if (realm.sites.length < 4) throw new Error(`the realm should hold 4 settlements, got ${realm.sites.length}`);
+  if (realm.government !== 'empire') throw new Error(`a realm of 80+ across 4 settlements should be an empire, got ${realm.government}`);
+  if (!snap.events.some((e) => e.kind === 'empire')) throw new Error('the empire must be chronicled');
+  // The challenge: raise a rival's ambition far above the
+  // sitting leader's, then run to the next monthly check.
+  const leader = people.find((p) => p.id === realm.leaderId);
+  const rival = people.find((p) => p.id !== realm.leaderId && p.site === realm.capitalSite);
+  if (!leader || !rival) throw new Error('the realm needs a leader and a rival');
+  leader.traits = mkTraits(10);
+  rival.traits = mkTraits(95);
+  const oldLeader = realm.leaderId;
+  for (let day = 61; day <= 90; day++) society.update(day, people, settlements, () => null);
+  const after = society.snapshot();
+  const challenged = after.kingdoms[0];
+  if (challenged.leaderId === oldLeader) throw new Error('a rival outshining the leader by 10+ should take the throne');
+  if (!after.events.some((e) => e.kind === 'challenge')) throw new Error('the challenge must be chronicled');
+  if (challenged.leaderId !== rival.id) throw new Error(`the challenger should rule, got leader ${challenged.leaderId}`);
+}
+console.log('PASS: a rival who outshines the leader takes the throne in a recorded challenge');
+console.log('PASS: a realm of 80+ people across 4 settlements becomes a chronicled empire');
 console.log('PASS: nearby independent kingdoms develop border wars and battles injure actual levy members');

@@ -4792,6 +4792,182 @@ const URL = 'http://localhost:8903/';
     !!rebelSite && !!rebelState && !rebelState.inRealm && rebelState.event,
     { rebelSite, rebelState });
 
+  // — Empty Island: life goals, walls, castles, roads,
+  // journeys, ships, pirates and the arc. —
+  const eiSites = await page.evaluate(() => {
+    const sites = window.__lr.peopleSites();
+    let bestSite = 0, bestPop = -1;
+    for (let i = 0; i < sites.length; i++) {
+      const pop = window.__lr.people().filter((p) => p.site === i).length;
+      if (pop > bestPop) { bestPop = pop; bestSite = i; }
+    }
+    return { n: sites.length, bestSite, bestPop, arc: window.__lr.arc(), boat: window.__lr.beachedBoat() };
+  });
+  check('the arc opens with the landing on day 1 and the beached boat stands on the shore',
+    !!eiSites && eiSites.arc.length >= 1 && eiSites.arc[0].stage === 'landing' && eiSites.arc[0].day === 1 && !!eiSites.boat,
+    { eiSites });
+  const arcStages = eiSites?.arc.map((s) => s.stage) ?? [];
+  check('the arc reads in day order: landing, fire, grave, leader',
+    arcStages[0] === 'landing' && arcStages.includes('fire') && arcStages.includes('grave') && arcStages.includes('leader')
+    && eiSites.arc.every((s, i, a) => i === 0 || s.day >= a[i - 1].day),
+    { arcStages, arc: eiSites?.arc });
+
+  // Goal + journey: a 'see the far coast' goal sends a
+  // traveller to the farthest settlement; the round trip
+  // completes the goal and it is chronicled.
+  const goalSet = await page.evaluate(() => {
+    const ps = window.__lr.people();
+    const sites = window.__lr.peopleSites();
+    const p = ps.find((q) => q.ageDays >= 16 * 120) ?? ps[0];
+    if (!p) return null;
+    let far = -1, farD = -1;
+    for (let i = 0; i < sites.length; i++) {
+      if (i === p.site) continue;
+      const d = Math.hypot(sites[i].x - sites[p.site].x, sites[i].y - sites[p.site].y);
+      if (d > farD) { farD = d; far = i; }
+    }
+    if (far < 0) return null;
+    window.__lr.setGoal(p.id, 'see-far-coast');
+    const started = window.__lr.forceJourney(p.id, far);
+    window.__lr.setJourneyWait(p.id, 1);
+    window.__lr.showPersonCard(p.id);
+    return { id: p.id, site: p.site, far, started, card: document.getElementById('person-state').textContent };
+  });
+  check('a life goal is set and shows on the person card, and a journey starts to the far coast',
+    !!goalSet && goalSet.started && (goalSet.card ?? '').includes('Goal: See the far coast'),
+    { goalSet });
+  if (goalSet) {
+    await page.evaluate(() => { window.__lr.setPeopleSpeed(20); window.__lr.setTimeScale(24); window.__lr.resume(); });
+    let journeyDone = null;
+    for (let i = 0; i < 30; i++) {
+      await sleep(3000);
+      journeyDone = await page.evaluate((id) => {
+        const d = window.__lr.personDetail(id);
+        return { journeysDone: d?.journeysDone ?? 0, journey: d?.journey ?? null, state: d?.state ?? null };
+      }, goalSet.id);
+      if ((journeyDone?.journeysDone ?? 0) >= 1) break;
+    }
+    await page.evaluate(() => { window.__lr.setTimeScale(0); window.__lr.advanceDays(1); });
+    await sleep(600);
+    const goalAfter = await page.evaluate((id) => {
+      const d = window.__lr.personDetail(id);
+      return { goalsDone: d?.goalsDone ?? [], goal: d?.goal ?? null,
+        chronicled: window.__lr.chronicle().some((e) => e.title.includes('completes a life goal')) };
+    }, goalSet.id);
+    check('a traveller walks to the far coast and home, completing the goal, chronicled',
+      (journeyDone?.journeysDone ?? 0) >= 1 && goalAfter.goalsDone.some((g) => g.kind === 'see-far-coast') && goalAfter.chronicled,
+      { goalSet, journeyDone, goalAfter });
+  } else {
+    check('a traveller walks to the far coast and home, completing the goal, chronicled', false, { goalSet });
+  }
+
+  // Walls: a forced palisade is complete with gates, and a
+  // person from another settlement walks in through a gate.
+  const wallSite = eiSites?.bestSite ?? 0;
+  const wall = await page.evaluate((site) => {
+    const before = window.__lr.wallAt(site);
+    const forced = window.__lr.forceWall(site);
+    const after = window.__lr.wallAt(site);
+    return { before, forced, after };
+  }, wallSite);
+  check('a palisade wall completes around a settlement with gates left open',
+    !!wall && wall.forced && wall.after.complete && wall.after.built === wall.after.total && wall.after.gates.length >= 1,
+    { wall });
+  const gateWalk = await page.evaluate((site) => {
+    const sites = window.__lr.peopleSites();
+    const centre = sites[site];
+    if (!centre) return null;
+    const outsider = window.__lr.people().find((p) => p.site !== site) ?? window.__lr.people()[0];
+    if (!outsider) return null;
+    window.__lr.directPerson(outsider.id, centre.x + 10, centre.y);
+    window.__lr.orderPersonTo(outsider.id, centre.x, centre.y);
+    return { id: outsider.id, centre };
+  }, wallSite);
+  if (gateWalk) {
+    await page.evaluate(() => { window.__lr.setPeopleSpeed(20); window.__lr.setTimeScale(24); window.__lr.resume(); });
+    let inside = false;
+    for (let i = 0; i < 20; i++) {
+      await sleep(3000);
+      inside = await page.evaluate((g) => {
+        const d = window.__lr.personDetail(g.id);
+        return !!d && Math.max(Math.abs(d.x - g.centre.x), Math.abs(d.y - g.centre.y)) <= 2;
+      }, gateWalk);
+      if (inside) break;
+    }
+    await page.evaluate(() => { window.__lr.setTimeScale(0); });
+    check('a person outside a walled settlement reaches the inside through a gate', inside, { gateWalk });
+  } else {
+    check('a person outside a walled settlement reaches the inside through a gate', false, { gateWalk });
+  }
+
+  // Castles: the keep is the top tier, and a raid on a
+  // castle town breaks on the keep with nothing taken.
+  const castle = await page.evaluate((site) => {
+    const forced = window.__lr.forceCastle(site);
+    return { forced, castle: window.__lr.castleAt(site), tier: window.__lr.siteTier(site) };
+  }, wallSite);
+  check('a castle rises as the top settlement tier', !!castle && castle.forced && castle.castle?.builtDay !== null && castle.tier === 3, { castle });
+  const castleRaid = await page.evaluate((site) => window.__lr.forceRaid(site), wallSite);
+  await page.evaluate(() => { window.__lr.setTimeScale(0); window.__lr.advanceDays(3); });
+  await sleep(600);
+  const castleRaidAfter = await page.evaluate(() => ({
+    drivenOff: window.__lr.chronicle().some((e) => e.title.includes('driven off') && e.detail.includes('castle')),
+  }));
+  check('a raid on a castle town breaks on the keep with nothing taken',
+    !!castleRaid && castleRaidAfter.drivenOff, { castleRaid, castleRaidAfter });
+
+  // Roads: the most-walked line between two settlements is
+  // set to road wear and stays a road days later.
+  const road = await page.evaluate(() => {
+    const sites = window.__lr.peopleSites();
+    if (sites.length < 2) return null;
+    const a = sites[0], b = sites[1];
+    const steps = Math.max(Math.abs(b.x - a.x), Math.abs(b.y - a.y));
+    let n = 0;
+    let sample = null;
+    for (let i = 0; i <= steps; i++) {
+      const x = Math.round(a.x + (b.x - a.x) * i / steps);
+      const y = Math.round(a.y + (b.y - a.y) * i / steps);
+      if (window.__lr.setTrailWear(x, y, 0.9)) { n++; if (!sample) sample = { x, y }; }
+    }
+    return { n, sample, roads: window.__lr.roadsIn(a.x - 100, a.y - 100, a.x + 100, a.y + 100).length };
+  });
+  await page.evaluate(() => { window.__lr.setTimeScale(0); window.__lr.advanceDays(5); });
+  await sleep(600);
+  const roadAfter = road?.sample ? await page.evaluate((s) => ({
+    isRoad: window.__lr.isRoad(s.x, s.y), wear: window.__lr.trailWearAt(s.x, s.y),
+  }), road.sample) : null;
+  check('a maintained road between two settlements stays a road days later',
+    !!road && road.n >= 3 && road.roads >= 3 && !!roadAfter && roadAfter.isRoad && roadAfter.wear >= 0.5,
+    { road, roadAfter });
+
+  // Ships: a trading voyage sails grain between coastal
+  // settlements, chronicled.
+  const voyage = await page.evaluate(() => {
+    const ships = window.__lr.ships();
+    if (!ships.length) return null;
+    const home = ships[0].site;
+    window.__lr.addGranary(home, 'grain', 10);
+    const ok = window.__lr.forceVoyage();
+    return { ok, home, event: window.__lr.chronicle().some((e) => e.title.includes('trading ship')) };
+  });
+  check('a trading ship sails grain between coastal settlements, chronicled',
+    !!voyage && voyage.ok && voyage.event, { voyage });
+
+  // Pirates: a raid from the sea is chronicled as black sails.
+  const seaSite = await page.evaluate(() => {
+    const piers = window.__lr.piers();
+    return piers.length ? piers[0].site : (window.__lr.kingdoms()[0]?.sites[0] ?? 0);
+  });
+  const seaRaid = await page.evaluate((site) => window.__lr.forceSeaRaid(site), seaSite);
+  await page.evaluate(() => { window.__lr.setTimeScale(0); window.__lr.advanceDays(3); });
+  await sleep(600);
+  const seaAfter = await page.evaluate(() => ({
+    pirates: window.__lr.chronicle().some((e) => e.title.includes('Black sails') || e.detail.includes('pirates') || e.detail.includes('Pirates')),
+  }));
+  check('a pirate raid arrives by ship from the sea, chronicled as black sails',
+    !!seaRaid && seaRaid.origin === 'sea' && seaAfter.pirates, { seaRaid, seaAfter });
+
   check('no page errors', errors.length === 0, { errors });
   const fails = results.filter((r) => !r.ok).length;
   console.log(`\n${results.length - fails}/${results.length} checks passed`);

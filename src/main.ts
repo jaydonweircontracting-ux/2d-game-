@@ -83,8 +83,9 @@ import {
   windmillSites,
   stallSites,
   torchSites,
+  beachedBoat,
 } from './valdrin';
-import type { ShipRoute, Bridge } from './valdrin';
+import type { ShipRoute, Bridge, BeachedBoat } from './valdrin';
 import { Civilization } from './civilization';
 import { SocialHistory } from './social';
 import { Society, COURTSHIP_DAYS, PREGNANCY_DAYS } from './society';
@@ -399,6 +400,16 @@ function renderSocietyPanel(): void {
       + (k.relations.length ? `\n  ${k.relations.map(r => `Realm ${r.kingdomId}: ${r.status} (${r.score})`).join(' · ')}` : '')
     ) : ['No kingdom has formed yet. Settlements need a stable population of at least 18.']),
     '',
+    'SETTLEMENTS (Empty Island)',
+    ...people.siteList().map((s, i) => {
+      const w = people.wallAt(i);
+      const castle = people.castleAt(i);
+      const tier = people.siteTier(i, day);
+      const tierName = tier === 3 ? 'castle town' : tier === 2 ? 'town' : tier === 1 ? 'timber village' : 'camp';
+      const roads = people.roadsIn(s.x - 20, s.y - 20, s.x + 20, s.y + 20).length;
+      return `• ${s.name ?? `Site ${i + 1}`} — ${tierName} · ${people.peopleList().filter((p) => p.site === i).length} people · wall ${w.built}/${w.total}${w.complete ? ' (complete)' : ''}${castle ? (castle.builtDay !== null ? ` · 🏰 castle (Day ${castle.builtDay})` : ` · 🏰 keep rising (${castle.stone} stone, ${castle.wood} wood delivered)`) : ''}${roads ? ` · ${roads} road tiles nearby` : ''}`;
+    }),
+    '',
     'CROWN, MARKET & FAITH (Valdrin V3)',
     ...(ks.treasuries.length ? ks.treasuries.map(t => {
       const law = ks.laws.find(l => l.kingdomId === t.kingdomId);
@@ -489,6 +500,47 @@ function mergedChronicle(): Array<{ day: number; title: string; detail: string }
   return out.sort((a, b) => b.day - a.day);
 }
 
+/** The arc (Empty Island): the settlement's story as one
+ * line — landing → fire → grave → leader → challenge →
+ * camps → people → kingdoms → empire. Each stage is the
+ * earliest chronicle event that marks it, in day order;
+ * a stage that has not happened yet is absent. */
+function arcEvents(): Array<{ stage: string; day: number; title: string; detail: string }> {
+  const stages: Array<{ stage: string; day: number; title: string; detail: string }> = [];
+  const societyEvents = society.snapshot().events;
+  const merged = mergedChronicle().slice().sort((a, b) => a.day - b.day);
+  const firstMerged = (pred: (e: { day: number; title: string; detail: string }) => boolean) => merged.find(pred);
+  const firstSociety = (kind: string) => societyEvents.find((e) => e.kind === kind);
+  const landing = firstSociety('landing');
+  if (landing) stages.push({ stage: 'landing', day: landing.day, title: landing.title, detail: landing.detail });
+  const fireDisc = firstMerged((e) => e.title === 'Discovery: Fire');
+  const firstFire = people.firesList().slice().sort((a, b) => (a.day ?? 1) - (b.day ?? 1))[0];
+  const fireDay = Math.min(
+    fireDisc ? fireDisc.day : Infinity,
+    firstFire ? (firstFire.day ?? 1) : Infinity,
+  );
+  if (fireDay !== Infinity) {
+    stages.push({ stage: 'fire', day: fireDay,
+      title: fireDisc ? fireDisc.title : 'The first fire',
+      detail: fireDisc ? fireDisc.detail : 'The first campfire is built on the beach — warmth and light against the dark.' });
+  }
+  const grave = firstSociety('burial');
+  if (grave) stages.push({ stage: 'grave', day: grave.day, title: grave.title, detail: grave.detail });
+  const leader = firstSociety('kingdom');
+  if (leader) stages.push({ stage: 'leader', day: leader.day, title: leader.title, detail: leader.detail });
+  const challenge = firstSociety('challenge');
+  if (challenge) stages.push({ stage: 'challenge', day: challenge.day, title: challenge.title, detail: challenge.detail });
+  const camps = firstSociety('expansion');
+  if (camps) stages.push({ stage: 'camps', day: camps.day, title: camps.title, detail: camps.detail });
+  const firstBorn = firstSociety('birth');
+  if (firstBorn) stages.push({ stage: 'people', day: firstBorn.day, title: firstBorn.title, detail: firstBorn.detail });
+  const kingdoms = societyEvents.find((e) => e.kind === 'kingdom' && e.title.includes('becomes a kingdom'));
+  if (kingdoms) stages.push({ stage: 'kingdoms', day: kingdoms.day, title: kingdoms.title, detail: kingdoms.detail });
+  const empire = firstSociety('empire');
+  if (empire) stages.push({ stage: 'empire', day: empire.day, title: empire.title, detail: empire.detail });
+  return stages.sort((a, b) => a.day - b.day);
+}
+
 function renderChroniclePanel(): void {
   if (!chronicleReadout) return;
   const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -519,14 +571,23 @@ function renderChroniclePanel(): void {
       `<p>Children: ${rec.children.map((c) => esc(nameOf(c))).join(', ') || 'none'}</p>`,
       `<p>Jobs: ${rec.jobs.map((j) => `${esc(j.profession)} (Day ${j.day})`).join(', ') || 'no trade yet'}</p>`,
       `<p>Discoveries: ${rec.discoveries.map((k) => `${esc(k.name)} (Day ${k.day})`).join(', ') || 'none yet'}</p>`,
+      `<p>Goals completed: ${rec.goals.map((g) => `${esc(g.kind)} (Day ${g.day})`).join(', ') || 'none yet'}</p>`,
       `<p>${fate}</p>`,
       `<button data-back>← Back to the chronicle</button>`,
     ].join('');
     return;
   }
   const entries = mergedChronicle();
+  const arc = arcEvents();
   chronicleReadout.innerHTML = [
     `<p>Day ${day} · ${lives.length} lives remembered · ${entries.length} events recorded</p>`,
+    // The arc (Empty Island): the settlement's story as
+    // one line — landing → fire → grave → leader →
+    // challenge → camps → people → kingdoms → empire.
+    '<h4>The Story So Far</h4>',
+    ...(arc.length
+      ? arc.map((s) => `<p>Day ${s.day}: <b>${esc(s.title)}</b> — ${esc(s.detail)}</p>`)
+      : ['<p>The story has only just begun — the landing is still being written.</p>']),
     '<h4>History</h4>',
     ...(entries.length
       ? entries.slice(0, 40).map((e) => `<p>Day ${e.day}: <b>${esc(e.title)}</b> — ${esc(e.detail)}</p>`)
@@ -660,6 +721,8 @@ interface ValdrinPlacements {
   windmills: Array<{ x: number; y: number; site: number }>;
   stalls: Array<{ x: number; y: number; site: number; awning: 'red' | 'blue' }>;
   torches: Array<{ x: number; y: number; site: number }>;
+  /** The beached founding boat (Empty Island). */
+  boat: BeachedBoat | null;
 }
 let valdrinCache: { key: string; placements: ValdrinPlacements } | null = null;
 function valdrinPlacements(): ValdrinPlacements {
@@ -681,6 +744,7 @@ function valdrinPlacements(): ValdrinPlacements {
     windmills: windmillSites(world, sites, fields),
     stalls: stallSites(sites, hutCounts),
     torches: torchSites(sites),
+    boat: beachedBoat(world, sites),
   };
   valdrinCache = { key, placements };
   return placements;
@@ -1050,6 +1114,18 @@ interface DrawFigure {
   /** A volcano cone (disasters): drawn procedurally, smoking
    * while it is erupting. */
   volcano?: { erupting: boolean } | null;
+  /** A palisade wall tile (Empty Island): log posts; a
+   * corner tile is a stone tower instead. */
+  wall?: { tower: boolean } | null;
+  /** A gate in the palisade (Empty Island): two posts and
+   * a lintel, the only way through the wall. */
+  gate?: boolean | null;
+  /** A castle keep (Empty Island): a stone tower with a
+   * flag when built, a scaffolded stump while rising. */
+  castle?: { built: boolean } | null;
+  /** The beached founding boat (Empty Island): the ship
+   * sprite, tilted on the sand. */
+  beachedBoat?: { dirX: number; dirY: number } | null;
   shadowRx: number;
 }
 
@@ -1425,6 +1501,31 @@ function renderFar(): void {
     farCtx!.fillStyle = '#8a6a44';
     farCtx!.fillRect(tr.x - farOrigin.x, tr.y - farOrigin.y, 1, 1);
   }
+  // Maintained roads read darker than worn trails; walls
+  // and castles read as dark brown and grey dots (Empty
+  // Island).
+  for (const r of people.roadsIn(farOrigin.x, farOrigin.y, farOrigin.x + tw - 1, farOrigin.y + th - 1)) {
+    farCtx!.fillStyle = '#5a4028';
+    farCtx!.fillRect(r.x - farOrigin.x, r.y - farOrigin.y, 1, 1);
+  }
+  for (let si = 0; si < people.siteList().length; si++) {
+    for (const t of people.wallTilesList(si)) {
+      const lx = t.x - farOrigin.x;
+      const ly = t.y - farOrigin.y;
+      if (lx < 0 || lx >= tw || ly < 0 || ly >= th) continue;
+      farCtx!.fillStyle = '#4a3220';
+      farCtx!.fillRect(lx, ly, 1, 1);
+    }
+    const castle = people.castleAt(si);
+    if (castle && castle.builtDay !== null) {
+      const lx = castle.x - farOrigin.x;
+      const ly = castle.y - farOrigin.y;
+      if (lx >= 0 && lx < tw && ly >= 0 && ly < th) {
+        farCtx!.fillStyle = '#8d8d94';
+        farCtx!.fillRect(lx, ly, 1, 1);
+      }
+    }
+  }
   // Tilled fields read as dark brown patches, granaries as a
   // gold dot — the farm is visible from the far view too.
   for (const fld of people.farmSummary().fields) {
@@ -1764,6 +1865,16 @@ function drawMain(): void {
         }
       }
     }
+    // A maintained road (Empty Island): packed dark earth
+    // with a stone edge — it reads as a road, not a worn
+    // path, and it never fades.
+    if (people.isRoad(tr.x, tr.y)) {
+      gameCtx.fillStyle = `rgba(96, 74, 48, ${a.toFixed(3)})`;
+      gameCtx.fillRect(ox + tr.x * s + s * 0.04, oy + tr.y * s + s * 0.04, s * 0.92, s * 0.92);
+      gameCtx.fillStyle = `rgba(140, 140, 148, ${a.toFixed(3)})`;
+      gameCtx.fillRect(ox + tr.x * s + s * 0.04, oy + tr.y * s + s * 0.04, s * 0.92, 2 * zoom);
+      gameCtx.fillRect(ox + tr.x * s + s * 0.04, oy + tr.y * s + s * 0.96 - 2 * zoom, s * 0.92, 2 * zoom);
+    }
   }
 
   // Ground scars (Valdrin V1): a building wears the grass
@@ -1860,6 +1971,14 @@ function drawMain(): void {
       if (pos.x < x0 - 1 || pos.x > x1 + 1 || pos.y < y0 - 1 || pos.y > y1 + 1) continue;
       figures.push({ baseX: ox + (pos.x + 0.5) * s, baseY: oy + (pos.y + 1) * s, hut: false, granary: false, flip: false, person: null, fire: null, furnace: null, sturdy: false, ship: { dirX: pos.dirX, dirY: pos.dirY }, shadowRx: 10 });
     }
+    // The beached founding boat (Empty Island): the first
+    // site's shore, where the boats were dragged ashore.
+    if (vp.boat) {
+      const b = vp.boat;
+      if (b.x >= x0 - 1 && b.x <= x1 + 1 && b.y >= y0 - 1 && b.y <= y1 + 1) {
+        figures.push({ baseX: ox + (b.x + 0.5) * s, baseY: oy + (b.y + 1) * s, hut: false, granary: false, flip: false, person: null, fire: null, furnace: null, sturdy: false, beachedBoat: { dirX: b.dirX, dirY: b.dirY }, shadowRx: 8 });
+      }
+    }
     for (const b of vp.bridges) {
       if (b.x < x0 || b.x > x1 || b.y < y0 || b.y > y1) continue;
       // A drawbridge raises its span when a ship is near, so
@@ -1879,6 +1998,25 @@ function drawMain(): void {
       figures.push({ baseX: ox + (p.x + 0.5) * s, baseY: oy + (p.y + 1) * s, hut: false, granary: false, flip: false, person: null, fire: null, furnace: null, sturdy: false, pier: { dx: p.dx, dy: p.dy, len: p.len }, shadowRx: 6 });
     }
     if (people.enabled) {
+      // Palisades, gates and castles (Empty Island): the
+      // settlement's real defences, drawn tile by tile so
+      // a wall under construction reads as unfinished.
+      for (let si = 0; si < people.siteList().length; si++) {
+        const corners = new Set(people.wallCorners(si).map((c) => `${c.x},${c.y}`));
+        for (const t of people.wallTilesList(si)) {
+          if (t.x < x0 || t.x > x1 || t.y < y0 || t.y > y1) continue;
+          figures.push({ baseX: ox + (t.x + 0.5) * s, baseY: oy + (t.y + 1) * s, hut: false, granary: false, flip: false, person: null, fire: null, furnace: null, sturdy: false, wall: { tower: corners.has(`${t.x},${t.y}`) }, shadowRx: 8 });
+        }
+        for (const g of people.wallGates(si)) {
+          if (g.x < x0 || g.x > x1 || g.y < y0 || g.y > y1) continue;
+          figures.push({ baseX: ox + (g.x + 0.5) * s, baseY: oy + (g.y + 1) * s, hut: false, granary: false, flip: false, person: null, fire: null, furnace: null, sturdy: false, gate: true, shadowRx: 8 });
+        }
+        const castle = people.castleAt(si);
+        if (castle) {
+          if (castle.x < x0 || castle.x > x1 || castle.y < y0 || castle.y > y1) continue;
+          figures.push({ baseX: ox + (castle.x + 0.5) * s, baseY: oy + (castle.y + 1) * s, hut: false, granary: false, flip: false, person: null, fire: null, furnace: null, sturdy: false, castle: { built: castle.builtDay !== null }, shadowRx: 14 });
+        }
+      }
       for (const w of vp.windmills) {
         if (w.x < x0 || w.x > x1 || w.y < y0 || w.y > y1) continue;
         figures.push({ baseX: ox + (w.x + 0.5) * s, baseY: oy + (w.y + 1) * s, hut: false, granary: false, flip: false, person: null, fire: null, furnace: null, sturdy: false, windmill: true, shadowRx: 12 });
@@ -2073,6 +2211,92 @@ function drawMain(): void {
         gameCtx.fillRect(-0.2 * s + i * s - 1 * zoom, 0.14 * s, 2 * zoom, 0.16 * s);
       }
       gameCtx.fillRect(len + 0.1 * s, -0.3 * s, 2 * zoom, 0.6 * s);
+      gameCtx.restore();
+      return;
+    }
+    if (f.wall) {
+      // A palisade tile: upright log posts with pointed
+      // tops, lashed together. A corner tile is a stone
+      // tower instead — the castle's watchtowers.
+      if (f.wall.tower) {
+        gameCtx.fillStyle = '#8d8d94';
+        gameCtx.fillRect(f.baseX - 0.34 * s, f.baseY - 1.05 * s, 0.68 * s, 1.05 * s);
+        gameCtx.fillStyle = '#6e6e75';
+        gameCtx.fillRect(f.baseX - 0.34 * s, f.baseY - 1.05 * s, 0.68 * s, 0.14 * s);
+        gameCtx.fillStyle = '#5a5a61';
+        gameCtx.fillRect(f.baseX - 0.1 * s, f.baseY - 0.7 * s, 0.2 * s, 0.28 * s);
+      } else {
+        gameCtx.fillStyle = '#6b4a2b';
+        for (let i = -1; i <= 1; i++) {
+          const px = f.baseX + i * 0.26 * s;
+          gameCtx.fillRect(px - 0.1 * s, f.baseY - 0.72 * s, 0.2 * s, 0.72 * s);
+          gameCtx.beginPath();
+          gameCtx.moveTo(px - 0.1 * s, f.baseY - 0.72 * s);
+          gameCtx.lineTo(px, f.baseY - 0.88 * s);
+          gameCtx.lineTo(px + 0.1 * s, f.baseY - 0.72 * s);
+          gameCtx.closePath();
+          gameCtx.fill();
+        }
+        gameCtx.fillStyle = '#3a2a18';
+        gameCtx.fillRect(f.baseX - 0.42 * s, f.baseY - 0.42 * s, 0.84 * s, 2 * zoom);
+      }
+      return;
+    }
+    if (f.gate) {
+      // A gate: two heavy posts and a lintel beam across
+      // the top — the only way through the palisade.
+      gameCtx.fillStyle = '#4a3220';
+      gameCtx.fillRect(f.baseX - 0.42 * s, f.baseY - 0.95 * s, 0.16 * s, 0.95 * s);
+      gameCtx.fillRect(f.baseX + 0.26 * s, f.baseY - 0.95 * s, 0.16 * s, 0.95 * s);
+      gameCtx.fillStyle = '#6b4a2b';
+      gameCtx.fillRect(f.baseX - 0.48 * s, f.baseY - 1.02 * s, 0.96 * s, 0.14 * s);
+      return;
+    }
+    if (f.castle) {
+      // A castle keep: a stone tower with crenellations
+      // and a pennant when built; a scaffolded stump
+      // while the residents are still raising it.
+      const h = f.castle.built ? 1.9 : 0.8;
+      gameCtx.fillStyle = '#8d8d94';
+      gameCtx.fillRect(f.baseX - 0.4 * s, f.baseY - h * s, 0.8 * s, h * s);
+      gameCtx.fillStyle = '#6e6e75';
+      gameCtx.fillRect(f.baseX - 0.4 * s, f.baseY - h * s, 0.8 * s, 0.12 * s);
+      if (f.castle.built) {
+        gameCtx.fillStyle = '#8d8d94';
+        for (let i = 0; i < 3; i++) {
+          gameCtx.fillRect(f.baseX - 0.4 * s + i * 0.28 * s, f.baseY - (h + 0.16) * s, 0.16 * s, 0.16 * s);
+        }
+        gameCtx.fillStyle = '#3a2a18';
+        gameCtx.fillRect(f.baseX + 0.32 * s, f.baseY - 0.7 * s, 0.14 * s, 0.3 * s);
+        gameCtx.fillStyle = '#5a5a61';
+        gameCtx.fillRect(f.baseX - 0.08 * s, f.baseY - 1.35 * s, 0.16 * s, 0.24 * s);
+        // Pennant.
+        gameCtx.fillStyle = '#a33327';
+        gameCtx.beginPath();
+        gameCtx.moveTo(f.baseX, f.baseY - (h + 0.42) * s);
+        gameCtx.lineTo(f.baseX + 0.42 * s, f.baseY - (h + 0.3) * s);
+        gameCtx.lineTo(f.baseX, f.baseY - (h + 0.18) * s);
+        gameCtx.closePath();
+        gameCtx.fill();
+        gameCtx.fillStyle = '#3a2a18';
+        gameCtx.fillRect(f.baseX - 1 * zoom, f.baseY - (h + 0.42) * s, 2 * zoom, 0.42 * s);
+      } else {
+        // Scaffold: timber poles and a crossbeam.
+        gameCtx.fillStyle = '#8a6a44';
+        gameCtx.fillRect(f.baseX - 0.5 * s, f.baseY - 1.15 * s, 2 * zoom, 1.15 * s);
+        gameCtx.fillRect(f.baseX + 0.5 * s - 2 * zoom, f.baseY - 1.15 * s, 2 * zoom, 1.15 * s);
+        gameCtx.fillRect(f.baseX - 0.5 * s, f.baseY - 1.15 * s, 1.0 * s, 2 * zoom);
+      }
+      return;
+    }
+    if (f.beachedBoat) {
+      // The founding boat, beached: the ship sprite,
+      // tilted on the sand as the founders left it.
+      const sp = sprites.ship;
+      gameCtx.save();
+      gameCtx.translate(f.baseX, f.baseY - 0.3 * s);
+      gameCtx.rotate(f.beachedBoat.dirX < 0 ? -0.35 : 0.35);
+      gameCtx.drawImage(sp.c, -sp.ax * zoom, -sp.ay * zoom, sp.w * zoom, sp.h * zoom);
       gameCtx.restore();
       return;
     }
@@ -3115,6 +3339,28 @@ function drawMap(): void {
       mapCtx.fillStyle = '#8a6a44';
       mapCtx.fillRect((tr.x - ox) * scale, (tr.y - oy) * scale, scale, scale);
     }
+    // Maintained roads (Empty Island): darker dots than
+    // worn trails. Walls: dark brown dots in a ring;
+    // castles: grey squares; gates: gold dots.
+    for (const r of people.roadsIn(ox, oy, ox + tiles - 1, oy + tiles - 1)) {
+      mapCtx.fillStyle = '#5a4028';
+      mapCtx.fillRect((r.x - ox) * scale, (r.y - oy) * scale, scale, scale);
+    }
+    for (let si = 0; si < people.siteList().length; si++) {
+      for (const t of people.wallTilesList(si)) {
+        mapCtx.fillStyle = '#4a3220';
+        mapCtx.fillRect((t.x - ox) * scale, (t.y - oy) * scale, scale, scale);
+      }
+      for (const g of people.wallGates(si)) {
+        mapCtx.fillStyle = '#e8c84a';
+        mapCtx.fillRect((g.x - ox) * scale, (g.y - oy) * scale, scale, scale);
+      }
+      const castle = people.castleAt(si);
+      if (castle && castle.builtDay !== null) {
+        mapCtx.fillStyle = '#8d8d94';
+        mapCtx.fillRect((castle.x - ox) * scale - 1, (castle.y - oy) * scale - 1, scale + 2, scale + 2);
+      }
+    }
     for (const h of people.hutsList()) {
       const hx = (h.x - ox) * scale;
       const hy = (h.y - oy) * scale;
@@ -3723,7 +3969,14 @@ function showPersonCard(id: number): void {
     : '';
   const jailBit = d.jailedUntil > day ? ` · ⛓️ Jailed until Day ${d.jailedUntil}` : '';
   const plagueBit = kingdom.infectedIds().includes(d.id) ? ' · 🤒 Plague' : '';
-  personStateEl.textContent = `👤 ${ageYears}-year-old ${lifeStage} · ${d.sex} · ${d.race} · 👪 ${family?.name ?? 'No family record'}${parentNames.length ? ` · Parents: ${parentNames.join(' & ')}` : ''}${courtshipBit}${pregnancyBit}${faithBit}${coinBit}${jailBit}${plagueBit} · 🏡 ${d.siteName ?? `Site ${d.site + 1}`} · 🪵 ${d.carried} wood · 🍎 ${d.food} food · 🌾 ${d.grain} grain · 🍞 ${d.bread} bread · 🌱 ${d.seeds.wheat + d.seeds.barley} seeds · 🔧 ${toolName} · ⛏️ ${pickName} · ⚔️ ${weaponName} · 🛡️ ${armourName}${d.stone > 0 ? ` · 🪨 ${d.stone} stone` : ''}${oreBits ? ` · ⛏️ ${oreBits}` : ''}${siteMarketBit}`;
+  // Life goal + journey (Empty Island): what this person
+  // is aiming at, and where they are travelling to.
+  const goalBit = d.goal ? ` · 🎯 Goal: ${d.goal.label}${d.goal.kind === 'learn-craft' ? ` (${d.goal.detail})` : ''}` : '';
+  const journeyBit = d.journey
+    ? ` · 🧭 ${d.journey.phase === 'visit' ? `Visiting Site ${d.journey.destSite + 1}` : d.journey.bySea ? `Sailing to Site ${d.journey.destSite + 1}` : `Travelling to Site ${d.journey.destSite + 1}`}${d.journey.cargoGrain > 0 ? ` (${d.journey.cargoGrain} grain)` : ''}`
+    : '';
+  const goalsDoneBit = d.goalsDone.length ? ` · ✅ ${d.goalsDone.map((g) => g.kind).join(', ')}` : '';
+  personStateEl.textContent = `👤 ${ageYears}-year-old ${lifeStage} · ${d.sex} · ${d.race} · 👪 ${family?.name ?? 'No family record'}${parentNames.length ? ` · Parents: ${parentNames.join(' & ')}` : ''}${courtshipBit}${pregnancyBit}${faithBit}${coinBit}${jailBit}${plagueBit}${goalBit}${journeyBit}${goalsDoneBit} · 🏡 ${d.siteName ?? `Site ${d.site + 1}`} · 🪵 ${d.carried} wood · 🍎 ${d.food} food · 🌾 ${d.grain} grain · 🍞 ${d.bread} bread · 🌱 ${d.seeds.wheat + d.seeds.barley} seeds · 🔧 ${toolName} · ⛏️ ${pickName} · ⚔️ ${weaponName} · 🛡️ ${armourName}${d.stone > 0 ? ` · 🪨 ${d.stone} stone` : ''}${oreBits ? ` · ⛏️ ${oreBits}` : ''}${siteMarketBit}`;
   const n = d.needs;
   personNeedsEl.textContent =
     `🍗 ${Math.round(n.hunger)} · 💧 ${Math.round(n.thirst)} · ⚡ ${Math.round(n.energy)} · 🌡️ ${Math.round(n.warmth)} · ❤️ ${Math.round(n.health)}`;
@@ -4020,6 +4273,12 @@ function frameBody(now: number): void {
         metalStock: (site) => people.industrySummary().stores.find((s) => s.site === site)?.stock
           ?? { oreCopper: 0, oreTin: 0, oreIron: 0, oreCoal: 0, copper: 0, tin: 0, bronze: 0, iron: 0, charcoal: 0 },
         furnaceSites: new Set(people.furnacesList().map((f) => f.site)),
+        // Empty Island — walls and castles defend raids;
+        // coastal sites (a pier or a ship route) can be
+        // raided from the sea.
+        walledSites: new Set(people.siteList().map((_, i) => i).filter((i) => people.wallAt(i).complete)),
+        castleSites: new Set(people.castlesList().filter((c) => c.builtDay !== null).map((c) => c.site)),
+        coastalSites: new Set([...valdrinPlacements().piers.map((p) => p.site), ...valdrinPlacements().routes.map((r) => r.site)]),
       };
       const kingdomHooks: KingdomHooks = {
         addCoin: (id, n) => { people.addCoin(id, n); },
@@ -4046,6 +4305,41 @@ function frameBody(now: number): void {
       };
       kingdom.update(day, kingdomCitizens, societySites, society.snapshot().kingdoms, kingdomEnv, kingdomHooks);
       lastKingdomUnrest = kingdom.unrestByKingdom();
+      // Empty Island — ship routes reach the people (so
+      // journeys can ride them), trading voyages sail
+      // once a month, and completed life goals are
+      // chronicled as the settlement's story.
+      {
+        const vp = valdrinPlacements();
+        people.setShipRoutes(vp.routes.map((r) => ({ homeSite: r.site, tiles: r.tiles })));
+        if (day % 30 === 0) {
+          for (const route of vp.routes) {
+            const home = route.site;
+            if (people.granaryAt(home).grain < 5) continue;
+            const end = route.tiles[route.tiles.length - 1];
+            if (!end) continue;
+            let far = -1;
+            let farD = Infinity;
+            for (let i = 0; i < people.siteList().length; i++) {
+              if (i === home) continue;
+              const s = people.siteList()[i];
+              const d = Math.hypot(s.x - end.x, s.y - end.y);
+              if (d < farD) { farD = d; far = i; }
+            }
+            if (far < 0 || farD > 120) continue;
+            people.takeGranary(home, 'grain', 5);
+            people.addGranary(far, 'grain', 5);
+            const homeName = societySites[home]?.name ?? `Site ${home + 1}`;
+            const farName = societySites[far]?.name ?? `Site ${far + 1}`;
+            society.recordKingdomEvent(day, 'voyage', `A trading ship sails from ${homeName} to ${farName}`,
+              `The ship carries five grain across the water — goods move by sea where no road reaches.`);
+          }
+        }
+        for (const g of people.drainGoalEvents()) {
+          society.recordKingdomEvent(day, 'goal', `${g.name} completes a life goal`,
+            `${g.name} ${g.kind === 'build-house' ? 'builds a house of their own' : g.kind === 'learn-craft' ? 'masters a craft' : g.kind === 'raise-family' ? 'starts a family' : g.kind === 'see-far-coast' ? 'sees the far coast' : g.kind === 'found-settlement' ? 'founds a new settlement' : 'masters a trade'}.`);
+        }
+      }
     }
     // Equip only actual levy members, consuming carried materials or
     // ingots from their settlement's metal store; no gear is spawned.
@@ -4132,6 +4426,12 @@ showSeed();
 // remembered lives where they left them. No-op in testmode
 // and when no save exists for the seed.
 loadSocietyState();
+// The landing (Empty Island): a fresh world opens with
+// the first arrival. A loaded save already has its story.
+if (society.snapshot().events.length === 0) {
+  society.recordKingdomEvent(1, 'landing', 'The landing',
+    `Twelve people drag their boats onto a beach no human has ever stood on. No tools to speak of, no map, no way home.`);
+}
 // Save again when the page goes away, so the latest day is
 // the one that comes back.
 window.addEventListener('pagehide', saveSocietyState);
@@ -4213,6 +4513,14 @@ function societySitesNow(): SocietySettlement[] {
     // A save for the new seed comes back with it (Valdrin
     // V2) — no-op in testmode and when no save exists.
     loadSocietyState();
+    // The landing (Empty Island): a fresh world opens with
+    // the first arrival — the boats dragged onto a beach no
+    // human has ever stood on. A loaded save already has
+    // its own story, so this only fires on an empty one.
+    if (society.snapshot().events.length === 0) {
+      society.recordKingdomEvent(1, 'landing', 'The landing',
+        `Twelve people drag their boats onto a beach no human has ever stood on. No tools to speak of, no map, no way home.`);
+    }
   },
   tileAt: (x: number, y: number): Terrain => world.tileAt(x, y),
   terrainAt: (x: number, y: number): Terrain => world.tileAt(x, y),
@@ -4552,6 +4860,62 @@ function societySitesNow(): SocietySettlement[] {
     if (raid) society.recordKingdomEvent(day, 'raid', `Raiders march on Site ${site + 1}`,
       `A war band of ${raid.strength} is two days out from the settlement edge.`);
     return raid;
+  },
+  /** Empty Island — a pirate raid from the sea (Black
+   * Sails): the raid lands from black sails off a coastal
+   * site and marches in from the beach. */
+  forceSeaRaid: (site: number) => {
+    const raid = kingdom.forceRaid(site, societySitesNow(), 'sea');
+    if (raid) society.recordKingdomEvent(day, 'raid', `Black sails off Site ${site + 1}`,
+      `Pirates land from the sea — a war band of ${raid.strength} is two days out from the beach.`);
+    return raid;
+  },
+  // Empty Island — life goals, walls, castles, roads,
+  // journeys, ships and the arc.
+  goalOf: (id: number) => people.personDetail(id)?.goal ?? null,
+  setGoal: (id: number, kind: string): boolean => people.setGoal(id, kind as import('./people').GoalKind),
+  goalsDone: (id: number) => people.personDetail(id)?.goalsDone ?? [],
+  wallAt: (site: number) => people.wallAt(site),
+  wallTiles: (site: number) => people.wallTilesList(site),
+  wallGates: (site: number) => people.wallGates(site),
+  forceWall: (site: number): boolean => people.forceWall(site),
+  castleAt: (site: number) => people.castleAt(site),
+  castles: () => people.castlesList(),
+  forceCastle: (site: number): boolean => people.forceCastle(site),
+  isRoad: (x: number, y: number): boolean => people.isRoad(x, y),
+  roadsIn: (x0: number, y0: number, x1: number, y1: number) => people.roadsIn(x0, y0, x1, y1),
+  journeys: () => people.journeys(),
+  forceJourney: (id: number, destSite: number): boolean => people.forceJourney(id, destSite),
+  setJourneyWait: (id: number, n: number): boolean => people.setJourneyWait(id, n),
+  beachedBoat: () => valdrinPlacements().boat,
+  arc: () => arcEvents(),
+  /** Run one trading voyage now (probe only): grain sails
+   * from a route's home site to the far settlement. */
+  forceVoyage: (): boolean => {
+    const vp = valdrinPlacements();
+    for (const route of vp.routes) {
+      const home = route.site;
+      if (people.granaryAt(home).grain < 5) continue;
+      const end = route.tiles[route.tiles.length - 1];
+      if (!end) continue;
+      let far = -1;
+      let farD = Infinity;
+      for (let i = 0; i < people.siteList().length; i++) {
+        if (i === home) continue;
+        const s = people.siteList()[i];
+        const d = Math.hypot(s.x - end.x, s.y - end.y);
+        if (d < farD) { farD = d; far = i; }
+      }
+      if (far < 0 || farD > 120) continue;
+      people.takeGranary(home, 'grain', 5);
+      people.addGranary(far, 'grain', 5);
+      const homeName = societySitesNow()[home]?.name ?? `Site ${home + 1}`;
+      const farName = societySitesNow()[far]?.name ?? `Site ${far + 1}`;
+      society.recordKingdomEvent(day, 'voyage', `A trading ship sails from ${homeName} to ${farName}`,
+        `The ship carries five grain across the water — goods move by sea where no road reaches.`);
+      return true;
+    }
+    return false;
   },
   forceRot: (site: number): void => {
     kingdom.forceRot(site);
