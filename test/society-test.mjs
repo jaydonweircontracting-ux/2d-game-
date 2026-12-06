@@ -27,6 +27,9 @@ function run(seed){
   if(snap.births<1)throw new Error('healthy families should produce children over a long run');
   if(!snap.kingdoms.every(k=>k.leaderId>=0&&k.population>=18&&k.sites.length===1))throw new Error('kingdom leadership/census incomplete');
   if(!snap.families.some(f=>f.members.some(m=>m.role==='child')))throw new Error('children must be recorded in family lineages');
+  const withoutOne=people.filter(p=>p.id!==0);
+  society.update(601,withoutOne,settlements,()=>null);
+  if(society.snapshot().deaths!==1)throw new Error('a deceased family member must be recorded exactly once');
   return snap;
 }
 const a=run(7788),b=run(7788);
@@ -34,4 +37,5 @@ if(JSON.stringify(a)!==JSON.stringify(b))throw new Error('same seed and day sequ
 console.log('PASS: compatible adults form persistent family lineages');
 console.log('PASS: children are born and recorded with both parents');
 console.log('PASS: settlements form kingdoms with leaders and populations');
+console.log('PASS: family deaths are retained without double-counting');
 console.log('PASS: same seed and daily inputs produce identical society history');
