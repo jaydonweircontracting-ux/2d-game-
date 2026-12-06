@@ -23,7 +23,7 @@ export interface KingdomRecord {
   id:number;name:string;foundedDay:number;capitalSite:number;leaderId:number;leaderName:string;
   sites:number[];population:number;families:number;territoryRadius:number;stability:number;
   government:'clan council'|'chiefdom'|'kingdom';relations:KingdomRelation[];
-  culture:string;army:number;armyStrength:number;territorySites:number[];succession:number[];
+  culture:string;army:number;armyStrength:number;levyIds:number[];territorySites:number[];succession:number[];
   warsWon:number;warsLost:number;
 }
 export interface SocietyEvent {day:number;kind:'family'|'birth'|'death'|'kingdom'|'diplomacy'|'succession'|'military'|'expansion';title:string;detail:string}
@@ -164,10 +164,12 @@ export class Society {
       candidates.sort((a,b)=>this.leadership(b)-this.leadership(a)||a.id-b.id);
       const adults=realmCitizens.filter(p=>p.ageDays>=16*120);
       const equipped=adults.filter(p=>p.tool&&p.tool!=='none');
-      const army=Math.min(Math.floor(adults.length*0.35),Math.floor(equipped.length*0.75));
+      const maxLevy=Math.min(Math.floor(adults.length*0.35),Math.floor(equipped.length*0.75));
       const toolTiers:Record<string,number>={none:0,wood:1,stone:1,copper:2,bronze:3,iron:4};
       const toolTier=(tool:string|undefined):number=>toolTiers[tool||'none']??0;
-      const avgTier=equipped.length?equipped.reduce((n,p)=>n+toolTier(p.tool),0)/equipped.length:0;
+      const levyIds=equipped.slice().sort((a,b)=>toolTier(b.tool)-toolTier(a.tool)||b.traits.cooperation-a.traits.cooperation||a.id-b.id).slice(0,maxLevy).map(p=>p.id);
+      const army=levyIds.length;
+      const avgTier=levyIds.length?levyIds.reduce((n,id)=>n+toolTier(equipped.find(p=>p.id===id)?.tool),0)/levyIds.length:0;
       const leaderCandidate=candidates[0];
       const culture=this.cultureOf(realmCitizens);
       const previousSites=kingdom?.sites.length??0;
@@ -177,7 +179,7 @@ export class Society {
           sites:siteIds,population:pop,families:0,territoryRadius:18+Math.sqrt(pop)*5,stability:65,
           government:pop>=50?'kingdom':pop>=30?'chiefdom':'clan council',relations:[],
           culture,army,armyStrength:army*(1+avgTier*0.12+leaderCandidate.traits.ambition/700),
-          territorySites:[...siteIds],succession:[leaderCandidate.id],warsWon:0,warsLost:0};
+          levyIds:[...levyIds],territorySites:[...siteIds],succession:[leaderCandidate.id],warsWon:0,warsLost:0};
         this.kingdoms.set(id,kingdom);
         this.event(day,'kingdom',`The ${kingdom.name} is founded`,`${leaderCandidate.name} becomes the first leader of a realm uniting ${siteIds.length} settlement(s).`);
         if(army>0)this.event(day,'military',`${kingdom.name} raises its first levy`,`${army} adult citizens with working tools are available for defence; this is a citizen levy, not a standing professional army.`);
@@ -205,7 +207,7 @@ export class Society {
         }
         if(oldCulture!==culture)this.event(day,'kingdom',`${kingdom.name} develops a new tradition`,`Its shared knowledge now centres on ${culture.toLowerCase()}.`);
         if(army>oldArmy&&army>0&&day%30===0)this.event(day,'military',`${kingdom.name} strengthens its levy`,`The available citizen levy grows to ${army} adults as more people gain working tools.`);
-        kingdom.culture=culture;kingdom.army=army;
+        kingdom.culture=culture;kingdom.army=army;kingdom.levyIds=[...levyIds];
         kingdom.armyStrength=army*(1+avgTier*0.12+(leaderCandidate?.traits.ambition??50)/700);
         kingdom.territoryRadius=18+Math.sqrt(pop)*5+Math.max(0,siteIds.length-1)*12;
         kingdom.government=pop>=50?'kingdom':pop>=30?'chiefdom':'clan council';
@@ -250,7 +252,7 @@ export class Society {
   private leadership(p:SocietyCitizen):number{return p.traits.ambition*0.35+p.traits.cooperation*0.25+p.traits.intelligence*0.25+p.traits.sociability*0.15;}
   snapshot():SocietySnapshot {
     return {day:this.lastDay<0?1:this.lastDay,families:[...this.families.values()].map(f=>({...f,parents:[...f.parents],members:f.members.map(m=>({...m}))})),
-      kingdoms:[...this.kingdoms.values()].map(k=>({...k,sites:[...k.sites],relations:[...k.relations],territorySites:[...k.territorySites],succession:[...k.succession]})),events:this.events.slice(-120).map(e=>({...e})),
+      kingdoms:[...this.kingdoms.values()].map(k=>({...k,sites:[...k.sites],relations:[...k.relations],territorySites:[...k.territorySites],succession:[...k.succession],levyIds:[...k.levyIds]})),events:this.events.slice(-120).map(e=>({...e})),
       population:new Set([...this.families.values()].flatMap(f=>f.members.filter(m=>m.alive).map(m=>m.id))).size,births:this.births,deaths:this.deaths};
   }
   familyOf(personId:number):FamilyRecord|null {const id=this.familyByPerson.get(personId);const f=id===undefined?null:this.families.get(id);return f?{...f,members:f.members.map(m=>({...m})),parents:[...f.parents]}:null;}
