@@ -145,12 +145,6 @@ export class Wildlife {
         if (this.suitable('insect', x, y) && hash2(x, y, this.seed ^ 0x1a5ec7) > 0.55) this.create('insect', x, y, 3);
       }
     }
-    // Insects are the base of the food web and are common in productive land biomes.
-    for (let y = cy - 32; y <= cy + 32 && this.animals.size < 180; y += 3) {
-      for (let x = cx - 32; x <= cx + 32 && this.animals.size < 180; x += 3) {
-        if (this.suitable('insect', x, y) && hash2(x, y, this.seed ^ 0x1a5ec7) > 0.55) this.create('insect', x, y, 3);
-      }
-    }
   }
 
   private nearbyWater(x: number, y: number): boolean {
@@ -232,8 +226,10 @@ export class Wildlife {
     }
     if (a.alive && a.hunger > 38 && info.diet !== 'carnivore') {
       const plant = this.world.plantAt?.(a.x, a.y);
-      if (plant && plant.stage !== 'dead') {
-        a.hunger = clamp(a.hunger - (plant.kind === 'tree' ? 22 : 34));
+      if (a.species === 'fish' && this.nearbyWater(a.x, a.y)) {
+        a.hunger = clamp(a.hunger - 28); a.state = 'forage';
+      } else if (plant && plant.stage !== 'dead') {
+        a.hunger = clamp(a.hunger - (a.species === 'insect' ? 16 : plant.kind === 'tree' ? 22 : 34));
         a.state = 'forage';
       } else {
         this.move(a, a.x + Math.round((r - 0.5) * 8), a.y + Math.round((this.random(a.id, day, 17) - 0.5) * 8), day);
@@ -266,20 +262,6 @@ export class Wildlife {
       for (const [id, a] of this.animals) if (!a.alive && a.deadAt !== undefined && d - a.deadAt > 30) this.animals.delete(id);
       this.lastDay = d;
     }
-  }
-
-  spawn(species: AnimalSpecies, x: number, y: number): Animal | null {
-    if (this.animals.size >= 600 || !this.suitable(species, Math.round(x), Math.round(y))) return null;
-    return this.create(species, x, y, 0);
-  }
-
-  healAt(x: number, y: number): boolean {
-    const animal = this.at(x, y);
-    if (!animal) return false;
-    const stored = this.animals.get(animal.id);
-    if (!stored) return false;
-    stored.health = 100; stored.hunger = Math.min(stored.hunger, 20); stored.thirst = Math.min(stored.thirst, 20);
-    return true;
   }
 
   spawn(species: AnimalSpecies, x: number, y: number): Animal | null {
