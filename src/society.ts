@@ -21,7 +21,7 @@ export interface FamilyRecord {
   members:FamilyMember[];children:number;lastBirthDay:number;
 }
 export interface KingdomRelation { kingdomId:number;score:number;status:'neutral'|'friendly'|'allied'|'rival'|'war' }
-export interface MilitaryCompany {id:number;name:string;captainId:number;memberIds:number[];training:number;morale:number;weaponed:number;armoured:number}
+export interface MilitaryCompany {id:number;name:string;captainId:number;memberIds:number[];training:number;morale:number;weaponed:number;armoured:number;x:number;y:number;target:{x:number;y:number}|null;status:'idle'|'marching'|'garrison'}
 export interface KingdomRecord {
   id:number;name:string;foundedDay:number;capitalSite:number;leaderId:number;leaderName:string;
   sites:number[];population:number;families:number;territoryRadius:number;stability:number;
@@ -57,6 +57,7 @@ export class Society {
   private deaths=0;
   private recordedDeaths=new Set<number>();
   private trainingXP=new Map<number,number>();
+  private companyOrders=new Map<number,{x:number;y:number}>();
   constructor(private seed:number){}
   private event(day:number,kind:SocietyEvent['kind'],title:string,detail:string):void {
     this.events.push({day,kind,title,detail});if(this.events.length>300)this.events.shift();
@@ -201,10 +202,15 @@ export class Society {
         const training=Math.round(members.reduce((n,p)=>n+(this.trainingXP.get(p.id)||0),0)/members.length);
         const morale=Math.round(clamp(45+kingdomMoraleBonus(members)+((this.kingdoms.get(id)?.stability??60)-60)*0.25));
         const captain=[...members].sort((a,b)=>(this.trainingXP.get(b.id)||0)-(this.trainingXP.get(a.id)||0)||this.leadership(b)-this.leadership(a))[0];
-        companies.push({id:id*100+i/4+1,name:`${i/4+1===1?'First':i/4+1===2?'Second':i/4+1===3?'Third':i/4+1+'th'} Company`,
+        const companyId=id*100+i/4+1;
+        const target=this.companyOrders.get(companyId)??null;
+        const companyX=members.reduce((n,p)=>n+p.x,0)/members.length,companyY=members.reduce((n,p)=>n+p.y,0)/members.length;
+        const arrived=!!target&&members.every(p=>Math.hypot(p.x-target.x,p.y-target.y)<=5);
+        companies.push({id:companyId,name:`${i/4+1===1?'First':i/4+1===2?'Second':i/4+1===3?'Third':i/4+1+'th'} Company`,
           captainId:captain.id,memberIds:members.map(p=>p.id),training,morale,
           weaponed:members.filter(p=>p.weapon&&p.weapon!=='none').length,
-          armoured:members.filter(p=>p.armor&&p.armor!=='none').length});
+          armoured:members.filter(p=>p.armor&&p.armor!=='none').length,
+          x:Math.round(companyX*10)/10,y:Math.round(companyY*10)/10,target:target?{...target}:null,status:target?(arrived?'garrison':'marching'):'idle'});
       }
       const readiness=Math.round(clamp(avgTraining*0.55+(levyPeople.length?levyPeople.reduce((n,p)=>n+(p.needs.energy+p.needs.health)/2,0)/levyPeople.length*0.45:0)));
       const leaderCandidate=candidates[0];
@@ -306,6 +312,20 @@ export class Society {
     return winner?names[winner[0]]:'Oral tradition';
   }
   private leadership(p:SocietyCitizen):number{return p.traits.ambition*0.35+p.traits.cooperation*0.25+p.traits.intelligence*0.25+p.traits.sociability*0.15;}
+  /** Order a company of real citizens to march to a map coordinate. */
+  orderCompany(companyId:number,x:number,y:number):boolean {
+    if(!Number.isFinite(x)||!Number.isFinite(y))return false;
+    const exists=[...this.kingdoms.values()].some(k=>k.companies.some(co=>co.id===companyId));
+    if(!exists)return false;
+    this.companyOrders.set(companyId,{x:Math.round(x),y:Math.round(y)});
+    return true;
+  }
+  /** Recall a company from its current post. */
+  recallCompany(companyId:number):boolean {
+    const exists=[...this.kingdoms.values()].some(k=>k.companies.some(co=>co.id===companyId));
+    if(!exists)return false;
+    this.companyOrders.delete(companyId);return true;
+  }
   /** Political owner of a world coordinate. Overlapping spheres are
    * resolved by the nearest member settlement relative to each realm's radius. */
   territoryAt(x:number,y:number,settlements:Array<{x:number;y:number}>):number|null {
@@ -325,7 +345,7 @@ export class Society {
   }
   snapshot():SocietySnapshot {
     return {day:this.lastDay<0?1:this.lastDay,families:[...this.families.values()].map(f=>({...f,parents:[...f.parents],members:f.members.map(m=>({...m}))})),
-      kingdoms:[...this.kingdoms.values()].map(k=>({...k,sites:[...k.sites],relations:[...k.relations],territorySites:[...k.territorySites],succession:[...k.succession],levyIds:[...k.levyIds],companies:k.companies.map(c=>({...c,memberIds:[...c.memberIds]}))})),events:this.events.slice(-120).map(e=>({...e})),
+      kingdoms:[...this.kingdoms.values()].map(k=>({...k,sites:[...k.sites],relations:[...k.relations],territorySites:[...k.territorySites],succession:[...k.succession],levyIds:[...k.levyIds],companies:k.companies.map(c=>({...c,memberIds:[...c.memberIds],target:c.target?{...c.target}:null}))})),events:this.events.slice(-120).map(e=>({...e})),
       population:new Set([...this.families.values()].flatMap(f=>f.members.filter(m=>m.alive).map(m=>m.id))).size,births:this.births,deaths:this.deaths};
   }
   familyOf(personId:number):FamilyRecord|null {const id=this.familyByPerson.get(personId);const f=id===undefined?null:this.families.get(id);return f?{...f,members:f.members.map(m=>({...m})),parents:[...f.parents]}:null;}
