@@ -226,15 +226,32 @@ function makeDisasters(): Disasters {
 }
 let disasters = makeDisasters();
 let activeGodPower: 'rain' | 'fire' | 'tornado' | 'volcano' | 'tsunami' | 'quake' | 'mudslide' | null = null;
+let activeCompanyOrderId: number | null = null;
 const godToolsPanel = document.getElementById('god-tools-panel') as HTMLDivElement | null;
 const societyPanel = document.getElementById('society-panel') as HTMLElement | null;
 const societyReadout = document.getElementById('society-readout') as HTMLPreElement | null;
+const militaryCompanySelect = document.getElementById('military-company-select') as HTMLSelectElement | null;
 document.getElementById('society-btn')?.addEventListener('click', () => {
   if (societyPanel) societyPanel.hidden = !societyPanel.hidden;
   renderSocietyPanel();
 });
 document.getElementById('society-close')?.addEventListener('click', () => {
   if (societyPanel) societyPanel.hidden = true;
+});
+document.getElementById('military-order-btn')?.addEventListener('click', () => {
+  const value=militaryCompanySelect?.value;
+  if(!value){showEventToast('No military company is available yet');return;}
+  const id=Number(value);
+  activeCompanyOrderId=activeCompanyOrderId===id?null:id;
+  showEventToast(activeCompanyOrderId===null?'Company order cancelled':'Tap the world to set the company rally point');
+});
+document.getElementById('military-recall-btn')?.addEventListener('click', () => {
+  const value=militaryCompanySelect?.value;if(!value)return;
+  const id=Number(value);
+  const company=society.snapshot().kingdoms.flatMap(k=>k.companies).find(co=>co.id===id);
+  if(!company||!society.recallCompany(id)){showEventToast('Company could not be recalled');return;}
+  for(const memberId of company.memberIds)people.clearMilitaryPost(memberId);
+  activeCompanyOrderId=null;renderSocietyPanel();showEventToast('Company recalled to civilian duties');
 });
 function renderSocietyPanel(): void {
   if (!societyReadout) return;
@@ -251,7 +268,7 @@ function renderSocietyPanel(): void {
     '',
     `KINGDOMS (${snapshot.kingdoms.length})`,
     ...(snapshot.kingdoms.length ? snapshot.kingdoms.map(k =>
-      `• ${k.name} — ${k.population} people · ${k.government} · Leader: ${k.leaderName} · ${k.sites.length} settlements · stability ${k.stability}%\n  Culture: ${k.culture} · Territory: ${k.territorySites.length} sites · Levy: ${k.army} · strength ${k.armyStrength.toFixed(1)}\n  Military: ${k.companies.length} companies · training ${k.training}% · readiness ${k.readiness}% · weapons ${k.weaponed}/${k.army} · armour ${k.armoured}/${k.army}\n  Levy members: ${people.peopleList().filter(p=>k.levyIds.includes(p.id)).map(p=>{const d=people.personDetail(p.id);return p.name+' ['+(d?.weapon??'none')+', '+(d?.armor??'none')+']';}).join(', ')||'none'}\n  Companies: ${k.companies.map(co=>co.name+' — '+co.memberIds.map(id=>people.peopleList().find(p=>p.id===id)?.name||id).join(', ')+' · '+co.training+'% trained · morale '+co.morale).join(' | ')||'not yet organised'}\n  Succession: ${k.succession.join(' → ')}`
+      `• ${k.name} — ${k.population} people · ${k.government} · Leader: ${k.leaderName} · ${k.sites.length} settlements · stability ${k.stability}%\n  Culture: ${k.culture} · Territory: ${k.territorySites.length} sites · Levy: ${k.army} · strength ${k.armyStrength.toFixed(1)}\n  Military: ${k.companies.length} companies · training ${k.training}% · readiness ${k.readiness}% · weapons ${k.weaponed}/${k.army} · armour ${k.armoured}/${k.army}\n  Levy members: ${people.peopleList().filter(p=>k.levyIds.includes(p.id)).map(p=>{const d=people.personDetail(p.id);return p.name+' ['+(d?.weapon??'none')+', '+(d?.armor??'none')+']';}).join(', ')||'none'}\n  Companies: ${k.companies.map(co=>co.name+' — '+co.memberIds.map(id=>people.peopleList().find(p=>p.id===id)?.name||id).join(', ')+' · '+co.training+'% trained · morale '+co.morale+' · '+co.status+(co.target?' → '+co.target.x+','+co.target.y:'')).join(' | ')||'not yet organised'}\n  Succession: ${k.succession.join(' → ')}`
       + (k.relations.length ? `\n  ${k.relations.map(r => `Realm ${r.kingdomId}: ${r.status} (${r.score})`).join(' · ')}` : '')
     ) : ['No kingdom has formed yet. Settlements need a stable population of at least 18.']),
     '',
@@ -259,6 +276,20 @@ function renderSocietyPanel(): void {
     ...snapshot.events.slice(-6).reverse().map(e => `Day ${e.day}: ${e.title} — ${e.detail}`),
   ];
   societyReadout.textContent = lines.join('\n');
+  if(militaryCompanySelect){
+    const selected=militaryCompanySelect.value;
+    const companies=snapshot.kingdoms.flatMap(k=>k.companies.map(co=>({kingdom:k.name,company:co})));
+    militaryCompanySelect.replaceChildren();
+    for(const item of companies){
+      const option=document.createElement('option');option.value=String(item.company.id);
+      option.textContent=`${item.kingdom} — ${item.company.name} (${item.company.status})`;
+      militaryCompanySelect.appendChild(option);
+    }
+    if(!companies.length){
+      const option=document.createElement('option');option.value='';option.textContent='No companies formed yet';
+      militaryCompanySelect.appendChild(option);
+    }else if(companies.some(item=>String(item.company.id)===selected))militaryCompanySelect.value=selected;
+  }
 }
 document.getElementById('god-tools-btn')?.addEventListener('click', () => {
   if (godToolsPanel) godToolsPanel.hidden = !godToolsPanel.hidden;
@@ -283,6 +314,20 @@ document.querySelectorAll<HTMLButtonElement>('[data-animal-spawn]').forEach((but
     showEventToast(activeAnimalSpawn ? `Tap land or water to spawn ${activeAnimalSpawn}` : 'Creature placement cancelled');
   });
 });
+function orderCompanyAt(clientX:number,clientY:number):boolean {
+  if(activeCompanyOrderId===null)return false;
+  if(zoom<PLANET_ZOOM){showEventToast('Zoom in to place a company rally point');return true;}
+  const rect=gameCanvas.getBoundingClientRect();
+  const sx=(clientX-rect.left)*(viewW/rect.width),sy=(clientY-rect.top)*(viewH/rect.height);
+  const x=Math.floor(camera.x+(sx-viewW/2)/(TILE*zoom));
+  const y=Math.floor(camera.y+(sy-viewH/2)/(TILE*zoom));
+  const id=activeCompanyOrderId;activeCompanyOrderId=null;
+  const ok=society.orderCompany(id,x,y);
+  if(ok)showEventToast(`Company ordered to rally at ${x}, ${y}`);
+  else showEventToast('Company order failed — choose an existing company');
+  renderSocietyPanel();return true;
+}
+
 function useGodPowerAt(clientX: number, clientY: number): boolean {
   if ((!activeGodPower && !activeAnimalSpawn) || zoom < PLANET_ZOOM) return false;
   const rect = gameCanvas.getBoundingClientRect();
@@ -592,7 +637,8 @@ function endPointer(e: PointerEvent): void {
   if (pointers.size < 2) pinchDist = 0;
   if (pointers.size === 0) dragging = false;
   if (wasLast && !dragMoved) {
-    if (!useGodPowerAt(e.clientX, e.clientY)) planetTap(e.clientX, e.clientY);
+    if(activeCompanyOrderId!==null) orderCompanyAt(e.clientX,e.clientY);
+    else if (!useGodPowerAt(e.clientX, e.clientY)) planetTap(e.clientX, e.clientY);
   }
   // A flick on the planet keeps it spinning: the release
   // velocity is the camera's movement over the drag's last
@@ -3580,7 +3626,19 @@ function frameBody(now: number): void {
     });
     // Equip only actual levy members, consuming carried materials or
     // ingots from their settlement's metal store; no gear is spawned.
-    for(const kingdom of society.snapshot().kingdoms)for(const id of kingdom.levyIds)people.armCitizen(id);
+    const militaryState=society.snapshot();
+    for(const kingdom of militaryState.kingdoms)for(const company of kingdom.companies){
+      if(company.target){
+        const formation=[[0,0],[1,0],[0,1],[1,1],[-1,0],[0,-1],[2,0],[0,2]];
+        company.memberIds.forEach((id,index)=>{
+          const offset=formation[index%formation.length];
+          people.orderPersonTo(id,company.target!.x+offset[0],company.target!.y+offset[1]);
+        });
+      }else{
+        for(const id of company.memberIds)people.clearMilitaryPost(id);
+      }
+    }
+    for(const kingdom of militaryState.kingdoms)for(const id of kingdom.levyIds)people.armCitizen(id);
     const newSocietyEvents = society.snapshot().events.slice(previousSocietyEventCount);
     for (const event of newSocietyEvents) {
       const historyKind = event.kind === 'birth' ? 'population' : event.kind === 'death' || event.kind === 'military' ? 'crisis' : event.kind === 'kingdom' ? 'milestone' : 'settlement';
@@ -3939,6 +3997,10 @@ function advanceDays(n: number): void {
   families: () => society.snapshot().families,
   kingdoms: () => society.snapshot().kingdoms,
   kingdomAt: (x:number,y:number) => society.territoryAt(x,y,people.siteList()),
+  orderCompany: (companyId:number,x:number,y:number) => society.orderCompany(companyId,x,y),
+  recallCompany: (companyId:number) => society.recallCompany(companyId),
+  orderPersonTo: (id:number,x:number,y:number) => people.orderPersonTo(id,x,y),
+  clearMilitaryPost: (id:number) => people.clearMilitaryPost(id),
   familyOf: (personId:number) => society.familyOf(personId),
   societyHistory: () => society.snapshot().events,
   // Emotional life, personal wants, cultural discoveries, oral rumours and books.

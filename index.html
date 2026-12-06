@@ -167,6 +167,10 @@
       #society-panel h3 { margin:0 0 8px; font-size:14px; color:#ffe2a3; }
       #society-close { float:right; border:0; background:transparent; color:#fff; font-size:18px; padding:0 4px; }
       #society-readout { margin:0; white-space:pre-wrap; font:inherit; }
+      #military-orders { display:grid; grid-template-columns:1fr 1fr; gap:6px; margin-top:10px; padding-top:9px; border-top:1px solid rgba(255,220,140,.28); }
+      #military-orders label { grid-column:1/-1; color:#ffe2a3; font-weight:700; }
+      #military-company-select { grid-column:1/-1; min-width:0; padding:7px; border-radius:6px; color:#f8fafc; background:#26364a; border:1px solid #64748b; }
+      #military-orders button { padding:8px 6px; border-radius:7px; color:#fff; background:#354b61; border:1px solid #8095aa; font-size:12px; }
       #person-close {
         position: absolute; top: 6px; right: 8px; padding: 2px 8px;
         font-size: 14px; font-weight: 700; color: #1e40af;
@@ -187,6 +191,12 @@
       <button id="society-close" aria-label="Close">✕</button>
       <h3>Families & kingdoms</h3>
       <pre id="society-readout">Society is forming…</pre>
+      <div id="military-orders">
+        <label for="military-company-select">Military company</label>
+        <select id="military-company-select"><option value="">No companies formed</option></select>
+        <button id="military-order-btn">Order to map location</button>
+        <button id="military-recall-btn">Recall company</button>
+      </div>
     </section>
     <section id="god-tools-panel" hidden>
       <h3>World powers</h3>
