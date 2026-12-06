@@ -30,7 +30,7 @@ The family/kingdom layer is an original simulation connected to the existing Peo
 
 ## Current limitations
 
-This is a first working social/political layer, not a complete human simulation. Household care for young children is abstracted and does not yet consume a measured food allocation. Partnerships are currently matched from age, sex, kinship and personality compatibility rather than a persistent romance/consent/relationship model. Territory radius and diplomatic status are simulated and inspectable; a full political map overlay, laws, councils, taxation, military units, supply lines, conquest and rebellion are not yet implemented. Births and society state are currently in memory and are not saved across reloads.
+This is a first working social/political layer, not a complete human simulation. Household care for young children is abstracted and does not yet consume a measured food allocation. Partnerships are currently matched from age, sex, kinship and personality compatibility rather than a persistent romance/consent/relationship model. Territory radius and diplomatic status are simulated; the flat world map draws simple dashed territory rings and realm labels. Detailed polygon borders, laws, councils, taxation, military units, supply lines, conquest and rebellion are not yet implemented. Births and society state are currently in memory and are not saved across reloads.
 
 ## Validation
 
