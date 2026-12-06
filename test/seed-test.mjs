@@ -968,6 +968,248 @@ const T = await import('/tmp/lr-time-test.mjs');
 check('calendar: 30-day seasons, 120-day years, day 1 is Summer Year 1', T.DAYS_PER_SEASON === 30 && T.DAYS_PER_YEAR === 120 && T.yearOfDay(1) === 1 && T.yearOfDay(120) === 1 && T.yearOfDay(121) === 2 && T.yearOfDay(240) === 2 && T.yearOfDay(241) === 3 && T.dayOfYear(1) === 1 && T.dayOfYear(120) === 120 && T.dayOfYear(121) === 1 && T.seasonDay(1) === 1 && T.seasonDay(30) === 30 && T.seasonDay(31) === 1 && T.seasonDay(121) === 1, { y1: T.yearOfDay(1), y120: T.yearOfDay(120), y121: T.yearOfDay(121), d121: T.dayOfYear(121), s31: T.seasonDay(31) });
 
 
+// — 15. Tectonic plates + disasters. —
+//
+// Plates: same seed = identical plate grid, volcanoes and
+// event schedule; different seed = genuinely different ones.
+// The plate contribution must not regress the praised hills:
+// mountain % stays within 1.5x of the pre-plate baseline
+// (seed 42: 4.41%, seed 99: 1.77%). Drift over 500 years
+// genuinely moves the land near boundaries. Disasters: every
+// forced event has a real sim effect (rain wets soil, fire
+// consumes plants and leaves ash, lava cools to basalt, a
+// tsunami floods the coast and recedes, a tornado uproots
+// trees, a mudslide strips soil, a quake shakes).
+const { build: buildPlates } = require('esbuild');
+await buildPlates({ entryPoints: ['src/plates.ts'], bundle: true, format: 'esm', outfile: '/tmp/lr-plates-test.mjs', logLevel: 'silent' });
+const PL = await import('/tmp/lr-plates-test.mjs');
+const { build: buildDis } = require('esbuild');
+await buildDis({ entryPoints: ['src/disasters.ts'], bundle: true, format: 'esm', outfile: '/tmp/lr-dis-test.mjs', logLevel: 'silent' });
+const D = await import('/tmp/lr-dis-test.mjs');
+
+function plateGrid(world, x0, y0, x1, y1, step) {
+  const out = [];
+  for (let y = y0; y <= y1; y += step) for (let x = x0; x <= x1; x += step) out.push(world.plateAt(x, y));
+  return out;
+}
+const pg42a = plateGrid(a1, -256, -256, 255, 255, 32);
+const pg42b = plateGrid(new W.World(42), -256, -256, 255, 255, 32);
+const pg99 = plateGrid(b, -256, -256, 255, 255, 32);
+const plateDiff = fracDiff(pg42a, pg99);
+const platesSeen = new Set(pg42a).size;
+check('same seed: identical plate grid; different seed: genuinely different plates', JSON.stringify(pg42a) === JSON.stringify(pg42b) && plateDiff > 0.3 && platesSeen >= 5, { platesSeen, plateDiff: +plateDiff.toFixed(3) });
+const vols42 = PL.volcanoes(42);
+const vols99 = PL.volcanoes(99);
+const vols42b = PL.volcanoes(42);
+check('same seed: identical volcanoes; different seed: different volcanoes', JSON.stringify(vols42) === JSON.stringify(vols42b) && JSON.stringify(vols42) !== JSON.stringify(vols99) && vols42.length >= 4 && vols42.some((v) => v.hotspot) && vols42.every((v) => v.periodDays >= 240 && v.periodDays <= 900), { vols42: vols42.length, hot42: vols42.filter((v) => v.hotspot).length, vols99: vols99.length });
+// Boundary types: all three appear somewhere in a 512x512 scan.
+const bTypes = new Set();
+outerB: for (let y = -512; y <= 511; y += 4) {
+  for (let x = -512; x <= 511; x += 4) {
+    const bd = a1.boundaryAt(x, y);
+    if (bd) bTypes.add(bd.type);
+    if (bTypes.size === 3) break outerB;
+  }
+}
+check('all three boundary types exist (convergent, divergent, transform)', bTypes.size === 3, { types: [...bTypes] });
+// Mountain % within 1.5x of the pre-plate baseline.
+const mtn42 = a1.regionStats(-256, -256, 255, 255).biome.mountain / 262144;
+const mtn99 = b.regionStats(-256, -256, 255, 255).biome.mountain / 262144;
+check('plates do not regress the hills: mountain % within 1.5x of baseline (42: 4.41%, 99: 1.77%)', mtn42 > 2.94 / 100 && mtn42 < 6.62 / 100 && mtn99 > 1.18 / 100 && mtn99 < 2.66 / 100, { mtn42: +(mtn42 * 100).toFixed(2), mtn99: +(mtn99 * 100).toFixed(2) });
+// Drift: year 0 vs year 500 moves the land near boundaries.
+let driftChanged = 0;
+let driftTot = 0;
+for (let y = -128; y <= 127; y += 4) {
+  for (let x = -128; x <= 127; x += 4) {
+    driftTot++;
+    if (Math.abs(W.elevationAt(x, y, 42, 0) - W.elevationAt(x, y, 42, 500)) > 0.01) driftChanged++;
+  }
+}
+check('plates drift: terrain changes over 500 years near boundaries', driftChanged / driftTot > 0.02, { changed: driftChanged, total: driftTot });
+// Schedule: same seed identical, different seed different, and
+// storms/quakes/tornadoes all occur within 200 days.
+function schedDigest(seed) {
+  const out = [];
+  for (let d = 1; d <= 200; d++) out.push(JSON.stringify(D.scheduleForDay(seed, d)));
+  return out.join('|');
+}
+const sched42 = schedDigest(42);
+const sched42b = schedDigest(42);
+const sched99 = schedDigest(99);
+let stormDays = 0, quakeDays = 0, tornadoDays = 0;
+for (let d = 1; d <= 200; d++) {
+  const s = D.scheduleForDay(42, d);
+  if (s.storms.length) stormDays++;
+  if (s.quake) quakeDays++;
+  if (s.tornado) tornadoDays++;
+}
+const schedDiff = (() => { let n = 0; const a = sched42.split('|'); const c = sched99.split('|'); for (let i = 0; i < a.length; i++) if (a[i] !== c[i]) n++; return n / a.length; })();
+check('same seed: identical disaster schedule; different seed: different schedule', sched42 === sched42b && schedDiff > 0.1 && stormDays > 5 && quakeDays >= 1 && tornadoDays >= 1, { stormDays, quakeDays, tornadoDays, schedDiff: +schedDiff.toFixed(3) });
+// Every volcano erupts within one period from day 1.
+const nextEruptOk = vols42.every((v) => PL.nextEruptionDay(v, 1) <= v.periodDays && PL.nextEruptionDay(v, 1) >= 1);
+check('every volcano erupts within one period from day 1', nextEruptOk, { next: vols42.map((v) => PL.nextEruptionDay(v, 1)) });
+
+// Disasters with a real world + sim behind them.
+const dw = new W.World(42);
+const dsim = new S.Sim(42);
+dsim.advanceToDay(1, 0, 0);
+const denv = {
+  seed: 42,
+  elevation: (x, y) => dw.elevation(x, y),
+  isWater: (x, y) => { const t = dw.tileAt(x, y); return t === 'water' || t === 'shallow'; },
+  temperature: (x, y) => dw.temperature(x, y),
+  plantAt: (x, y) => dsim.plantAt(x, y),
+  killPlant: (x, y) => dsim.killPlantAt(x, y),
+  soilAt: (x, y) => dsim.soilAt(x, y),
+  adjustSoil: (x, y, dm, df) => dsim.adjustSoilAt(x, y, dm, df),
+  setTerrain: (x, y, patch) => dw.setTileOverride(x, y, patch),
+  clearTerrain: (x, y) => dw.clearTileOverride(x, y),
+  lavaAt: (x, y) => dw.lavaAt(x, y),
+  removeHutAt: () => false,
+  huts: () => [],
+  onEvent: () => {},
+  invalidateGround: () => {},
+};
+const dis = new D.Disasters(42, denv);
+// Rain wets the soil.
+let disRainTile = null;
+outerR: for (let y = -48; y <= 47; y++) {
+  for (let x = -48; x <= 47; x++) {
+    if (denv.isWater(x, y)) continue;
+    const m = dsim.soilAt(x, y).moisture;
+    if (m > 0.15 && m < 0.5) { disRainTile = { x, y, before: m }; break outerR; }
+  }
+}
+let rainOk = false;
+let disRainDetail = { disRainTile };
+if (disRainTile) {
+  dis.forceRain(disRainTile.x, disRainTile.y);
+  const after = dsim.soilAt(disRainTile.x, disRainTile.y).moisture;
+  rainOk = after > disRainTile.before + 0.2;
+  disRainDetail = { ...disRainDetail, after: +after.toFixed(3) };
+}
+check('forced rain raises soil moisture under the storm', rainOk, disRainDetail);
+// Fire consumes a plant and leaves ash-rich ground.
+let fireTile = null;
+outerF: for (let y = -48; y <= 47; y++) {
+  for (let x = -48; x <= 47; x++) {
+    const p = dsim.plantAt(x, y);
+    if (p && p.kind === 'tree' && p.stage === 'mature') { fireTile = { x, y, fertBefore: dsim.soilAt(x, y).fertility }; break outerF; }
+  }
+}
+let fireOk = false;
+let fireDetail = { fireTile };
+if (fireTile) {
+  const lit = dis.forceFire(fireTile.x, fireTile.y);
+  dis.update(2);
+  dis.update(3);
+  const pAfter = dsim.plantAt(fireTile.x, fireTile.y);
+  const fertAfter = dsim.soilAt(fireTile.x, fireTile.y).fertility;
+  fireOk = !!lit && !pAfter && fertAfter > fireTile.fertBefore + 0.1 && dw.tileAt(fireTile.x, fireTile.y) === 'dirt';
+  fireDetail = { ...fireDetail, lit, plantAfter: pAfter, fertAfter: +fertAfter.toFixed(3), terrain: dw.tileAt(fireTile.x, fireTile.y) };
+}
+check('forced fire consumes the tree and leaves ash-rich charred ground', fireOk, fireDetail);
+// Eruption: lava flows, then cools to basalt.
+const volc = vols42[0];
+const erup = dis.forceEruption(volc.x, volc.y);
+const lavaTiles = dis.lavaIn(volc.x - 30, volc.y - 30, volc.x + 30, volc.y + 30);
+let eruptOk = lavaTiles.length > 0;
+let eruptDetail = { volcano: volc.name, lavaTiles: lavaTiles.length, erup: erup?.name };
+if (lavaTiles.length > 0) {
+  const lt = lavaTiles[0];
+  dis.update(8);
+  const rock = dw.rockLayer(lt.x, lt.y);
+  const terr = dw.tileAt(lt.x, lt.y);
+  eruptOk = eruptOk && dis.lavaIn(volc.x - 30, volc.y - 30, volc.x + 30, volc.y + 30).length === 0 && rock === 'basalt' && terr === 'rock';
+  eruptDetail = { ...eruptDetail, lavaTile: lt, rock, terr };
+}
+check('forced eruption flows lava, which cools to basalt rock', eruptOk, eruptDetail);
+// Tornado uproots trees and leaves a dirt trail.
+// The funnel walks the disaster wind direction from its start
+// tile for 10-18 tiles, so count the trees on the first 10
+// path tiles before and after: every one of them must be gone.
+let torPatch = null;
+const torAngle = D.disasterWindDir(42, dis.day);
+const torDir = { x: Math.cos(torAngle), y: Math.sin(torAngle) };
+function torPathTrees(cx, cy) {
+  let n = 0;
+  for (let i = 0; i < 10; i++) {
+    const p = dsim.plantAt(Math.round(cx + torDir.x * i), Math.round(cy + torDir.y * i));
+    if (p && p.kind === 'tree' && p.stage === 'mature') n++;
+  }
+  return n;
+}
+outerT: for (let y = -48; y <= 32; y += 8) {
+  for (let x = -48; x <= 32; x += 8) {
+    const onPath = torPathTrees(x + 8, y + 8);
+    if (onPath >= 3) { torPatch = { x: x + 8, y: y + 8, trees: onPath }; break outerT; }
+  }
+}
+let torOk = false;
+let torDetail = { torPatch, torDir };
+if (torPatch) {
+  dis.forceTornado(torPatch.x, torPatch.y);
+  const treesAfter = torPathTrees(torPatch.x, torPatch.y);
+  let dirtTiles = 0;
+  for (let ty = torPatch.y - 16; ty <= torPatch.y + 16; ty++) {
+    for (let tx = torPatch.x - 16; tx <= torPatch.x + 16; tx++) {
+      if (dw.tileAt(tx, ty) === 'dirt') dirtTiles++;
+    }
+  }
+  torOk = treesAfter === 0 && dirtTiles >= 5;
+  torDetail = { ...torDetail, treesAfter, dirtTiles };
+}
+check('forced tornado uproots trees and leaves a dirt trail', torOk, torDetail);
+// Tsunami floods the coast and recedes.
+let coastTile = null;
+outerC: for (let y = -96; y <= 96; y++) {
+  for (let x = -96; x <= 96; x++) {
+    if (denv.isWater(x, y)) continue;
+    if (dw.elevation(x, y) >= W.SEA_LEVEL + 0.06) continue;
+    coastTile = { x, y };
+    break outerC;
+  }
+}
+let tsuOk = false;
+let tsuDetail = { coastTile };
+if (coastTile) {
+  const hit = dis.forceTsunami(coastTile.x, coastTile.y);
+  const flooded = hit ? dis.floodsIn(hit.x - 15, hit.y - 15, hit.x + 15, hit.y + 15).length : 0;
+  const terrFlood = hit ? dw.tileAt(hit.x, hit.y) : null;
+  dis.update(dis.day + 3);
+  const terrAfter = hit ? dw.tileAt(hit.x, hit.y) : null;
+  const floodsAfter = hit ? dis.floodsIn(hit.x - 15, hit.y - 15, hit.x + 15, hit.y + 15).length : -1;
+  tsuOk = !!hit && flooded > 0 && terrFlood === 'shallow' && terrAfter !== 'shallow' && floodsAfter === 0;
+  tsuDetail = { ...tsuDetail, hit, flooded, terrFlood, terrAfter, floodsAfter };
+}
+check('forced tsunami floods low coastal tiles, then recedes', tsuOk, tsuDetail);
+// Mudslide strips soil to rock uphill.
+let steepTile = null;
+outerM: for (let y = -96; y <= 96; y++) {
+  for (let x = -96; x <= 96; x++) {
+    if (denv.isWater(x, y)) continue;
+    const here = dw.elevation(x, y);
+    let drop = 0;
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) drop = Math.max(drop, here - dw.elevation(x + dx, y + dy));
+    if (drop > 0.06) { steepTile = { x, y, drop: +drop.toFixed(3) }; break outerM; }
+  }
+}
+let mudOk = false;
+let mudDetail = { steepTile };
+if (steepTile) {
+  const hit = dis.forceMudslide(steepTile.x, steepTile.y);
+  mudOk = !!hit && dw.tileAt(hit.x, hit.y) === 'rock';
+  mudDetail = { ...mudDetail, hit, terrain: hit ? dw.tileAt(hit.x, hit.y) : null };
+}
+check('forced mudslide strips the slope to rock', mudOk, mudDetail);
+// Quake shakes, and the log records every forced event.
+const qDay = dis.day;
+dis.forceQuake(0, 0);
+const shakeNow = dis.shakeAmp(qDay, 60);
+const shakeLater = dis.shakeAmp(qDay, 400);
+const kinds = new Set(dis.log.map((e) => e.kind));
+check('forced quake shakes now and not later; the log records every forced event', shakeNow > 0 && shakeLater === 0 && ['storm', 'fire', 'eruption', 'tornado', 'tsunami', 'mudslide', 'quake'].every((k) => kinds.has(k)), { shakeNow, shakeLater, kinds: [...kinds] });
+
 const simFails = results.filter((r) => !r.ok).length;
 console.log(`\n${results.length - simFails}/${results.length} seed checks passed (incl. sim)`);
 process.exit(simFails ? 1 : 0);

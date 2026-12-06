@@ -426,6 +426,9 @@ export class Sim {
   private tickChunk(c: ChunkSim, day: number): void {
     const seed = this.seed;
     const season = seasonOfDay(day);
+    // Plate-drift years: the land under a chunk can sink or
+    // rise over centuries, so elevation reads carry the year.
+    const years = Math.floor((day - 1) / 120);
     const rng = mulberry32(
       (seed ^ Math.imul(c.cx + 1000, 374761393) ^ Math.imul(c.cy + 1000, 668265263) ^ Math.imul(day + 1, 974634211)) | 0,
     );
@@ -441,7 +444,7 @@ export class Sim {
         const x = x0 + tx;
         const y = y0 + ty;
         const i = idx(tx, ty);
-        const e = elevationAt(x, y, seed);
+        const e = elevationAt(x, y, seed, years);
         if (e < SEA_LEVEL) continue; // water tiles stay wet
         let m = c.moisture[i];
         if (rain) m += 0.35;
@@ -454,10 +457,10 @@ export class Sim {
         m -= evap;
         // River / lake / wetland neighbours keep soil wet.
         const nearFresh =
-          elevationAt(x - 1, y, seed) < SEA_LEVEL ||
-          elevationAt(x + 1, y, seed) < SEA_LEVEL ||
-          elevationAt(x, y - 1, seed) < SEA_LEVEL ||
-          elevationAt(x, y + 1, seed) < SEA_LEVEL;
+          elevationAt(x - 1, y, seed, years) < SEA_LEVEL ||
+          elevationAt(x + 1, y, seed, years) < SEA_LEVEL ||
+          elevationAt(x, y - 1, seed, years) < SEA_LEVEL ||
+          elevationAt(x, y + 1, seed, years) < SEA_LEVEL;
         if (nearFresh) m = Math.max(m, 0.5);
         c.moisture[i] = clamp01(m);
         const base = FERTILITY_BASE[biomeAt(x, y, seed)];
@@ -478,6 +481,16 @@ export class Sim {
         p.deadDays++;
         c.fertility[i] = clamp01(c.fertility[i] + DEAD_TRICKLE);
         if (p.deadDays >= DEAD_DAYS) c.plants.delete(i);
+        continue;
+      }
+      // Flooded ground drowns the plant: the tile sank under
+      // the sea (plate drift over centuries) or a tsunami
+      // covered it. It dies and feeds the soil like any death.
+      if (elevationAt(x, y, seed, years) < SEA_LEVEL) {
+        p.stage = 'dead';
+        p.deadDays = 0;
+        c.fertility[i] = clamp01(c.fertility[i] + DEATH_RETURN);
+        this.feedNeighbours(c, tx, ty);
         continue;
       }
       p.age++;
@@ -537,7 +550,7 @@ export class Sim {
             if (!c.plants.has(ni)) {
               const sx = x0 + nx;
               const sy = y0 + ny;
-              if (this.suitableFor(sx, sy, p.kind, p.species)) {
+              if (this.suitableFor(sx, sy, p.kind, p.species, years)) {
                 const [lo, hi] = LIFESPAN[p.kind];
                 newborns.push([
                   ni,
@@ -571,7 +584,7 @@ export class Sim {
         if (c.plants.has(i)) continue;
         const x = x0 + tx;
         const y = y0 + ty;
-        if (elevationAt(x, y, seed) < SEA_LEVEL) continue;
+        if (elevationAt(x, y, seed, years) < SEA_LEVEL) continue;
         if (rng() >= 0.0015) continue;
         const biome = biomeAt(x, y, seed);
         let kind: PlantKind | null = null;
@@ -581,7 +594,7 @@ export class Sim {
         else if (biome === 'desert') kind = 'bush';
         else if (biome === 'tundra' || biome === 'snow') kind = 'grass';
         if (!kind) continue;
-        if (!this.suitableFor(x, y, kind, null)) continue;
+        if (!this.suitableFor(x, y, kind, null, years)) continue;
         const species = kind === 'tree' ? treeSpeciesAt(x, y, seed) : null;
         const [lo, hi] = LIFESPAN[kind];
         c.plants.set(i, {
@@ -616,8 +629,8 @@ export class Sim {
   /** Can this kind grow on this tile? Land, biome fits, and trees
    * need a tree-friendly biome (they do not take root in desert
    * or on snow). */
-  private suitableFor(x: number, y: number, kind: PlantKind, species: TreeSpecies | null): boolean {
-    if (elevationAt(x, y, this.seed) < SEA_LEVEL) return false;
+  private suitableFor(x: number, y: number, kind: PlantKind, species: TreeSpecies | null, years = 0): boolean {
+    if (elevationAt(x, y, this.seed, years) < SEA_LEVEL) return false;
     const biome = biomeAt(x, y, this.seed);
     if (kind === 'tree') {
       return biome === 'forest' || biome === 'denseForest' || biome === 'grassland' || biome === 'wetland' || biome === 'tundra' || biome === 'snow' || biome === 'beach' || biome === 'mountain';
@@ -751,6 +764,28 @@ export class Sim {
     return yld;
   }
 
+  /** Kill a plant outright (disaster: fire, tornado, lava,
+   * flood, mudslide). The plant is gone and the ground is
+   * bare, ready to regrow. Unlike harvestAt, nothing is
+   * yielded — the wood/food is destroyed, not gathered. */
+  killPlantAt(x: number, y: number): boolean {
+    const c = this.chunkFor(x, y);
+    const tx = x - c.cx * CHUNK_TILES;
+    const ty = y - c.cy * CHUNK_TILES;
+    return c.plants.delete(idx(tx, ty));
+  }
+
+  /** Nudge a tile's soil (disasters: storm rain, volcanic ash,
+   * tsunami silt, mudslide stripping). Clamped 0..1. */
+  adjustSoilAt(x: number, y: number, dMoisture: number, dFertility: number): void {
+    const c = this.chunkFor(x, y);
+    const tx = x - c.cx * CHUNK_TILES;
+    const ty = y - c.cy * CHUNK_TILES;
+    const i = idx(tx, ty);
+    c.moisture[i] = clamp01(c.moisture[i] + dMoisture);
+    c.fertility[i] = clamp01(c.fertility[i] + dFertility);
+  }
+
   /** Plant a seed on a bare land tile (Milestone 5): a field
    * crop or an orchard tree. Returns the new plant, or null
    * when the tile is occupied, water, or unsuitable for the
@@ -769,7 +804,7 @@ export class Sim {
     if (c.plants.has(i)) return null;
     if (elevationAt(x, y, this.seed) < SEA_LEVEL) return null;
     const species = opts?.species ?? null;
-    if (!this.suitableFor(x, y, kind, species)) return null;
+    if (!this.suitableFor(x, y, kind, species, Math.floor((this.currentDay - 1) / 120))) return null;
     const [lo, hi] = LIFESPAN[kind];
     const p: PlantState = {
       kind,

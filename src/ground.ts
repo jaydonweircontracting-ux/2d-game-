@@ -20,11 +20,7 @@ import {
   TILE,
   CHUNK_TILES,
   SEA_LEVEL,
-  elevationAt,
-  biomeAt,
   rainfallAt,
-  temperatureAt,
-  rockLayerAt,
   fbm,
   hash2,
 } from './world';
@@ -56,6 +52,11 @@ interface TileInfo {
   riverFlow: number;
   dirX: number;
   dirY: number;
+  /** Live lava heat on the tile (0 = none). */
+  lava: number;
+  /** A disaster scar forces the ground class outright
+   * (mudslide rock, tsunami sand, charred dirt, flood water). */
+  clsOverride: GroundClass | null;
 }
 
 function hexRgb(hex: string): [number, number, number] {
@@ -90,6 +91,15 @@ export class GroundCache {
     this.cache.clear();
   }
 
+  /** Drop the baked canvas for one chunk (a disaster scarred
+   * it), so the next frame re-bakes with the new ground. */
+  invalidateChunk(cx: number, cy: number): void {
+    const prefix = `${cx},${cy},`;
+    for (const k of [...this.cache.keys()]) {
+      if (k.startsWith(prefix)) this.cache.delete(k);
+    }
+  }
+
   get(world: World, cx: number, cy: number, season: Season, sprites: SpriteSet): HTMLCanvasElement {
     const key = `${cx},${cy},${season}`;
     const hit = this.cache.get(key);
@@ -114,10 +124,12 @@ export class GroundCache {
 
     // Exact elevation at the 17x17 tile corners; sub-cells
     // interpolate it, so coastlines are smooth contours.
+    // World.elevation, not the bare field: it carries the
+    // plate year and any disaster elevation nudge.
     const elev = new Float32Array(17 * 17);
     for (let gy = 0; gy <= 16; gy++) {
       for (let gx = 0; gx <= 16; gx++) {
-        elev[gy * 17 + gx] = elevationAt(x0 + gx, y0 + gy, seed);
+        elev[gy * 17 + gx] = world.elevation(x0 + gx, y0 + gy);
       }
     }
     // River flow for the chunk plus a 1-tile ring (directions
@@ -147,7 +159,7 @@ export class GroundCache {
               if (!rivers.has(`${x + dx},${y + dy}`)) continue;
               anyX = dx;
               anyY = dy;
-              const e = elevationAt(x + dx, y + dy, seed);
+              const e = world.elevation(x + dx, y + dy);
               if (e < bestE) {
                 bestE = e;
                 bx = dx;
@@ -163,14 +175,34 @@ export class GroundCache {
             dirY = anyY;
           }
         }
+        // A disaster scar on the tile: live lava, a forced
+        // ground class, or a changed rock layer (lava cools to
+        // basalt). The override comes from the World, so the
+        // bake and the tile map can never disagree.
+        const ov = world.overrideAt(x, y);
+        let clsOverride: GroundClass | null = null;
+        if (ov?.terrain) {
+          clsOverride =
+            ov.terrain === 'rock' ? 'rock'
+            : ov.terrain === 'sand' ? 'sand'
+            : ov.terrain === 'dirt' ? 'dirt'
+            : ov.terrain === 'snow' ? 'snow'
+            : ov.terrain === 'wetland' ? 'wetland'
+            : ov.terrain === 'shallow' ? 'shallow'
+            : ov.terrain === 'water' ? 'water'
+            : ov.terrain === 'grass' ? 'grass'
+            : null;
+        }
         tiles.push({
-          biome: biomeAt(x, y, seed),
-          temp: temperatureAt(x, y, seed),
+          biome: world.biome(x, y),
+          temp: world.temperature(x, y),
           rain: rainfallAt(x, y, seed),
-          rockLayer: rockLayerAt(x, y, seed),
+          rockLayer: world.rockLayer(x, y),
           riverFlow: flow,
           dirX,
           dirY,
+          lava: world.lavaAt(x, y),
+          clsOverride,
         });
       }
     }
@@ -234,6 +266,12 @@ export class GroundCache {
           cls = this.landClass(tile, e, slope, fx, fy, seed, nearWater);
         }
 
+        // A disaster scar forces the ground class outright
+        // (mudslide rock, tsunami sand, charred dirt, flood
+        // water) — the scar, not the old biome, decides what
+        // the tile looks like.
+        if (tile.clsOverride) cls = tile.clsOverride;
+
         // Hillshade, blended in only where the ground actually
         // slopes: flat grass keeps its exact palette colours
         // (the probe pins them), steep ground gets lit/shadow
@@ -247,7 +285,17 @@ export class GroundCache {
         let b = 0;
         let detail = 0; // 0 none, 1 grass, 2 sand, 3 snow, 4 water, 5 wetland, 6 rock
         const elevShade = 0.86 + e * 0.28;
-        if (cls === 'grass') {
+        if (tile.lava > 0) {
+          // Flowing lava: bright orange-red, hotter = brighter;
+          // as it cools it darkens toward basalt. A per-sub-cell
+          // flicker keeps the flow from reading as flat paint.
+          const heat = tile.lava;
+          const flick = 0.88 + 0.24 * hash2(sx, sy, seed ^ 0x1a7a);
+          r = 255 * flick;
+          g = Math.round((70 + heat * 110) * flick);
+          b = Math.round((15 + heat * 25) * flick);
+          detail = 6;
+        } else if (cls === 'grass') {
           const gf = fbm(fx * 0.08 + 7, fy * 0.08 + 3, seed ^ 0x6a55, 2);
           const base = gf < 0.33 ? shades[0] : gf < 0.66 ? shades[1] : shades[2];
           [r, g, b] = hexRgb(base);

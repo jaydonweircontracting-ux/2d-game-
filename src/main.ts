@@ -77,6 +77,8 @@ import { Names } from './names';
 import type { Wind, SwayKind } from './wind';
 import { People } from './people';
 import type { PersonState } from './people';
+import { Disasters, scheduleForDay, disasterWindDir } from './disasters';
+import type { DisasterEnv, DisasterKind, StormCell } from './disasters';
 
 // Seasons: 0 spring, 1 summer, 2 autumn, 3 winter. The palette
 // shifts with the season; the world data never changes.
@@ -145,6 +147,45 @@ function makePeople(): People {
 }
 let people = makePeople();
 
+// — Disasters: rain, tornadoes, volcanoes, tsunamis, fires,
+// mudslides and quakes, on a deterministic schedule from the
+// seed. The env closures give the engine the world, the sim
+// and the people — it never touches them directly. Paused in
+// testmode (the frame loop skips update there) unless forced
+// through the hooks. —
+let eventToastUntil = 0;
+const eventToastEl = document.getElementById('event-toast') as HTMLDivElement | null;
+function showEventToast(text: string): void {
+  if (!eventToastEl) return;
+  eventToastEl.textContent = text;
+  eventToastEl.style.opacity = '1';
+  eventToastUntil = performance.now() + 6000;
+}
+function makeDisasters(): Disasters {
+  return new Disasters(world.seed, {
+    seed: world.seed,
+    elevation: (x, y) => world.elevation(x, y),
+    isWater: (x, y) => {
+      const t = world.tileAt(x, y);
+      return t === 'water' || t === 'shallow';
+    },
+    temperature: (x, y) => world.temperature(x, y),
+    plantAt: (x, y) => sim.plantAt(x, y),
+    killPlant: (x, y) => sim.killPlantAt(x, y),
+    soilAt: (x, y) => sim.soilAt(x, y),
+    adjustSoil: (x, y, dm, df) => sim.adjustSoilAt(x, y, dm, df),
+    setTerrain: (x, y, patch) => world.setTileOverride(x, y, patch),
+    clearTerrain: (x, y) => world.clearTileOverride(x, y),
+    lavaAt: (x, y) => world.lavaAt(x, y),
+    removeHutAt: (x, y) => people.removeHutAt(x, y),
+    huts: () => people.hutsList().map((h) => ({ x: h.x, y: h.y })),
+    onEvent: (_kind, text) => showEventToast(text),
+    invalidateGround: (x, y) =>
+      ground.invalidateChunk(Math.floor(x / CHUNK_TILES), Math.floor(y / CHUNK_TILES)),
+  });
+}
+let disasters = makeDisasters();
+
 // — Zoom: 0.02x (the planet) to 5x (ground detail). The
 // world is drawn at TILE * zoom screen pixels per tile; the
 // chunk canvases blit with smoothing off, so zooming in shows
@@ -205,6 +246,9 @@ function updateClock(dt: number): void {
       setSeasonValue(season + 1);
     }
   }
+  // The plates drift with the years: a year boundary re-times
+  // the elevation field (setYears is a no-op in between).
+  world.setYears(yearOfDay(day));
 }
 
 /** The top calendar bar — the one HUD readout for time, all
@@ -463,6 +507,9 @@ interface DrawFigure {
   /** A stone-and-timber house (Milestone 6): drawn with the
    * stone-house sprite instead of the log hut. */
   sturdy: boolean;
+  /** A volcano cone (disasters): drawn procedurally, smoking
+   * while it is erupting. */
+  volcano?: { erupting: boolean } | null;
   shadowRx: number;
 }
 
@@ -877,6 +924,78 @@ function drawFar(): void {
   );
 }
 
+/** Disaster weather, drawn over the ground view: rain streaks
+ * under a storm cell, a tornado funnel where one is alive,
+ * and the flicker + smoke of burning tiles. Screen-space,
+ * driven by the disaster state and the animation clock — the
+ * sim effects live in disasters.ts. */
+function drawDisasterWeather(x0: number, y0: number, x1: number, y1: number, ox: number, oy: number, s: number): void {
+  // Rain: a darkened cell with slanted streaks falling.
+  for (const cell of disasters.stormsToday(day)) {
+    const cx0 = ox + (cell.cx - cell.r) * s;
+    const cy0 = oy + (cell.cy - cell.r) * s;
+    const cw = cell.r * 2 * s;
+    if (cx0 > viewW || cx0 + cw < 0 || cy0 > viewH || cy0 + cw < 0) continue;
+    gameCtx.fillStyle = 'rgba(20, 30, 50, 0.10)';
+    gameCtx.fillRect(cx0, cy0, cw, cw);
+    gameCtx.strokeStyle = 'rgba(180, 200, 225, 0.45)';
+    gameCtx.lineWidth = Math.max(1, zoom);
+    gameCtx.beginPath();
+    for (let i = 0; i < 60; i++) {
+      const h = hash2(i, cell.startDay, world.seed ^ 0x9a1);
+      const h2 = hash2(i, cell.startDay + 1, world.seed ^ 0x9a1);
+      const rx = cx0 + h * cw;
+      const ry = cy0 + ((h2 * cw + animTime * 90) % cw);
+      gameCtx.moveTo(rx, ry);
+      gameCtx.lineTo(rx - 3 * zoom, ry + 9 * zoom);
+    }
+    gameCtx.stroke();
+  }
+  // Tornado funnels: stacked ellipses, wide at the top,
+  // narrow at the base, swaying as they move.
+  for (const t of disasters.tornadoesNow(day, minutesOfDay)) {
+    const bx = ox + (t.x + 0.5) * s;
+    const by = oy + (t.y + 1) * s;
+    for (let i = 0; i < 6; i++) {
+      const f = i / 5; // 0 top, 1 base
+      const w = (16 - f * 12) * zoom;
+      const yy = by - (52 - f * 52) * zoom;
+      const sway = Math.sin(animTime * 3 + i) * 2 * zoom;
+      gameCtx.fillStyle = `rgba(150, 150, 155, ${(0.5 - f * 0.15).toFixed(3)})`;
+      gameCtx.beginPath();
+      gameCtx.ellipse(bx + sway, yy, w, Math.max(2, 4 * zoom), 0, 0, Math.PI * 2);
+      gameCtx.fill();
+    }
+    // Debris kicked up at the base.
+    for (let i = 0; i < 5; i++) {
+      const a = animTime * 5 + (i * Math.PI * 2) / 5;
+      const dx = Math.cos(a) * 8 * zoom;
+      const dy = Math.sin(a) * 3 * zoom;
+      gameCtx.fillStyle = 'rgba(120, 95, 60, 0.8)';
+      gameCtx.fillRect(bx + dx - 1 * zoom, by - 4 * zoom + dy, 2 * zoom, 2 * zoom);
+    }
+  }
+  // Wildfire: flickering flames and rising smoke on every
+  // burning tile in view.
+  for (const b of disasters.burningIn(x0, y0, x1, y1)) {
+    const fx = ox + (b.x + 0.5) * s;
+    const fy = oy + (b.y + 0.5) * s;
+    const flick = 0.7 + 0.3 * Math.sin(animTime * 7 + hash2(b.x, b.y, world.seed) * 9);
+    gameCtx.fillStyle = `rgba(255, ${Math.round(120 * flick)}, 20, 0.85)`;
+    gameCtx.fillRect(fx - 3 * zoom, fy - 12 * zoom * flick, 6 * zoom, 12 * zoom * flick);
+    gameCtx.fillStyle = 'rgba(255, 200, 60, 0.85)';
+    gameCtx.fillRect(fx - 1.5 * zoom, fy - 8 * zoom * flick, 3 * zoom, 8 * zoom * flick);
+    for (let i = 0; i < 2; i++) {
+      const rise = ((animTime * 5 + i * 11 + hash2(b.x, b.y, world.seed) * 10) % 22) * zoom;
+      const a = 0.3 * (1 - rise / (22 * zoom));
+      gameCtx.fillStyle = `rgba(110, 110, 110, ${a.toFixed(3)})`;
+      gameCtx.beginPath();
+      gameCtx.arc(fx + (i - 0.5) * 4 * zoom, fy - 14 * zoom - rise, 4 * zoom, 0, Math.PI * 2);
+      gameCtx.fill();
+    }
+  }
+}
+
 function drawMain(): void {
   // Planet view: below 0.1x the flat world curves away into
   // the planet sphere — the same globe the map panel shows,
@@ -902,8 +1021,15 @@ function drawMain(): void {
   const y0 = Math.floor(camera.y - viewH / s / 2) - 1;
   const x1 = Math.floor(camera.x + viewW / s / 2) + 1;
   const y1 = Math.floor(camera.y + viewH / s / 2) + 1;
-  const ox = viewW / 2 - camera.x * s;
-  const oy = viewH / 2 - camera.y * s;
+  let ox = viewW / 2 - camera.x * s;
+  let oy = viewH / 2 - camera.y * s;
+  // Earthquake shake: the whole ground view trembles for the
+  // first six game-hours after a quake.
+  const shake = disasters.shakeAmp(day, minutesOfDay);
+  if (shake > 0) {
+    ox += (hash2(frameCount, 1, world.seed ^ 0x5a9) - 0.5) * 6 * shake * zoom;
+    oy += (hash2(frameCount, 2, world.seed ^ 0x5a9) - 0.5) * 6 * shake * zoom;
+  }
   gameCtx.imageSmoothingEnabled = false;
 
   // Ground: blit the pre-rendered chunk canvases.
@@ -1071,6 +1197,14 @@ function drawMain(): void {
     }
   }
 
+  // Volcano cones: they are terrain, not people — they draw
+  // even when people are paused, so the probe can see one.
+  for (const v of world.volcanoes()) {
+    if (v.x < x0 || v.x > x1 || v.y < y0 || v.y > y1) continue;
+    const erupting = disasters.eruptionsNow(day).some((e) => e.x === v.x && e.y === v.y);
+    figures.push({ baseX: ox + (v.x + 0.5) * s, baseY: oy + (v.y + 1) * s, hut: false, granary: false, flip: false, person: null, fire: null, furnace: null, sturdy: false, volcano: { erupting }, shadowRx: 16 });
+  }
+
   // Shadows first (they lie on the ground), then sprites
   // nearest-last so nearer plants overlap farther ones.
   const sh = shadowAt(minutesOfDay);
@@ -1103,6 +1237,42 @@ function drawMain(): void {
   // plants, merged by baseY.
   let fi = 0;
   const drawFigure = (f: DrawFigure): void => {
+    if (f.volcano) {
+      // A volcano cone: a wide grey-brown triangle with a
+      // lit face and a dark crater. While it erupts the
+      // crater glows orange and smoke puffs rise.
+      const hw = 1.1 * s;
+      const h = 1.7 * s;
+      gameCtx.fillStyle = '#6e5a4a';
+      gameCtx.beginPath();
+      gameCtx.moveTo(f.baseX - hw, f.baseY);
+      gameCtx.lineTo(f.baseX, f.baseY - h);
+      gameCtx.lineTo(f.baseX + hw, f.baseY);
+      gameCtx.closePath();
+      gameCtx.fill();
+      gameCtx.fillStyle = 'rgba(255, 220, 180, 0.18)';
+      gameCtx.beginPath();
+      gameCtx.moveTo(f.baseX - hw, f.baseY);
+      gameCtx.lineTo(f.baseX, f.baseY - h);
+      gameCtx.lineTo(f.baseX, f.baseY);
+      gameCtx.closePath();
+      gameCtx.fill();
+      gameCtx.fillStyle = f.volcano.erupting ? '#ff5a00' : '#2a2118';
+      gameCtx.beginPath();
+      gameCtx.ellipse(f.baseX, f.baseY - h + 2 * zoom, hw * 0.32, Math.max(2, 3 * zoom), 0, 0, Math.PI * 2);
+      gameCtx.fill();
+      if (f.volcano.erupting) {
+        for (let i = 0; i < 3; i++) {
+          const rise = ((animTime * 6 + i * 9) % 27) * zoom;
+          const a = 0.35 * (1 - rise / (27 * zoom));
+          gameCtx.fillStyle = `rgba(120, 120, 120, ${a.toFixed(3)})`;
+          gameCtx.beginPath();
+          gameCtx.arc(f.baseX + (i - 1) * 4 * zoom + Math.sin(animTime + i) * 2 * zoom, f.baseY - h - rise, (5 + i * 2) * zoom, 0, Math.PI * 2);
+          gameCtx.fill();
+        }
+      }
+      return;
+    }
     if (f.granary) {
       const sp = sprites.granary;
       gameCtx.drawImage(sp.c, f.baseX - sp.ax * zoom, f.baseY - sp.ay * zoom, sp.w * zoom, sp.h * zoom);
@@ -1155,6 +1325,10 @@ function drawMain(): void {
     gameCtx.fillRect(d.x + 2 * zoom, d.y + 2 * zoom, 3 * zoom, 3 * zoom);
     gameCtx.fillRect(d.x - 4 * zoom, d.y + 3 * zoom, 2 * zoom, 2 * zoom);
   }
+
+  // Disaster weather over the ground: rain streaks, tornado
+  // funnels, wildfire flames and smoke.
+  drawDisasterWeather(x0, y0, x1, y1, ox, oy, s);
 
   const { warm, night } = drawLightOverlays();
   if (warm > 0.35) {
@@ -1228,6 +1402,36 @@ function drawMain(): void {
       g.addColorStop(0, `rgba(255, 150, 40, ${(0.34 * night).toFixed(3)})`);
       g.addColorStop(0.5, `rgba(255, 120, 30, ${(0.16 * night).toFixed(3)})`);
       g.addColorStop(1, 'rgba(255, 110, 20, 0)');
+      gameCtx.fillStyle = g;
+      gameCtx.fillRect(fx - R, fy - R, R * 2, R * 2);
+    }
+    gameCtx.restore();
+  }
+  // Lava and wildfire glow: warm pools of light around live
+  // lava and burning tiles at night, like the campfire glow
+  // above — but they burn whether or not people are around.
+  if (night > 0.05) {
+    gameCtx.save();
+    gameCtx.globalCompositeOperation = 'lighter';
+    for (const l of disasters.lavaIn(x0, y0, x1, y1)) {
+      const fx = ox + (l.x + 0.5) * s;
+      const fy = oy + (l.y + 0.5) * s;
+      if (fx < -200 || fx > viewW + 200 || fy < -200 || fy > viewH + 200) continue;
+      const R = 2.5 * s;
+      const g = gameCtx.createRadialGradient(fx, fy, 0, fx, fy, R);
+      g.addColorStop(0, `rgba(255, 90, 0, ${(0.4 * night * l.heat).toFixed(3)})`);
+      g.addColorStop(1, 'rgba(255, 90, 0, 0)');
+      gameCtx.fillStyle = g;
+      gameCtx.fillRect(fx - R, fy - R, R * 2, R * 2);
+    }
+    for (const b of disasters.burningIn(x0, y0, x1, y1)) {
+      const fx = ox + (b.x + 0.5) * s;
+      const fy = oy + (b.y + 0.5) * s;
+      if (fx < -200 || fx > viewW + 200 || fy < -200 || fy > viewH + 200) continue;
+      const R = 3 * s;
+      const g = gameCtx.createRadialGradient(fx, fy, 0, fx, fy, R);
+      g.addColorStop(0, `rgba(255, 140, 30, ${(0.3 * night).toFixed(3)})`);
+      g.addColorStop(1, 'rgba(255, 140, 30, 0)');
       gameCtx.fillStyle = g;
       gameCtx.fillRect(fx - R, fy - R, R * 2, R * 2);
     }
@@ -1847,6 +2051,19 @@ function drawMap(): void {
       mapCtx.fillRect(gx - 1, gy - 1, scale + 2, scale + 2);
     }
   }
+  // Volcano cones: red triangles, so a volcano reads on the map.
+  for (const v of world.volcanoes()) {
+    if (v.x < ox || v.x > ox + tiles - 1 || v.y < oy || v.y > oy + tiles - 1) continue;
+    const px = (v.x - ox) * scale;
+    const py = (v.y - oy) * scale;
+    mapCtx.fillStyle = '#ff5a2a';
+    mapCtx.beginPath();
+    mapCtx.moveTo(px + scale / 2, py);
+    mapCtx.lineTo(px + scale, py + scale);
+    mapCtx.lineTo(px, py + scale);
+    mapCtx.closePath();
+    mapCtx.fill();
+  }
   // Place-names: continents large at their centroid, areas
   // smaller at their region seed. Each sits on a solid
   // parchment chip — the text's anti-aliased edge then blends
@@ -2047,6 +2264,20 @@ function drawGlobeMap(): void {
     mapCtx.fillStyle = '#ffd97a';
     mapCtx.fillText(c.name, gx0 + w / 2, gy0 + 9);
   }
+  // Volcano cones on the visible face: small red dots, same
+  // orthographic projection as the continent names above.
+  for (const v of world.volcanoes()) {
+    const clon = ((v.x - cx) / GLOBE_HALF) * (Math.PI / 2);
+    const clat = -((v.y - cy) / GLOBE_HALF) * (Math.PI / 2);
+    if (Math.abs(clon) > 1.2 || Math.abs(clat) > 1.05) continue;
+    const mx = mapCanvas.width / 2 + globeR * Math.sin(clon) * Math.cos(clat);
+    const my = mapCanvas.height / 2 - globeR * Math.sin(clat);
+    if (Math.hypot(mx - mapCanvas.width / 2, my - mapCanvas.height / 2) > globeR * 0.92) continue;
+    mapCtx.fillStyle = '#ff5a2a';
+    mapCtx.beginPath();
+    mapCtx.arc(mx, my, 3, 0, Math.PI * 2);
+    mapCtx.fill();
+  }
   // View centre marker, projected onto the sphere.
   const lon = ((camera.x - cx) / GLOBE_HALF) * (Math.PI / 2);
   const lat = -((camera.y - cy) / GLOBE_HALF) * (Math.PI / 2);
@@ -2185,6 +2416,21 @@ function drawPlanet(): void {
   if (mapDark > 0.01) {
     gameCtx.fillStyle = `rgba(6, 10, 32, ${mapDark.toFixed(3)})`;
     gameCtx.fillRect(0, 0, viewW, viewH);
+  }
+  // Volcano cones on the visible face: red dots, same
+  // orthographic projection as the planet labels (plus the
+  // residual translation, so they stick to the surface).
+  for (const v of world.volcanoes()) {
+    const lon = ((v.x - planetBaked.x) / GLOBE_HALF) * (Math.PI / 2);
+    const lat = ((v.y - planetBaked.y) / GLOBE_HALF) * (Math.PI / 2);
+    if (Math.abs(lon) > 1.2 || Math.abs(lat) > 1.05) continue;
+    const mx = viewW / 2 + R * Math.sin(lon) * Math.cos(lat) + planetResidual.x;
+    const my = viewH / 2 - R * Math.sin(lat) + planetResidual.y;
+    if (Math.hypot(mx - viewW / 2, my - viewH / 2) > R * 0.92) continue;
+    gameCtx.fillStyle = '#ff5a2a';
+    gameCtx.beginPath();
+    gameCtx.arc(mx, my, 3, 0, Math.PI * 2);
+    gameCtx.fill();
   }
 }
 
@@ -2434,6 +2680,15 @@ function frame(now: number): void {
   // People step on game time: the clock speed drives them,
   // and a paused clock pauses them.
   people.update(dt, TIME_SPEEDS[timeSpeedIdx], day, minutesOfDay);
+  // Disasters tick on game time too — and stay paused in
+  // testmode, so the probe's world stays still until it
+  // forces an event through a hook.
+  if (!testMode) disasters.update(day, minutesOfDay);
+  // The event toast fades after a few seconds.
+  if (eventToastEl && eventToastUntil > 0 && performance.now() > eventToastUntil) {
+    eventToastEl.style.opacity = '0';
+    eventToastUntil = 0;
+  }
   stepKeys(dt);
   // Planet inertia: after a flick the globe keeps spinning
   // and eases to a stop. Frame-rate independent (exponential
@@ -2484,7 +2739,9 @@ function advanceDays(n: number): void {
       setSeasonValue(season + 1);
     }
   }
+  world.setYears(yearOfDay(day));
   sim.advanceToDay(day, camera.x, camera.y);
+  disasters.update(day, minutesOfDay);
   updateClockText();
 }
 
@@ -2498,6 +2755,7 @@ function advanceDays(n: number): void {
     camera = world.startCenter();
     names = new Names(n, camera.x, camera.y);
     people = makePeople();
+    disasters = makeDisasters();
     scheduleWarmup();
     showSeed();
   },
@@ -2523,7 +2781,7 @@ function advanceDays(n: number): void {
   setElementsOverlay: (on: boolean) => setElementsOverlay(on),
   mapGeom: () => ({ ...mapGeom }),
   mapInfo: (): string => mapInfo.textContent ?? '',
-  rockLayer: (x: number, y: number): RockLayer => rockLayerAt(x, y, world.seed),
+  rockLayer: (x: number, y: number): RockLayer => world.rockLayer(x, y),
   treeSpecies: (x: number, y: number): TreeSpecies | null => treeSpeciesAt(x, y, world.seed),
   habitat: (x: number, y: number): Habitat => habitatAt(x, y, world.seed),
   depth: (x: number, y: number): WaterDepth => depthAt(x, y, world.seed),
@@ -2572,6 +2830,8 @@ function advanceDays(n: number): void {
     // to the day count, so the calendar stays correct across
     // every hook (a manual season tap does not survive a jump).
     setSeasonValue(seasonOfDay(day));
+    world.setYears(yearOfDay(day));
+    disasters.update(day, minutesOfDay);
     updateClockText();
   },
   timeScale: (): number => TIME_SPEEDS[timeSpeedIdx],
@@ -2785,4 +3045,30 @@ function advanceDays(n: number): void {
   clearWind: () => {
     windOverride = null;
   },
+  // — Tectonic plates and volcanoes (src/plates.ts). —
+  plateAt: (x: number, y: number): number => world.plateAt(x, y),
+  boundaryAt: (x: number, y: number) => world.boundaryAt(x, y),
+  volcanoes: () => world.volcanoes(),
+  volcanoAt: (x: number, y: number) => world.volcanoAt(x, y),
+  plateYears: (): number => world.years,
+  // — Disasters (src/disasters.ts): the schedule, the live
+  // state, and the forced events the probe strikes with. —
+  disasters: () => disasters.summary(),
+  disasterLog: () => [...disasters.log],
+  disasterSchedule: (d: number) => scheduleForDay(world.seed, d),
+  disasterWindDir: (d: number) => disasterWindDir(world.seed, d),
+  stormsToday: () => disasters.stormsToday(day),
+  tornadoesNow: () => disasters.tornadoesNow(day, minutesOfDay),
+  burningIn: (x0: number, y0: number, x1: number, y1: number) => disasters.burningIn(x0, y0, x1, y1),
+  lavaIn: (x0: number, y0: number, x1: number, y1: number) => disasters.lavaIn(x0, y0, x1, y1),
+  lavaAt: (x: number, y: number): number => world.lavaAt(x, y),
+  floodsIn: (x0: number, y0: number, x1: number, y1: number) => disasters.floodsIn(x0, y0, x1, y1),
+  shakeAmp: (m?: number): number => disasters.shakeAmp(day, m ?? minutesOfDay),
+  forceRain: (x: number, y: number) => disasters.forceRain(x, y),
+  forceTornado: (x: number, y: number) => disasters.forceTornado(x, y, minutesOfDay),
+  forceEruption: (x: number, y: number) => disasters.forceEruption(x, y),
+  forceTsunami: (x: number, y: number) => disasters.forceTsunami(x, y),
+  forceFire: (x: number, y: number) => disasters.forceFire(x, y),
+  forceMudslide: (x: number, y: number) => disasters.forceMudslide(x, y),
+  forceQuake: (x: number, y: number) => disasters.forceQuake(x, y),
 };

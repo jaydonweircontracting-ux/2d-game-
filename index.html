@@ -127,6 +127,16 @@
       #person-info .needs { font-size: 12px; }
       #person-info .traits { font-size: 12px; color: #475569; }
       #person-info .know { font-size: 12px; }
+      /* Event toast (disasters, 2026-12-05): one line under
+         the calendar bar naming the latest world event; fades
+         after a few seconds. Never eats taps. */
+      #event-toast {
+        position: fixed; top: calc(max(8px, env(safe-area-inset-top)) + 46px); left: 50%;
+        transform: translateX(-50%); padding: 6px 12px; font-size: 13px; font-weight: 600;
+        color: #ffd97a; background: rgba(20, 16, 8, 0.72); border: 1px solid rgba(255, 217, 122, 0.5);
+        border-radius: 8px; z-index: 10; pointer-events: none; white-space: nowrap;
+        opacity: 0; transition: opacity 0.6s; max-width: 92vw; overflow: hidden; text-overflow: ellipsis;
+      }
       #person-close {
         position: absolute; top: 6px; right: 8px; padding: 2px 8px;
         font-size: 14px; font-weight: 700; color: #1e40af;
@@ -138,6 +148,7 @@
     <canvas id="game"></canvas>
     <canvas id="minimap" width="128" height="128"></canvas>
     <div id="clock-label"><span id="cal-time">☀️ 12:00</span><span class="cal-sep">·</span><span id="cal-date">Day 1 · Year 1</span><span class="cal-sep">·</span><button id="season-btn" title="Tap to change season">🌻 Summer</button><button id="time-btn">⏱ 1×</button></div>
+    <div id="event-toast"></div>
     <button id="map-btn">🗺️ Map</button>
     <button id="elements-hud-btn" title="Elements overlay">⛏️</button>
     <button id="zoom-in" aria-label="Zoom in">＋</button>

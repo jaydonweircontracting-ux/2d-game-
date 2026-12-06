@@ -44,6 +44,15 @@ import {
   pickElement,
 } from './elements';
 import type { ElementDef, BiomeGate, AbundanceTier } from './elements';
+import {
+  plateElevationAt,
+  plateAt as plateIdAt,
+  boundaryAt as plateBoundaryAt,
+  volcanoes as plateVolcanoes,
+  volcanoAt as plateVolcanoAt,
+} from './plates';
+import type { Boundary, Volcano } from './plates';
+export type { Boundary, Volcano };
 
 // Re-exported so the Node seed test can read the table through
 // the same bundle as the world module.
@@ -231,12 +240,19 @@ export function mountainStrength(x: number, y: number, seed: number): number {
   return rangeMask * Math.pow(ridge, 3.0) * 0.52;
 }
 
-export function elevationAt(x: number, y: number, seed: number): number {
+export function elevationAt(x: number, y: number, seed: number, years = 0): number {
   const stretch = (v: number): number => clamp01((v - 0.5) * 1.8 + 0.5);
   const continent = stretch(continentAt(x, y, seed));
   const hills = stretch(fbm(x * 0.04 + 3.1, y * 0.04 + 9.4, seed ^ 0x1111, 3));
   const mountain = mountainStrength(x, y, seed);
   let e = 0.13 + continent * 0.44 + hills * 0.15 + mountain;
+  // Tectonic plates: convergent boundaries build mountain
+  // belts, divergent ones rift land and trench ocean, transform
+  // ones barely wrinkle it. The plates drift with `years`
+  // (0.01–0.03 tiles/year), so the land itself forms and
+  // changes over centuries. The contribution is small on
+  // purpose — the 9f8180f hills look must not regress.
+  e += plateElevationAt(x, y, seed, e, years);
   // Ocean basins: where the broad basin field runs low, the land
   // drops well below sea level — big coherent oceans, not speckle.
   const basin = basinAt(x, y, seed);
@@ -253,8 +269,8 @@ export function isOceanWater(x: number, y: number, seed: number): boolean {
 }
 
 /** Water depth class: deep sea/lake, shallow shelf/edge, or land. */
-export function depthAt(x: number, y: number, seed: number): WaterDepth {
-  const e = elevationAt(x, y, seed);
+export function depthAt(x: number, y: number, seed: number, years = 0): WaterDepth {
+  const e = elevationAt(x, y, seed, years);
   if (e < SEA_LEVEL - 0.07) return 'deep';
   if (e < SEA_LEVEL) return 'shallow';
   return 'land';
@@ -267,8 +283,8 @@ export function equatorY(seed: number): number {
   return (hash2(0, 0, seed ^ 0xe9a7) - 0.5) * 240;
 }
 
-export function temperatureAt(x: number, y: number, seed: number): number {
-  const e = elevationAt(x, y, seed);
+export function temperatureAt(x: number, y: number, seed: number, years = 0): number {
+  const e = elevationAt(x, y, seed, years);
   const lat = Math.abs(y - equatorY(seed)) / 360;
   const noise = (fbm(x * 0.01 + 2.2, y * 0.01 + 6.6, seed ^ 0x7e9, 2) - 0.5) * 0.3;
   return clamp01(1 - lat * 1.5 - Math.max(0, e - 0.45) * 1.1 + noise);
@@ -291,11 +307,11 @@ export function humidityAt(x: number, y: number, seed: number): number {
  * land biomes from temperature + rainfall + elevation, with the
  * decision borders perturbed by noise so they wander naturally
  * instead of drawing hard straight lines. */
-export function biomeAt(x: number, y: number, seed: number): Biome {
-  const e = elevationAt(x, y, seed);
+export function biomeAt(x: number, y: number, seed: number, years = 0): Biome {
+  const e = elevationAt(x, y, seed, years);
   if (e < SEA_LEVEL) return isOceanWater(x, y, seed) ? 'ocean' : 'lake';
   const temp =
-    temperatureAt(x, y, seed) +
+    temperatureAt(x, y, seed, years) +
     (fbm(x * 0.05 + 4.4, y * 0.05 + 2.2, seed ^ 0xb1, 2) - 0.5) * 0.15;
   const rain =
     rainfallAt(x, y, seed) +
@@ -305,7 +321,7 @@ export function biomeAt(x: number, y: number, seed: number): Biome {
   if (temp < 0.3) return 'tundra';
   // Beach is a shore strip, not an elevation band: only land just
   // above sea level AND next to water.
-  if (e < SEA_LEVEL + 0.035 && waterNeighbour(x, y, seed)) return 'beach';
+  if (e < SEA_LEVEL + 0.035 && waterNeighbour(x, y, seed, years)) return 'beach';
   if (e < SEA_LEVEL + 0.03 && rain > 0.6) return 'wetland';
   if (rain > 0.72 && temp >= 0.3) return 'denseForest';
   if (rain > 0.55) return 'forest';
@@ -314,29 +330,29 @@ export function biomeAt(x: number, y: number, seed: number): Biome {
 }
 
 /** A land tile counts as shore if a cardinal neighbour is water. */
-function waterNeighbour(x: number, y: number, seed: number): boolean {
+function waterNeighbour(x: number, y: number, seed: number, years = 0): boolean {
   return (
-    elevationAt(x - 1, y, seed) < SEA_LEVEL ||
-    elevationAt(x + 1, y, seed) < SEA_LEVEL ||
-    elevationAt(x, y - 1, seed) < SEA_LEVEL ||
-    elevationAt(x, y + 1, seed) < SEA_LEVEL
+    elevationAt(x - 1, y, seed, years) < SEA_LEVEL ||
+    elevationAt(x + 1, y, seed, years) < SEA_LEVEL ||
+    elevationAt(x, y - 1, seed, years) < SEA_LEVEL ||
+    elevationAt(x, y + 1, seed, years) < SEA_LEVEL
   );
 }
 
 /** Base terrain without rivers — the river overlay is applied by
  * the World class (rivers need the cached river systems). */
-export function baseTerrainAt(x: number, y: number, seed: number): Terrain {
-  const e = elevationAt(x, y, seed);
+export function baseTerrainAt(x: number, y: number, seed: number, years = 0): Terrain {
+  const e = elevationAt(x, y, seed, years);
   if (e < SEA_LEVEL) return e < SEA_LEVEL - 0.07 ? 'water' : 'shallow';
-  const biome = biomeAt(x, y, seed);
+  const biome = biomeAt(x, y, seed, years);
   if (biome === 'beach') return 'sand';
-  if (waterNeighbour(x, y, seed)) return 'sand';
-  if (biome === 'mountain') return e >= 0.93 ? 'rock' : temperatureAt(x, y, seed) < 0.3 ? 'snow' : 'rock';
+  if (waterNeighbour(x, y, seed, years)) return 'sand';
+  if (biome === 'mountain') return e >= 0.93 ? 'rock' : temperatureAt(x, y, seed, years) < 0.3 ? 'snow' : 'rock';
   if (biome === 'snow') return 'snow';
   if (biome === 'desert') return 'sand';
   if (biome === 'wetland') return 'wetland';
   if (biome === 'tundra') return 'grass';
-  if (isTreeTile(x, y, seed)) return 'tree';
+  if (isTreeTile(x, y, seed, years)) return 'tree';
   // Dry dirt patches on parched grassland.
   if (biome === 'grassland' && rainfallAt(x, y, seed) < 0.36) {
     const dirt = fbm(x * 0.06 + 31, y * 0.06 + 17, seed ^ 0xd127, 2);
@@ -369,11 +385,11 @@ const TREE_DENSITY: Record<Biome, number> = {
 /** Is this tile a tree? Density by biome, groves from a
  * mid-frequency field, and a slow clearing field that opens
  * natural clearings inside forests. */
-export function isTreeTile(x: number, y: number, seed: number): boolean {
-  const biome = biomeAt(x, y, seed);
+export function isTreeTile(x: number, y: number, seed: number, years = 0): boolean {
+  const biome = biomeAt(x, y, seed, years);
   const density = TREE_DENSITY[biome];
   if (density <= 0) return false;
-  if (elevationAt(x, y, seed) < SEA_LEVEL) return false;
+  if (elevationAt(x, y, seed, years) < SEA_LEVEL) return false;
   const grove = fbm(x * 0.06 + 51, y * 0.06 + 23, seed ^ 0x6e9, 2);
   const clearing = fbm(x * 0.015 + 9, y * 0.015 + 4, seed ^ 0xc1ea, 2);
   const clearingFactor = clearing > 0.42 ? 1 : 0.25;
@@ -381,9 +397,9 @@ export function isTreeTile(x: number, y: number, seed: number): boolean {
 }
 
 /** The tree species on a tree tile, by biome. Null elsewhere. */
-export function treeSpeciesAt(x: number, y: number, seed: number): TreeSpecies | null {
-  if (!isTreeTile(x, y, seed)) return null;
-  const biome = biomeAt(x, y, seed);
+export function treeSpeciesAt(x: number, y: number, seed: number, years = 0): TreeSpecies | null {
+  if (!isTreeTile(x, y, seed, years)) return null;
+  const biome = biomeAt(x, y, seed, years);
   const r = hash2(x, y, seed ^ 0x7e9);
   switch (biome) {
     case 'tundra':
@@ -412,11 +428,11 @@ export function treeSpeciesAt(x: number, y: number, seed: number): TreeSpecies |
 
 /** Ground decoration on a land tile: grass tufts, bushes, flowers,
  * or nothing. Cosmetic only — the renderer draws these on top. */
-export function decorationAt(x: number, y: number, seed: number): 'tuft' | 'bush' | 'flower' | 'cactus' | null {
-  const biome = biomeAt(x, y, seed);
-  const e = elevationAt(x, y, seed);
+export function decorationAt(x: number, y: number, seed: number, years = 0): 'tuft' | 'bush' | 'flower' | 'cactus' | null {
+  const biome = biomeAt(x, y, seed, years);
+  const e = elevationAt(x, y, seed, years);
   if (e < SEA_LEVEL) return null;
-  if (isTreeTile(x, y, seed)) return null;
+  if (isTreeTile(x, y, seed, years)) return null;
   const r = hash2(x, y, seed ^ 0xdecc);
   if (biome === 'desert') return r < 0.06 ? 'cactus' : null;
   if (biome === 'snow' || biome === 'mountain') return null;
@@ -439,8 +455,8 @@ function veinAt(x: number, y: number, seed: number, oreSeed: number, ox: number,
  * pocket of ore, not a wash over the whole landscape (at the old
  * 0.64–0.71 thresholds 84% of all land held an ore). Queryable
  * per tile — no mining gameplay yet. */
-export function oreAt(x: number, y: number, seed: number): Ore | null {
-  const e = elevationAt(x, y, seed);
+export function oreAt(x: number, y: number, seed: number, years = 0): Ore | null {
+  const e = elevationAt(x, y, seed, years);
   if (e < SEA_LEVEL) return null;
   if (e > 0.62 && veinAt(x, y, seed, 0x601d, 3.3, 7.7) > 0.82) return 'gold';
   if (veinAt(x, y, seed, 0x511e, 9.1, 2.2) > 0.86) return 'silver';
@@ -453,8 +469,8 @@ export function oreAt(x: number, y: number, seed: number): Ore | null {
 
 /** Surface rock layer — a proxy for the soil/rock strata under
  * the tile, driven by elevation. */
-export function rockLayerAt(x: number, y: number, seed: number): RockLayer {
-  const e = elevationAt(x, y, seed);
+export function rockLayerAt(x: number, y: number, seed: number, years = 0): RockLayer {
+  const e = elevationAt(x, y, seed, years);
   if (e > 0.78) return 'granite';
   if (e > 0.6) return 'basalt';
   if (e > 0.48) return 'sandstone';
@@ -488,8 +504,8 @@ export function geoRegionAt(x: number, y: number, seed: number): GeoRegion {
  * abundance tier, scaled by the geological region's richness
  * and a per-tile hash. Extraction state lives in the sim, not
  * here — this is always the full, untouched amount. */
-export function depositAmountAt(x: number, y: number, seed: number): number {
-  const sym = elementAt(x, y, seed);
+export function depositAmountAt(x: number, y: number, seed: number, years = 0): number {
+  const sym = elementAt(x, y, seed, years);
   if (!sym) return 0;
   const def = elementBySymbol(sym);
   if (!def) return 0;
@@ -536,14 +552,14 @@ const ELEMENT_TO_ORE: Record<string, Ore> = {
 /** The concentrated element deposit under a tile, by symbol, or
  * null. Legacy ores first (unchanged behaviour), then the shared
  * vein field with a rarity-weighted pick. Land only. */
-export function elementAt(x: number, y: number, seed: number): string | null {
-  const legacy = oreAt(x, y, seed);
+export function elementAt(x: number, y: number, seed: number, years = 0): string | null {
+  const legacy = oreAt(x, y, seed, years);
   if (legacy) return ORE_ELEMENT[legacy];
-  const e = elevationAt(x, y, seed);
+  const e = elevationAt(x, y, seed, years);
   if (e < SEA_LEVEL) return null;
   if (veinAt(x, y, seed, 0xE1E9, 11.1, 3.3) <= 0.7) return null;
-  const layer = rockLayerAt(x, y, seed);
-  const biome = biomeAt(x, y, seed);
+  const layer = rockLayerAt(x, y, seed, years);
+  const biome = biomeAt(x, y, seed, years);
   let gate: '' | BiomeGate = '';
   if (biome === 'desert' || biome === 'beach') gate = 'desert';
   else if (biome === 'mountain') gate = 'mountain';
@@ -556,11 +572,11 @@ export function elementAt(x: number, y: number, seed: number): string | null {
 /** Everything present at one tile: a concentrated deposit (if
  * any), plus what the air, the water, the rock underfoot and —
  * on uranium/thorium ground — the decay chain hold. */
-export function elementPresenceAt(x: number, y: number, seed: number): string[] {
+export function elementPresenceAt(x: number, y: number, seed: number, years = 0): string[] {
   const found = new Set<string>();
-  const dep = elementAt(x, y, seed);
+  const dep = elementAt(x, y, seed, years);
   if (dep) found.add(dep);
-  const e = elevationAt(x, y, seed);
+  const e = elevationAt(x, y, seed, years);
   if (e >= SEA_LEVEL) {
     for (const s of AIR_ELEMENTS) found.add(s);
     found.add('Si');
@@ -589,10 +605,10 @@ export function elementPresenceAt(x: number, y: number, seed: number): string[] 
 /** Habitat class of a tile — where wildlife of each kind lives.
  * No animals are rendered or simulated yet; this is the
  * distribution data the wildlife pass will build on. */
-export function habitatAt(x: number, y: number, seed: number): Habitat {
-  const e = elevationAt(x, y, seed);
+export function habitatAt(x: number, y: number, seed: number, years = 0): Habitat {
+  const e = elevationAt(x, y, seed, years);
   if (e < SEA_LEVEL) return isOceanWater(x, y, seed) ? 'ocean' : 'freshwater';
-  const biome = biomeAt(x, y, seed);
+  const biome = biomeAt(x, y, seed, years);
   switch (biome) {
     case 'beach':
       return 'shore';
@@ -649,12 +665,13 @@ function walkDownhill(
   maxSteps: number,
   memo: Map<string, number>,
   stopAt: (x: number, y: number) => boolean,
+  years = 0,
 ): Array<[number, number]> {
   const elev = (x: number, y: number): number => {
     const k = keyOf(x, y);
     let v = memo.get(k);
     if (v === undefined) {
-      v = elevationAt(x, y, seed);
+      v = elevationAt(x, y, seed, years);
       memo.set(k, v);
     }
     return v;
@@ -693,12 +710,13 @@ function makeLake(
   px: number,
   py: number,
   memo: Map<string, number>,
+  years = 0,
 ): Set<string> {
   const elev = (x: number, y: number): number => {
     const k = keyOf(x, y);
     let v = memo.get(k);
     if (v === undefined) {
-      v = elevationAt(x, y, seed);
+      v = elevationAt(x, y, seed, years);
       memo.set(k, v);
     }
     return v;
@@ -727,7 +745,7 @@ function makeLake(
   return lake;
 }
 
-function generateRiverSystem(seed: number, cellX: number, cellY: number): RiverSystem {
+function generateRiverSystem(seed: number, cellX: number, cellY: number, years = 0): RiverSystem {
   const system: RiverSystem = { tiles: new Map(), lakes: new Set(), paths: [] };
   const cellSeed = (hash2(cellX, cellY, seed ^ 0x91e9) * 2147483647) | 0;
   const rng = mulberry32(cellSeed);
@@ -741,7 +759,7 @@ function generateRiverSystem(seed: number, cellX: number, cellY: number): RiverS
   for (let i = 0; i < 24; i++) {
     const x = cellX * RIVER_CELL + Math.floor(rng() * RIVER_CELL);
     const y = cellY * RIVER_CELL + Math.floor(rng() * RIVER_CELL);
-    const e = elevationAt(x, y, seed);
+    const e = elevationAt(x, y, seed, years);
     if (e > bestE) {
       bestE = e;
       sx = x;
@@ -756,12 +774,12 @@ function generateRiverSystem(seed: number, cellX: number, cellY: number): RiverS
     }
     system.paths.push(path);
   };
-  const main = walkDownhill(seed, sx, sy, MAX_WALK, memo, () => false);
+  const main = walkDownhill(seed, sx, sy, MAX_WALK, memo, () => false, years);
   addPath(main);
   // Pit at the end of the main stem? Pool a lake there.
   const [lx, ly] = main[main.length - 1];
-  if (elevationAt(lx, ly, seed) >= SEA_LEVEL) {
-    for (const k of makeLake(seed, lx, ly, memo)) system.lakes.add(k);
+  if (elevationAt(lx, ly, seed, years) >= SEA_LEVEL) {
+    for (const k of makeLake(seed, lx, ly, memo, years)) system.lakes.add(k);
   }
   // Tributaries: start near the upper stem, walk downhill, join
   // the stem (or the sea) on their own.
@@ -779,39 +797,139 @@ function generateRiverSystem(seed: number, cellX: number, cellY: number): RiverS
     const ty = by + dx * off * side;
     const trib = walkDownhill(seed, tx, ty, MAX_TRIBUTARY, memo, (x, y) =>
       system.tiles.has(keyOf(x, y)),
+      years,
     );
     if (trib.length > 4) addPath(trib);
   }
   return system;
 }
 
+/** A disaster's lasting mark on one tile: a terrain override
+ * (lava, flood water, mudslide rock, tsunami sand, charred
+ * dirt), an elevation nudge, a rock-layer change, or live lava
+ * heat. The static world functions never see these — only the
+ * World class consults them, so the pure world stays pure and
+ * the living layer owns the scars. */
+export interface TileOverride {
+  terrain?: Terrain;
+  elevationDelta?: number;
+  rockLayer?: RockLayer;
+  /** 0..1 lava heat; > 0 means the tile is flowing lava. */
+  lava?: number;
+}
+
 export class World {
   readonly seed: number;
+  /** Game years elapsed — the plate-drift clock. */
+  years = 0;
   private chunks = new Map<string, Terrain[][]>();
   private riverCache = new Map<string, RiverSystem>();
   private elevCache = new Map<string, number>();
+  /** Disaster scars, keyed "x,y". */
+  private overrides = new Map<string, TileOverride>();
 
   constructor(seed: number) {
     this.seed = seed;
   }
 
+  /** Set the plate-drift clock. Clears the caches that depend
+   * on elevation when the year actually changes (once per 120
+   * game days, so this is rare). */
+  setYears(n: number): void {
+    const y = Math.max(0, Math.floor(n));
+    if (y === this.years) return;
+    this.years = y;
+    this.elevCache.clear();
+    this.chunks.clear();
+    this.riverCache.clear();
+  }
+
   /** Elevation with a per-World memo (render shading calls it
-   * every frame for the same tiles). */
+   * every frame for the same tiles), at the current plate year,
+   * plus any disaster elevation nudge on the tile. */
   elevation(x: number, y: number): number {
     const k = keyOf(x, y);
     let v = this.elevCache.get(k);
     if (v === undefined) {
-      v = elevationAt(x, y, this.seed);
+      v = elevationAt(x, y, this.seed, this.years);
       this.elevCache.set(k, v);
     }
+    const ov = this.overrides.get(k);
+    if (ov?.elevationDelta) v += ov.elevationDelta;
     return v;
+  }
+
+  /** The biome / rock layer / temperature of a tile at the
+   * current plate year (rock layer honours disaster scars). */
+  biome(x: number, y: number): Biome {
+    return biomeAt(x, y, this.seed, this.years);
+  }
+
+  rockLayer(x: number, y: number): RockLayer {
+    const ov = this.overrides.get(keyOf(x, y));
+    if (ov?.rockLayer) return ov.rockLayer;
+    return rockLayerAt(x, y, this.seed, this.years);
+  }
+
+  temperature(x: number, y: number): number {
+    return temperatureAt(x, y, this.seed, this.years);
+  }
+
+  /** A disaster's scar on a tile, or null. */
+  overrideAt(x: number, y: number): TileOverride | null {
+    return this.overrides.get(keyOf(x, y)) ?? null;
+  }
+
+  /** Lava heat on a tile, 0 when there is none. */
+  lavaAt(x: number, y: number): number {
+    return this.overrides.get(keyOf(x, y))?.lava ?? 0;
+  }
+
+  /** Scar a tile (or update its scar). Clears the cached
+   * chunk and elevation for it, so the next render re-bakes. */
+  setTileOverride(x: number, y: number, patch: TileOverride): void {
+    const k = keyOf(x, y);
+    const cur = this.overrides.get(k) ?? {};
+    this.overrides.set(k, { ...cur, ...patch });
+    this.elevCache.delete(k);
+    this.chunks.delete(`${Math.floor(x / CHUNK_TILES)},${Math.floor(y / CHUNK_TILES)}`);
+  }
+
+  /** Heal a tile back to its pure static state. */
+  clearTileOverride(x: number, y: number): void {
+    const k = keyOf(x, y);
+    if (!this.overrides.delete(k)) return;
+    this.elevCache.delete(k);
+    this.chunks.delete(`${Math.floor(x / CHUNK_TILES)},${Math.floor(y / CHUNK_TILES)}`);
+  }
+
+  /** All scarred tiles, "x,y" — for tests and the probe. */
+  overrideKeys(): string[] {
+    return [...this.overrides.keys()];
+  }
+
+  /** Tectonic plates at the current drift year. */
+  plateAt(x: number, y: number): number {
+    return plateIdAt(x, y, this.seed, this.years);
+  }
+
+  boundaryAt(x: number, y: number): Boundary | null {
+    return plateBoundaryAt(x, y, this.seed, this.years);
+  }
+
+  volcanoes(): Volcano[] {
+    return plateVolcanoes(this.seed);
+  }
+
+  volcanoAt(x: number, y: number): Volcano | null {
+    return plateVolcanoAt(x, y, this.seed);
   }
 
   private riverSystem(cellX: number, cellY: number): RiverSystem {
     const k = keyOf(cellX, cellY);
     let s = this.riverCache.get(k);
     if (!s) {
-      s = generateRiverSystem(this.seed, cellX, cellY);
+      s = generateRiverSystem(this.seed, cellX, cellY, this.years);
       this.riverCache.set(k, s);
     }
     return s;
@@ -885,7 +1003,7 @@ export class World {
     const out: Array<{ x: number; y: number; element: string }> = [];
     for (let y = y0; y <= y1 && out.length < max; y++) {
       for (let x = x0; x <= x1 && out.length < max; x++) {
-        const el = elementAt(x, y, this.seed);
+        const el = elementAt(x, y, this.seed, this.years);
         if (el) out.push({ x, y, element: el });
       }
     }
@@ -913,11 +1031,16 @@ export class World {
       for (let tx = 0; tx < CHUNK_TILES; tx++) {
         const x = x0 + tx;
         const y = y0 + ty;
+        let t: Terrain;
         if (rivers.has(keyOf(x, y))) {
-          row.push(elevationAt(x, y, this.seed) < SEA_LEVEL - 0.07 ? 'water' : 'shallow');
+          t = this.elevation(x, y) < SEA_LEVEL - 0.07 ? 'water' : 'shallow';
         } else {
-          row.push(baseTerrainAt(x, y, this.seed));
+          t = baseTerrainAt(x, y, this.seed, this.years);
         }
+        // A disaster scar overrides the static terrain.
+        const ov = this.overrides.get(keyOf(x, y));
+        if (ov?.terrain) t = ov.terrain;
+        row.push(t);
       }
       rows.push(row);
     }
@@ -945,7 +1068,7 @@ export class World {
     for (let r = 0; r <= 120; r += 8) {
       for (let y = 48 - r; y <= 48 + r; y += 4) {
         for (let x = 48 - r; x <= 48 + r; x += 4) {
-          if (elevationAt(x, y, this.seed) < SEA_LEVEL) return { x, y };
+          if (this.elevation(x, y) < SEA_LEVEL) return { x, y };
         }
       }
     }
@@ -1043,19 +1166,19 @@ export class World {
       for (let x = x0; x <= x1; x++) {
         const t = this.tileAt(x, y);
         terrain[t]++;
-        const b = biomeAt(x, y, this.seed);
+        const b = biomeAt(x, y, this.seed, this.years);
         biome[b]++;
-        const el = elementAt(x, y, this.seed);
+        const el = elementAt(x, y, this.seed, this.years);
         if (el) {
           elements[el]++;
           const o = ELEMENT_TO_ORE[el];
           if (o) ore[o]++;
           if (el === 'U' || el === 'Th') hasUranium = true;
         }
-        const sp = treeSpeciesAt(x, y, this.seed);
+        const sp = treeSpeciesAt(x, y, this.seed, this.years);
         if (sp) species[sp]++;
-        habitat[habitatAt(x, y, this.seed)]++;
-        const e = elevationAt(x, y, this.seed);
+        habitat[habitatAt(x, y, this.seed, this.years)]++;
+        const e = elevationAt(x, y, this.seed, this.years);
         if (e > maxElev) maxElev = e;
         if (e < minElev) minElev = e;
         if (e >= SEA_LEVEL) hasLand = true;

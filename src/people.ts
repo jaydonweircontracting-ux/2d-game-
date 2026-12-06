@@ -3126,6 +3126,16 @@ export class People {
     return this.huts.map((h) => ({ ...h }));
   }
 
+  /** Destroy the hut on a tile (disaster: a tornado tears it
+   * down). Returns true when a hut stood there. The site
+   * keeps its people — they rebuild when they can. */
+  removeHutAt(x: number, y: number): boolean {
+    const i = this.huts.findIndex((h) => h.x === x && h.y === y);
+    if (i < 0) return false;
+    this.huts.splice(i, 1);
+    return true;
+  }
+
   siteList(): Array<{ x: number; y: number }> {
     return this.sites.map((s) => ({ ...s }));
   }
