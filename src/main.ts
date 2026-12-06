@@ -585,7 +585,7 @@ interface DrawFigure {
   granary: boolean;
   /** Drawn mirrored when true (hut sprite is asymmetric). */
   flip: boolean;
-  person: { facingX: number; tunic: string; bob: number } | null;
+  person: { facingX: number; tunic: string; bob: number; ageDays: number } | null;
   /** A campfire: drawn procedurally (stone ring, logs, a
    * flickering flame) so it can animate with the clock. */
   fire: { id: number; lit: boolean; fuel: number } | null;
@@ -603,8 +603,9 @@ interface DrawFigure {
 
 /** One person, drawn as a ~10px blocky figure (single-colour
  * tunic, like the video's people), feet at (baseX, baseY). */
-function drawPersonFigure(baseX: number, baseY: number, person: { facingX: number; tunic: string; bob: number }, zoom: number): void {
-  const z = zoom;
+function drawPersonFigure(baseX: number, baseY: number, person: { facingX: number; tunic: string; bob: number; ageDays: number }, zoom: number): void {
+  const lifeScale = person.ageDays < 16 * 120 ? 0.62 : person.ageDays < 21 * 120 ? 0.84 : 1;
+  const z = zoom * lifeScale;
   // Legs: two dark rects, swinging continuously with the
   // distance walked (one full swing per tile) — no discrete
   // flip, so the walk reads as a walk, not a flash.
@@ -1296,7 +1297,7 @@ function drawMain(): void {
     }
     for (const r of people.renderList()) {
       if (r.x < x0 - 1 || r.x > x1 + 1 || r.y < y0 - 1 || r.y > y1 + 1) continue;
-      figures.push({ baseX: ox + (r.x + 0.5) * s, baseY: oy + (r.y + 1) * s, hut: false, granary: false, flip: false, person: { facingX: r.facingX, tunic: r.tunic, bob: r.bob }, fire: null, furnace: null, sturdy: false, shadowRx: 4 });
+      figures.push({ baseX: ox + (r.x + 0.5) * s, baseY: oy + (r.y + 1) * s, hut: false, granary: false, flip: false, person: { facingX: r.facingX, tunic: r.tunic, bob: r.bob, ageDays: r.ageDays }, fire: null, furnace: null, sturdy: false, shadowRx: 4 });
     }
   }
 
