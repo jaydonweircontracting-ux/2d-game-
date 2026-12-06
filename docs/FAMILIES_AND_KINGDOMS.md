@@ -34,6 +34,7 @@ The family/kingdom layer is an original simulation connected to the existing Peo
 - Children can inherit fragments of practical knowledge from either parent. The inherited state begins at Experimented, never at mastery; practice and discovery are still required.
 - A kingdom's cultural tradition is derived from discoveries actually known by its citizens (for example farming, stonecraft, bronze craft or ironworking).
 - Growing realms can bring nearby populated outposts into their sphere of influence as their population grows.
+- The world map paints tile-level political ownership with translucent realm colours and crisp borders; `window.__lr.kingdomAt(x, y)` resolves the owning realm or returns `null` for unclaimed land.
 - When a ruler dies or leaves, eligible members of the ruling family are considered before the wider adult population.
 - Citizen levies are drawn from existing adult citizens who already carry tools. Each kingdom records the actual citizen IDs assigned to its levy; strength reflects the tool tier and leadership. No soldiers or equipment are spawned for free.
 - Hostile kingdoms with levies can resolve abstracted border clashes. Outcomes affect stability and war records, but do not yet simulate individual combatants or casualties.
