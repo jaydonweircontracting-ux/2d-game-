@@ -558,8 +558,17 @@ export class People {
     const child = this.spawnPerson({ x: mother.homeX, y: mother.homeY }, mother.site);
     if (!child) return null;
     child.ageDays = 0;
-    child.lifespanDays = (70 + Math.floor(mulberry32(this.seed ^ (child.id * 104729 + 19))() * 21)) * 120;
+    const lifespanMutation = (mulberry32(this.seed ^ (child.id * 104729 + 19))() - 0.5) * 10 * 120;
+    child.lifespanDays = Math.max(60 * 120, Math.min(100 * 120, Math.round((mother.lifespanDays + father.lifespanDays) / 2 + lifespanMutation)));
     child.sex = mulberry32(this.seed ^ (child.id * 65537 + 31))() < 0.5 ? 'female' : 'male';
+    const traitKeys: Array<keyof Traits> = ['curiosity','intelligence','creativity','memory','strength','sociability','cooperation','caution','ambition'];
+    const inheritedTraits = { ...child.traits };
+    for (let i = 0; i < traitKeys.length; i++) {
+      const trait = traitKeys[i];
+      const mutation = (mulberry32(this.seed ^ (child.id * 8191 + i * 131))() - 0.5) * 14;
+      inheritedTraits[trait] = Math.max(0, Math.min(100, Math.round((mother.traits[trait] + father.traits[trait]) / 2 + mutation)));
+    }
+    child.traits = inheritedTraits;
     child.motherId = motherId;
     child.fatherId = fatherId;
     child.x = mother.x + (child.id % 2 ? 1 : -1);
