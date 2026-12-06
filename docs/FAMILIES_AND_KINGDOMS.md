@@ -29,9 +29,18 @@ The family/kingdom layer is an original simulation connected to the existing Peo
 - Kingdom records track their capital, member settlements, population, families, territory radius, stability and government stage (clan council, chiefdom, kingdom).
 - Relations between realms evolve over time into neutral, friendly, allied, rival or war states. Nearby borders create more tension; distant realms have more opportunity to improve relations.
 
+## Cultural inheritance and kingdom operations
+
+- Children can inherit fragments of practical knowledge from either parent. The inherited state begins at Experimented, never at mastery; practice and discovery are still required.
+- A kingdom's cultural tradition is derived from discoveries actually known by its citizens (for example farming, stonecraft, bronze craft or ironworking).
+- Growing realms can bring nearby populated outposts into their sphere of influence as their population grows.
+- When a ruler dies or leaves, eligible members of the ruling family are considered before the wider adult population.
+- Citizen levies are abstracted from existing adult citizens who already carry tools. Levy strength reflects the tool tier and leadership; no soldiers or equipment are spawned for free.
+- Hostile kingdoms with levies can resolve abstracted border clashes. Outcomes affect stability and war records, but do not yet simulate individual combatants or casualties.
+
 ## Current limitations
 
-This is a first working social/political layer, not a complete human simulation. Household care for young children is abstracted and does not yet consume a measured food allocation. Partnerships are currently matched from age, sex, kinship and personality compatibility rather than a persistent romance/consent/relationship model. Territory radius and diplomatic status are simulated; the flat world map draws simple dashed territory rings and realm labels. Detailed polygon borders, laws, councils, taxation, military units, supply lines, conquest and rebellion are not yet implemented. Births and society state are currently in memory and are not saved across reloads.
+This is a first working social/political layer, not a complete human simulation. Household care for young children is abstracted and does not yet consume a measured food allocation. Partnerships are currently matched from age, sex, kinship and personality compatibility rather than a persistent romance/consent/relationship model. Territory radius and diplomatic status are simulated; the flat world map draws simple dashed territory rings and realm labels. Detailed polygon borders, laws, councils, taxation, individual military units, weapon inventories, training, supply lines, tactical combat, conquest of settlements and rebellion are not yet implemented. Births and society state are currently in memory and are not saved across reloads.
 
 ## Validation
 
