@@ -250,7 +250,7 @@ export class Society {
   private leadership(p:SocietyCitizen):number{return p.traits.ambition*0.35+p.traits.cooperation*0.25+p.traits.intelligence*0.25+p.traits.sociability*0.15;}
   snapshot():SocietySnapshot {
     return {day:this.lastDay<0?1:this.lastDay,families:[...this.families.values()].map(f=>({...f,parents:[...f.parents],members:f.members.map(m=>({...m}))})),
-      kingdoms:[...this.kingdoms.values()].map(k=>({...k,sites:[...k.sites],relations:[...k.relations]})),events:this.events.slice(-120).map(e=>({...e})),
+      kingdoms:[...this.kingdoms.values()].map(k=>({...k,sites:[...k.sites],relations:[...k.relations],territorySites:[...k.territorySites],succession:[...k.succession]})),events:this.events.slice(-120).map(e=>({...e})),
       population:new Set([...this.families.values()].flatMap(f=>f.members.filter(m=>m.alive).map(m=>m.id))).size,births:this.births,deaths:this.deaths};
   }
   familyOf(personId:number):FamilyRecord|null {const id=this.familyByPerson.get(personId);const f=id===undefined?null:this.families.get(id);return f?{...f,members:f.members.map(m=>({...m})),parents:[...f.parents]}:null;}
