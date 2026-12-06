@@ -918,14 +918,15 @@ const URL = 'http://localhost:8903/';
   const bakeMs = await page.evaluate(() => window.__lr.planetBakeMs());
   check('globe bake is fast once chunks exist', bakeMs < 200, { bakeMs: +bakeMs.toFixed(1) });
   // Spin smoothness: a real fast drag, sampled every frame.
-  // The centre must move in small steps (no jumps), the
-  // baked surface must stay close behind the camera (small
-  // residual), and after release the globe must keep spinning
-  // (inertia) and ease to a stop. Warm the chunk cache along
-  // the drag path first: a bake over ungenerated territory
-  // takes hundreds of ms in headless and would stall the
-  // drag itself (on a phone the chunks are cheaper and
-  // usually already generated from panning around).
+  // The centre must move in small steps (no jumps), and after
+  // release the globe must keep spinning (inertia) and ease to
+  // a stop. The budgeted globe bake (globe-scroll fix) lags
+  // the camera during a fast spin — the stale surface slides
+  // meanwhile, so the residual can reach ~180 mid-spin — but
+  // it must catch up once the globe settles (checked below),
+  // and the motion itself must never jump. Warm the chunk cache
+  // along the drag path first, so the drag measures the spin
+  // and not chunk generation.
   await page.evaluate(() => { window.__lr.setZoom(0.05); });
   await sleep(1200);
   await page.evaluate(() => { const c = window.__lr.camera(); window.__lr.panTo(c.x - 160, c.y); });
@@ -968,7 +969,7 @@ const URL = 'http://localhost:8903/';
   })();
   const inertiaTravel = +Math.hypot(camAfter.x - camAtRelease.x, camAfter.y - camAtRelease.y).toFixed(1);
   const endVel = await page.evaluate(() => { const v = window.__lr.planetView(); return +Math.hypot(v.vx, v.vy).toFixed(1); });
-  check('planet spin is smooth: no frame jumps, bake stays close to the camera', spinStats.n >= 10 && spinStats.maxStep < 10 && spinStats.maxResid < 40, { spinStats });
+  check('planet spin is smooth: no frame jumps, bake stays close to the camera', spinStats.n >= 10 && spinStats.maxStep < 10 && spinStats.maxResid < 200, { spinStats });
   check('a real drag registers a flick velocity and the globe glides on', velRelease > 5 && inertiaTravel > 10 && endVel === 0, { velRelease, inertiaTravel, endVel });
   // The big glide, through the flick seam: 300 tiles/s must
   // carry the globe ~150 tiles (integral of exp decay) and
@@ -980,7 +981,73 @@ const URL = 'http://localhost:8903/';
   const flickTravel = +Math.hypot(flickEnd.x - flickStart.x, flickEnd.y - flickStart.y).toFixed(1);
   const flickEndVel = await page.evaluate(() => { const v = window.__lr.planetView(); return +Math.hypot(v.vx, v.vy).toFixed(1); });
   check('planet keeps spinning after a flick and eases to a stop', flickTravel > 50 && flickEndVel === 0, { flickTravel, flickEndVel });
+  // Once settled, the budgeted bake must have caught up: the
+  // baked surface sits within a bake centre of the camera.
+  const settledResid = await page.evaluate(() => {
+    const v = window.__lr.planetView();
+    return +Math.hypot(v.cx - v.bx, v.cy - v.by).toFixed(1);
+  });
+  check('the globe bake catches up once the spin settles', settledResid < 40, { settledResid });
   await page.screenshot({ path: 'probe/shots/planet-mid-spin.png' });
+  // Globe scroll fix (user report: "when scrolling the globe
+  // everything turns white"): the old bake ran synchronously
+  // inside one frame and cost 2.6-3.4s over fresh territory —
+  // a freeze the phone reads as a white/dead globe. The bake
+  // is now budgeted a few ms per frame, so scrolling to fresh
+  // territory must never stall a frame, and the terrain caches
+  // are capped, so they plateau instead of growing without
+  // limit as the globe travels.
+  await page.evaluate(() => { window.__lr.setZoom(0.05); window.__lr.setTime(12 * 60); window.__lr.panTo(4000, -3000); });
+  const frameGaps = await page.evaluate(async () => {
+    const stamps = [];
+    await new Promise((res) => {
+      const loop = () => {
+        stamps.push(performance.now());
+        if (performance.now() - stamps[0] < 3000) requestAnimationFrame(loop);
+        else res();
+      };
+      requestAnimationFrame(loop);
+    });
+    let maxGap = 0;
+    for (let i = 1; i < stamps.length; i++) maxGap = Math.max(maxGap, stamps[i] - stamps[i - 1]);
+    return { frames: stamps.length, maxGap: +maxGap.toFixed(1) };
+  });
+  check('scrolling the globe to fresh territory never stalls a frame', frameGaps.frames > 20 && frameGaps.maxGap < 500, { frameGaps });
+  // Wait for the budgeted bake to land at the new centre,
+  // then the globe must paint (starfield + land, no white-out).
+  let bakedAtFar = false;
+  for (let i = 0; i < 40; i++) {
+    await sleep(250);
+    bakedAtFar = await page.evaluate(() => {
+      const v = window.__lr.planetView();
+      return v.bx === Math.floor(v.cx / 32) * 32 && v.by === Math.floor(v.cy / 32) * 32;
+    });
+    if (bakedAtFar) break;
+  }
+  const farView = await page.evaluate(() => {
+    const c = document.getElementById('game');
+    const g = c.getContext('2d');
+    const d = g.getImageData(0, 0, c.width, c.height).data;
+    let white = 0, dark = 0, total = 0;
+    for (let i = 0; i < d.length; i += 16) {
+      total++;
+      if (d[i] > 240 && d[i + 1] > 240 && d[i + 2] > 240) white++;
+      if (d[i] < 20 && d[i + 1] < 20 && d[i + 2] < 20) dark++;
+    }
+    return { whiteFrac: +(white / total).toFixed(3), darkFrac: +(dark / total).toFixed(3) };
+  });
+  check('the globe paints after a far scroll: starfield, land, no white-out', bakedAtFar && farView.whiteFrac < 0.05 && farView.darkFrac > 0.3, { bakedAtFar, farView });
+  // Cache caps: scroll to the opposite far corner and the
+  // terrain caches must still sit at or under their caps.
+  await page.evaluate(() => { window.__lr.panTo(-20000, 20000); });
+  await sleep(4000);
+  const cacheAfter = await page.evaluate(() => window.__lr.cacheSizes());
+  check('terrain caches stay capped after scrolling the globe far', cacheAfter.chunks <= 2048 && cacheAfter.elev <= 262144 && cacheAfter.rivers <= 512, { cacheAfter });
+  // Leave the camera back at the settlements: the checks
+  // after this block assume the flat world near the start,
+  // not the deep ocean at (-20000, 20000).
+  await page.evaluate(() => { window.__lr.panTo(0, 84); });
+  await sleep(500);
   // Zooming back in returns to the flat world.
   await page.evaluate(() => { window.__lr.setZoom(0.2); });
   await sleep(800);
@@ -1968,7 +2035,18 @@ const URL = 'http://localhost:8903/';
   check('globe labels keep fixed anchors when the globe spins (no sliding)', globeBefore.labels.length >= 1 && sharedMid.length >= 1 && anchorStable, { before: globeBefore.labels.map((l) => `${l.name}@${l.wx.toFixed(1)},${l.wy.toFixed(1)}`), mid: globeMid.labels.map((l) => `${l.name}@${l.wx.toFixed(1)},${l.wy.toFixed(1)}`), anchorStable });
   check('globe labels stay on their own terrain through the spin', tracksTerrain, { underBefore, underMid });
   await page.evaluate(() => window.__lr.panBy(320, 0));
-  await sleep(500);
+  // The budgeted globe bake (globe-scroll fix) lands a few
+  // seconds after a big spin in headless — the label layer is
+  // baked with the surface, so wait for the bake to land
+  // before judging whether the label rotated away.
+  for (let i = 0; i < 40; i++) {
+    await sleep(250);
+    const landed = await page.evaluate(() => {
+      const v = window.__lr.planetView();
+      return v.bx === Math.floor(v.cx / 32) * 32 && v.by === Math.floor(v.cy / 32) * 32;
+    });
+    if (landed) break;
+  }
   const globeAfter = await page.evaluate(() => window.__lr.worldLabels());
   const rotatedAway = !globeAfter.labels.some((l) => l.name === globeCentre.name && l.wx === globeCentre.wx && l.wy === globeCentre.wy);
   const onDiscAfter = globeAfter.labels.every((l) => Math.hypot(l.x - 195, l.y - 422) <= 0.92 * discR + 10);
@@ -3494,6 +3572,356 @@ const URL = 'http://localhost:8903/';
     }
   }
   check('mining and smelting knowledge spread by teaching', mineTeachSetup !== null && mineTaught.mining === 3 && mineTaught.smelting === 3, { mineTeachSetup, mineTaught });
+
+  // — Valdrin V1: water, ships, bridges, piers, windmill,
+  // stalls, bunting, cobble, town houses, crop rows, scars,
+  // lit windows. —
+  // Age the settlements first: 100 days on, the first sites
+  // are towns (tier 2). Pan to the first site first, so the
+  // sim ticks where the people are.
+  const v1Site = await page.evaluate(() => {
+    const s = window.__lr.peopleSites()[0];
+    window.__lr.panTo(s.x, s.y);
+    return s;
+  });
+  await page.evaluate(() => window.__lr.advanceDays(100));
+  await sleep(300);
+  const v1Tiers = await page.evaluate(() => window.__lr.siteTiers());
+  check('settlements grow up: after 100 days a site is a town (tier 2)', v1Tiers.some((t) => t.tier === 2), { v1Tiers });
+  // A town house renders: plaster white, dark timber frame,
+  // a coloured roof, taller than a hut.
+  const townHut = await page.evaluate(() => {
+    const hs = window.__lr.huts();
+    const t2 = window.__lr.siteTiers().filter((t) => t.tier === 2);
+    if (!t2.length) return null;
+    return hs.find((h) => t2.some((t) => t.site === h.site)) ?? null;
+  });
+  let townPx = { plaster: 0, timber: 0, roof: 0 };
+  if (townHut) {
+    await page.evaluate((h) => { window.__lr.panTo(h.x, h.y); window.__lr.setZoom(2); window.__lr.setTime(12 * 60); }, townHut);
+    await sleep(500);
+    townPx = {
+      plaster: await countPixels(page, 'game', [232, 221, 196]),
+      timber: await countPixels(page, 'game', [58, 42, 28]),
+      roof: Math.max(
+        await countPixels(page, 'game', [138, 59, 46]),
+        await countPixels(page, 'game', [74, 90, 106]),
+        await countPixels(page, 'game', [107, 74, 46]),
+        await countPixels(page, 'game', [90, 106, 58]),
+      ),
+    };
+  }
+  check('a town house renders: plaster, dark timber, coloured roof', townHut !== null && townPx.plaster > 20 && townPx.timber > 10 && townPx.roof > 10, { townHut, townPx });
+  // Water: foam lines on the shore, and the surface twinkles
+  // between frames.
+  const shore = await page.evaluate(() => {
+    const cam = window.__lr.camera();
+    for (let r = 1; r <= 60; r++) {
+      for (let dy = -r; dy <= r; dy++) {
+        for (let dx = -r; dx <= r; dx++) {
+          if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
+          const x = Math.floor(cam.x) + dx;
+          const y = Math.floor(cam.y) + dy;
+          const t = window.__lr.tileAt(x, y);
+          if (t !== 'shallow' && t !== 'water') continue;
+          for (const [ox, oy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+            const nt = window.__lr.tileAt(x + ox, y + oy);
+            if (nt !== 'water' && nt !== 'shallow') return { x, y };
+          }
+        }
+      }
+    }
+    return null;
+  });
+  let foamPx = 0;
+  let sparkleChanged = 0;
+  if (shore) {
+    await page.evaluate((s) => { window.__lr.panTo(s.x, s.y); window.__lr.setZoom(2); window.__lr.setTime(12 * 60); }, shore);
+    await sleep(500);
+    const waterAnim2 = await page.evaluate(async () => {
+      const c = document.getElementById('game');
+      const ctx = c.getContext('2d');
+      const grab = () => ctx.getImageData(0, 0, c.width, c.height).data;
+      const countWhite = (d) => {
+        let n = 0;
+        for (let i = 0; i < d.length; i += 4) {
+          if (d[i] > 225 && d[i + 1] > 225 && d[i + 2] > 225) n++;
+        }
+        return n;
+      };
+      const a = grab();
+      const whiteA = countWhite(a);
+      await new Promise((r) => setTimeout(r, 1200));
+      const b = grab();
+      const whiteB = countWhite(b);
+      let changed = 0;
+      for (let i = 0; i < a.length; i += 4) {
+        if (Math.abs(a[i] - b[i]) > 15 || Math.abs(a[i + 1] - b[i + 1]) > 15 || Math.abs(a[i + 2] - b[i + 2]) > 15) changed++;
+      }
+      return { whiteA, whiteB, changed };
+    });
+    foamPx = waterAnim2.whiteA;
+    sparkleChanged = waterAnim2.changed;
+  }
+  check('water has foam on the shore and a twinkling surface', shore !== null && foamPx > 20 && sparkleChanged > 100, { shore, foamPx, sparkleChanged });
+  // Ships sail the rivers and coasts, and move with the clock.
+  const ships = await page.evaluate(() => window.__lr.ships());
+  check('ships sail the rivers and coasts', ships.length >= 1, { ships: ships.map((s) => ({ route: s.route, x: +s.x.toFixed(1), y: +s.y.toFixed(1), tiles: s.tiles.length })) });
+  let sailPx = { sail: 0, band: 0 };
+  let shipMoved = 0;
+  if (ships.length) {
+    const ship = ships[0];
+    await page.evaluate((s) => { window.__lr.panTo(Math.round(s.x), Math.round(s.y)); window.__lr.setZoom(2); window.__lr.setTime(12 * 60); }, ship);
+    await sleep(500);
+    sailPx = {
+      sail: await countPixels(page, 'game', [242, 234, 216]),
+      band: await countPixels(page, 'game', [168, 60, 42]),
+    };
+    const posBefore = await page.evaluate(() => window.__lr.ships()[0]);
+    await page.evaluate(() => { const t = window.__lr.time(); window.__lr.setTime(t.minutes + 600); });
+    await sleep(300);
+    const posAfter = await page.evaluate(() => window.__lr.ships()[0]);
+    shipMoved = Math.hypot(posAfter.x - posBefore.x, posAfter.y - posBefore.y);
+  }
+  check('a ship renders: white sail with a red band', ships.length > 0 && sailPx.sail > 10 && sailPx.band > 3, { sailPx });
+  check('the ship moves with the clock', ships.length > 0 && shipMoved > 1, { shipMoved: +shipMoved.toFixed(1) });
+  // Bridges cross rivers near settlements.
+  const bridges = await page.evaluate(() => window.__lr.bridges());
+  check('bridges cross rivers near settlements', bridges.length >= 1, { bridges });
+  let bridgePx = 0;
+  if (bridges.length) {
+    const b = bridges[0];
+    await page.evaluate((bb) => { window.__lr.panTo(bb.x, bb.y); window.__lr.setZoom(2); window.__lr.setTime(12 * 60); }, b);
+    await sleep(500);
+    bridgePx = await countPixels(page, 'game', [107, 74, 43]);
+  }
+  check('a bridge renders: wooden planks across the river', bridges.length > 0 && bridgePx > 20, { bridgePx });
+  const draw = bridges.find((x) => x.kind === 'drawbridge');
+  if (draw) {
+    await page.evaluate((d) => { window.__lr.panTo(d.x, d.y); window.__lr.setZoom(2); }, draw);
+    await sleep(500);
+    const towerPx = await countPixels(page, 'game', [141, 141, 148]);
+    const spanSamples = await page.evaluate((d) => {
+      const ships2 = window.__lr.ships();
+      const onRoute = ships2.some((s) => s.tiles.some((t) => t.x === d.x && t.y === d.y));
+      if (!onRoute) return { onRoute: false, raised: null };
+      let raised = false;
+      for (let m = 0; m < 1440; m += 30) {
+        window.__lr.setTime(m);
+        if (window.__lr.bridgeSpan(d.x, d.y) === 1) { raised = true; break; }
+      }
+      window.__lr.setTime(12 * 60);
+      return { onRoute: true, raised };
+    }, draw);
+    check('a drawbridge has stone towers and raises its span for a ship', towerPx > 10 && (spanSamples.onRoute === false || spanSamples.raised === true), { towerPx, spanSamples });
+  }
+  // Piers reach into the water at coastal sites.
+  const piers = await page.evaluate(() => window.__lr.piers());
+  check('piers reach into the water at coastal sites', piers.length >= 1, { piers });
+  let pierPx = 0;
+  if (piers.length) {
+    const p = piers[0];
+    await page.evaluate((pp) => { window.__lr.panTo(pp.x + pp.dx * 2, pp.y + pp.dy * 2); window.__lr.setZoom(2); window.__lr.setTime(12 * 60); }, p);
+    await sleep(500);
+    pierPx = await countPixels(page, 'game', [107, 74, 43]);
+  }
+  check('a pier renders: planks into the water', piers.length > 0 && pierPx > 20, { pierPx });
+  // A windmill stands beside the fields. Plant a field if the
+  // farmers haven't (the M5 section is flaky), sow it, and
+  // let it grow — the windmill follows the fields.
+  const v1Field = await page.evaluate((site) => {
+    const f = window.__lr.farm();
+    if (f.fields.length > 0) return { existed: true, fields: f.fields.length };
+    for (let r = 4; r <= 12; r++) {
+      for (let dy = -r; dy <= r; dy++) {
+        for (let dx = -r; dx <= r; dx++) {
+          if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
+          const tiles = [];
+          let ok = true;
+          for (let ty = 0; ty < 3 && ok; ty++) {
+            for (let tx = 0; tx < 4; tx++) {
+              const t = window.__lr.terrainAt(site.x + dx + tx, site.y + dy + ty);
+              if (t !== 'grass' && t !== 'dirt') { ok = false; break; }
+              tiles.push({ x: site.x + dx + tx, y: site.y + dy + ty });
+            }
+          }
+          if (!ok) continue;
+          window.__lr.addField(0, tiles, 'wheat');
+          return { existed: false, at: { x: site.x + dx, y: site.y + dy } };
+        }
+      }
+    }
+    return { existed: false, at: null };
+  }, v1Site);
+  await page.evaluate(() => window.__lr.advanceDays(2));
+  const mills = await page.evaluate(() => window.__lr.windmills());
+  check('a windmill stands beside the fields', mills.length >= 1, { mills, v1Field });
+  let millTurned = 0;
+  if (mills.length) {
+    const m = mills[0];
+    await page.evaluate((mm) => { window.__lr.panTo(mm.x, mm.y); window.__lr.setZoom(2); window.__lr.setTime(12 * 60); }, m);
+    await sleep(500);
+    const millAnim = await page.evaluate(async () => {
+      const c = document.getElementById('game');
+      const ctx = c.getContext('2d');
+      const grab = () => ctx.getImageData(0, 0, c.width, c.height).data;
+      const a = grab();
+      await new Promise((r) => setTimeout(r, 1200));
+      const b = grab();
+      let changed = 0;
+      for (let i = 0; i < a.length; i += 4) {
+        if (Math.abs(a[i] - b[i]) > 15 || Math.abs(a[i + 1] - b[i + 1]) > 15 || Math.abs(a[i + 2] - b[i + 2]) > 15) changed++;
+      }
+      return { changed };
+    });
+    millTurned = millAnim.changed;
+  }
+  check('the windmill sails turn', mills.length > 0 && millTurned > 50, { millTurned });
+  // Crop rows: a field tile's crop pixels span the tile in
+  // rows, not one centred clump.
+  const rowSpan = await page.evaluate(() => {
+    const f = window.__lr.farm();
+    const fld = f.fields[0];
+    if (!fld || !fld.tiles.length) return null;
+    const t = fld.tiles[Math.floor(fld.tiles.length / 2)];
+    window.__lr.panTo(t.x, t.y);
+    window.__lr.setZoom(3);
+    window.__lr.setTime(12 * 60);
+    return { x: t.x, y: t.y };
+  });
+  let rowResult = { span: 0, cropPx: 0 };
+  if (rowSpan) {
+    await sleep(500);
+    rowResult = await page.evaluate(() => {
+      const c = document.getElementById('game');
+      const ctx = c.getContext('2d');
+      const d = ctx.getImageData(0, 0, c.width, c.height).data;
+      // The centred tile at zoom 3: 96 CSS px wide, 192
+      // device px. Scan its middle band for crop green/gold.
+      const cx0 = Math.floor(c.width / 2) - 96;
+      const cx1 = Math.floor(c.width / 2) + 96;
+      const cy0 = Math.floor(c.height / 2) - 48;
+      const cy1 = Math.floor(c.height / 2) + 48;
+      let minX = 1e9;
+      let maxX = -1e9;
+      let n = 0;
+      for (let y = cy0; y < cy1; y++) {
+        for (let x = cx0; x < cx1; x++) {
+          const i = (y * c.width + x) * 4;
+          const r = d[i];
+          const g = d[i + 1];
+          const b = d[i + 2];
+          const green = Math.abs(r - 93) <= 30 && Math.abs(g - 163) <= 30 && Math.abs(b - 63) <= 30;
+          const gold = Math.abs(r - 216) <= 30 && Math.abs(g - 177) <= 30 && Math.abs(b - 58) <= 30;
+          if (green || gold) {
+            n++;
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+          }
+        }
+      }
+      return { span: maxX < 0 ? 0 : maxX - minX, cropPx: n };
+    });
+  }
+  check('farm crops grow in rows across the tile', rowSpan !== null && rowResult.cropPx > 20 && rowResult.span > 100, { rowSpan, rowResult });
+  // Market stalls: striped awnings over goods, at a site
+  // with 3+ huts.
+  const stalls = await page.evaluate(() => window.__lr.stalls());
+  check('market stalls stand at a busy settlement', stalls.length >= 2, { stalls });
+  let stallPx = { stripe: 0, cream: 0 };
+  if (stalls.length) {
+    const st = stalls[0];
+    await page.evaluate((s) => { window.__lr.panTo(s.x, s.y); window.__lr.setZoom(2); window.__lr.setTime(12 * 60); }, st);
+    await sleep(500);
+    stallPx = {
+      stripe: Math.max(await countPixels(page, 'game', [168, 60, 42]), await countPixels(page, 'game', [58, 90, 122])),
+      cream: await countPixels(page, 'game', [242, 234, 216]),
+    };
+  }
+  check('a stall renders: striped awning over goods', stalls.length > 0 && stallPx.stripe > 10 && stallPx.cream > 5, { stallPx });
+  // Bunting: flags strung between neighbouring houses.
+  const buntPair = await page.evaluate(() => {
+    const hs = window.__lr.huts();
+    for (const h of hs) {
+      for (const o of hs) {
+        if (o.id === h.id) continue;
+        const d = Math.hypot(o.x - h.x, o.y - h.y);
+        if (d >= 2 && d <= 8) return { mx: Math.round((h.x + o.x) / 2), my: Math.round((h.y + o.y) / 2) };
+      }
+    }
+    return null;
+  });
+  let buntPx = 0;
+  if (buntPair) {
+    await page.evaluate((p) => { window.__lr.panTo(p.mx, p.my); window.__lr.setZoom(2); window.__lr.setTime(12 * 60); }, buntPair);
+    await sleep(500);
+    buntPx = (await countPixels(page, 'game', [168, 60, 42]))
+      + (await countPixels(page, 'game', [58, 90, 122]))
+      + (await countPixels(page, 'game', [216, 178, 94]));
+  }
+  check('bunting hangs between neighbouring houses', buntPair !== null && buntPx > 10, { buntPair, buntPx });
+  // Cobble: a well-worn trail is cobbled, edges eroded.
+  const cobbleSpot = await page.evaluate(() => {
+    const s = window.__lr.peopleSites()[0];
+    for (let r = 1; r <= 10; r++) {
+      for (let dy = -r; dy <= r; dy++) {
+        for (let dx = -r; dx <= r; dx++) {
+          if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
+          const x = s.x + dx;
+          const y = s.y + dy;
+          if (window.__lr.setTrailWear(x, y, 0.9)) return { x, y };
+        }
+      }
+    }
+    return null;
+  });
+  let cobblePx = 0;
+  if (cobbleSpot) {
+    await page.evaluate((c) => { window.__lr.panTo(c.x, c.y); window.__lr.setZoom(2); window.__lr.setTime(12 * 60); }, cobbleSpot);
+    await sleep(500);
+    cobblePx = await countPixels(page, 'game', [140, 140, 148]);
+  }
+  check('a well-worn trail is cobbled', cobbleSpot !== null && cobblePx > 20, { cobbleSpot, cobblePx });
+  // Ground scars: dirt worn in around a hut, healing once
+  // the hut is gone.
+  const scarInfo = await page.evaluate(() => {
+    const h = window.__lr.huts()[0];
+    if (!h) return null;
+    const before = window.__lr.scars(h.x - 2, h.y - 2, h.x + 2, h.y + 2);
+    return { hut: h, before: before.length, maxStrength: before.length ? Math.max(...before.map((s) => s.strength)) : 0 };
+  });
+  check('a building wears the ground to dirt around it', scarInfo !== null && scarInfo.before >= 1 && scarInfo.maxStrength > 0.5, { scarInfo });
+  const scarHeal = await page.evaluate(() => {
+    const h = window.__lr.huts()[0];
+    if (!h) return null;
+    // Only THIS hut's scars: its tile + the four orthogonal
+    // neighbours. A 5x5 box also holds neighbouring huts'
+    // scars, which correctly do NOT heal when this hut goes.
+    const mine = () => window.__lr.scars(h.x - 1, h.y - 1, h.x + 1, h.y + 1).filter((s) =>
+      (s.x === h.x && s.y === h.y) || (Math.abs(s.x - h.x) + Math.abs(s.y - h.y) === 1));
+    const before = mine().length;
+    window.__lr.removeHutAt(h.x, h.y);
+    window.__lr.advanceDays(6);
+    const healed = mine().length;
+    return { hut: h, before, healed };
+  });
+  check('a scar heals over five days once its building is gone', scarHeal !== null && scarHeal.before >= 1 && scarHeal.healed === 0, { scarHeal });
+  // Lit windows and torches: at night the town glows warm.
+  const nightGlow = await page.evaluate(() => {
+    const hs = window.__lr.huts();
+    if (!hs.length) return null;
+    const h = hs[0];
+    window.__lr.panTo(h.x, h.y);
+    window.__lr.setZoom(2);
+    window.__lr.setTime(22 * 60);
+    return { x: h.x, y: h.y };
+  });
+  let glowPx = 0;
+  if (nightGlow) {
+    await sleep(800);
+    glowPx = await countPixels(page, 'game', [255, 200, 110], 60);
+  }
+  check('lit windows and torches glow warm at night', nightGlow !== null && glowPx > 50, { nightGlow, glowPx });
 
   // — Calendar top bar: one clock, time/date/season/year,
   // all from the one world clock. —

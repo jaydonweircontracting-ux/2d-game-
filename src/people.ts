@@ -434,8 +434,14 @@ export class People {
   private furnaceClock = 0;
   /** Tile key -> wear 0..1. */
   private trails = new Map<string, number>();
+  /** Ground scars: a building wears the grass under it to
+   * dirt as it stands, and the scar heals over five days
+   * once the building is gone (Valdrin V1). Tile key ->
+   * the day it was worn in and the day it was abandoned
+   * (null while the building stands). */
+  private scars = new Map<string, { builtDay: number; goneDay: number | null }>();
   private claimed = new Map<string, number>();
-  private sites: Array<{ x: number; y: number }> = [];
+  private sites: Array<{ x: number; y: number; foundedDay: number }> = [];
   private nextPerson = 0;
   private nextHut = 0;
   private nextFire = 0;
@@ -457,12 +463,12 @@ export class People {
     for (let i = 0; i < siteCount; i++) {
       const site = this.findSite(startX, startY, 30, 80);
       if (!site) break;
-      this.sites.push(site);
+      this.sites.push({ ...site, foundedDay: 1 });
     }
     if (this.sites.length === 0) {
       // No good site anywhere nearby (an ocean start): fall
       // back to the start itself and let them work outward.
-      this.sites.push({ x: Math.round(startX), y: Math.round(startY) });
+      this.sites.push({ x: Math.round(startX), y: Math.round(startY), foundedDay: 1 });
     }
     for (let i = 0; i < PEOPLE_START; i++) {
       const site = this.sites[i % this.sites.length];
@@ -2890,6 +2896,16 @@ export class People {
         // house instead of a log hut.
         sturdy: p.tool === 'bronze' || p.tool === 'iron',
       });
+      // The ground under the new building wears to dirt
+      // (Valdrin V1 scars): the hut tile and its four
+      // neighbours, worn in over the next two days. A hut
+      // rebuilt on a healing scar re-wears it.
+      for (const [dx, dy] of [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
+        const k = `${spot.x + dx},${spot.y + dy}`;
+        const ex = this.scars.get(k);
+        if (ex) ex.goneDay = null;
+        else this.scars.set(k, { builtDay: this.lastDay, goneDay: null });
+      }
       this.version++;
       p.carried = Math.max(0, p.carried - HUT_WOOD);
       // A full site moves the tribe on (siteFull walks them
@@ -3025,7 +3041,7 @@ export class People {
     const next = this.findSite(old.x, old.y, 30, 80);
     if (!next) return false;
     const newIdx = this.sites.length;
-    this.sites.push(next);
+    this.sites.push({ ...next, foundedDay: this.lastDay });
     if (this.people.length < PEOPLE_MAX) {
       this.spawnPerson(next, newIdx);
     }
@@ -3077,6 +3093,13 @@ export class People {
 
   trailWearAt(x: number, y: number): number {
     return this.trails.get(key(x, y)) ?? 0;
+  }
+  /** Test setup: set a trail's wear directly (probe only). */
+  setTrailWear(x: number, y: number, wear: number): boolean {
+    const t = this.w.terrainAt(x, y);
+    if (t !== 'grass' && t !== 'dirt' && t !== 'sand') return false;
+    this.trails.set(key(x, y), Math.max(0, Math.min(1, wear)));
+    return true;
   }
 
   trailsIn(x0: number, y0: number, x1: number, y1: number): Array<{ x: number; y: number; wear: number }> {
@@ -3196,22 +3219,69 @@ export class People {
     }));
   }
 
-  hutsList(): Hut[] {
-    return this.huts.map((h) => ({ ...h }));
+  hutsList(): Array<Hut & { tier: number }> {
+    return this.huts.map((h) => ({ ...h, tier: this.siteTier(h.site, this.lastDay) }));
   }
 
   /** Destroy the hut on a tile (disaster: a tornado tears it
    * down). Returns true when a hut stood there. The site
-   * keeps its people — they rebuild when they can. */
+   * keeps its people — they rebuild when they can. The scar
+   * the hut wore into the ground starts healing (five days,
+   * Valdrin V1) — the grass comes back. */
   removeHutAt(x: number, y: number): boolean {
     const i = this.huts.findIndex((h) => h.x === x && h.y === y);
     if (i < 0) return false;
     this.huts.splice(i, 1);
+    for (const [dx, dy] of [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
+      const s = this.scars.get(`${x + dx},${y + dy}`);
+      if (s && s.goneDay === null) s.goneDay = this.lastDay;
+    }
     return true;
   }
 
-  siteList(): Array<{ x: number; y: number; name: string | null }> {
-    return this.sites.map((s, i) => ({ ...s, name: this.names?.siteName(i) ?? null }));
+  /** Settlement tier (Valdrin V1): 0 = new camp of huts,
+   * 1 = established timber houses, 2 = half-timbered town.
+   * A settlement grows up by age (30 / 90 days) or by
+   * population (6 / 12 people homed there). */
+  siteTier(siteIdx: number, day: number): number {
+    const site = this.sites[siteIdx];
+    if (!site) return 0;
+    const pop = this.people.filter((p) => p.site === siteIdx).length;
+    const age = day - site.foundedDay;
+    if (pop >= 12 || age >= 90) return 2;
+    if (pop >= 6 || age >= 30) return 1;
+    return 0;
+  }
+
+  /** Ground scars in a rectangle, with their current
+   * strength: worn in over 2 days, healed over 5 days once
+   * the building is gone (0 = fully healed, dropped). */
+  scarsIn(
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+  ): Array<{ x: number; y: number; strength: number }> {
+    const out: Array<{ x: number; y: number; strength: number }> = [];
+    for (const [k, s] of this.scars) {
+      const [x, y] = k.split(',').map(Number);
+      if (x < x0 || x > x1 || y < y0 || y > y1) continue;
+      let strength = Math.min(1, (this.lastDay - s.builtDay) / 2);
+      if (s.goneDay !== null) {
+        strength *= Math.max(0, 1 - (this.lastDay - s.goneDay) / 5);
+      }
+      if (strength <= 0) continue;
+      out.push({ x, y, strength });
+    }
+    return out;
+  }
+
+  siteList(): Array<{ x: number; y: number; name: string | null; foundedDay: number; tier: number }> {
+    return this.sites.map((s, i) => ({
+      ...s,
+      name: this.names?.siteName(i) ?? null,
+      tier: this.siteTier(i, this.lastDay),
+    }));
   }
 
   firesList(): Fire[] {

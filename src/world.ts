@@ -914,6 +914,23 @@ export class World {
   /** Disaster scars, keyed "x,y". */
   private overrides = new Map<string, TileOverride>();
 
+  /** Cache caps: the terrain caches are pure functions of the
+   * seed, so evicting an entry only costs a regeneration on
+   * revisit — but unbounded they grow without limit while the
+   * globe scrolls (measured 2026-12-05: +~12MB per 1,000 tiles
+   * of globe travel, mostly per-tile elevation memos), which is
+   * what kills the phone tab white. 2048 chunks = 512k tiles
+   * around the camera, far more than the globe's ±256-tile
+   * bake window; the elevation memo holds one bake window. */
+  private static readonly CHUNK_CACHE_MAX = 2048;
+  private static readonly ELEV_CACHE_MAX = 262144;
+  private static readonly RIVER_CACHE_MAX = 512;
+
+  /** How many entries each terrain cache holds (probe/tests). */
+  cacheSizes(): { chunks: number; elev: number; rivers: number } {
+    return { chunks: this.chunks.size, elev: this.elevCache.size, rivers: this.riverCache.size };
+  }
+
   constructor(seed: number) {
     this.seed = seed;
   }
@@ -938,6 +955,17 @@ export class World {
     let v = this.elevCache.get(k);
     if (v === undefined) {
       v = elevationAt(x, y, this.seed, this.years);
+      this.elevCache.set(k, v);
+      // FIFO cap (oldest first — the tiles behind the camera).
+      while (this.elevCache.size > World.ELEV_CACHE_MAX) {
+        const first = this.elevCache.keys().next().value;
+        if (first === undefined) break;
+        this.elevCache.delete(first);
+      }
+    } else {
+      // LRU touch: a tile the renderer reads every frame stays
+      // cached; only cold tiles age out.
+      this.elevCache.delete(k);
       this.elevCache.set(k, v);
     }
     const ov = this.overrides.get(k);
@@ -1017,6 +1045,11 @@ export class World {
     if (!s) {
       s = generateRiverSystem(this.seed, cellX, cellY, this.years);
       this.riverCache.set(k, s);
+      while (this.riverCache.size > World.RIVER_CACHE_MAX) {
+        const first = this.riverCache.keys().next().value;
+        if (first === undefined) break;
+        this.riverCache.delete(first);
+      }
     }
     return s;
   }
@@ -1131,6 +1164,13 @@ export class World {
       rows.push(row);
     }
     this.chunks.set(key, rows);
+    // FIFO cap (oldest first — the chunks behind the camera).
+    // Regeneration is deterministic, so eviction is invisible.
+    while (this.chunks.size > World.CHUNK_CACHE_MAX) {
+      const first = this.chunks.keys().next().value;
+      if (first === undefined || first === key) break;
+      this.chunks.delete(first);
+    }
     return rows;
   }
 

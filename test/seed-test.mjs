@@ -79,6 +79,21 @@ const o2 = new W.World(42);
 const late = o2.chunkString(0, 1);
 check('chunk generation is order-independent', o1.chunkString(0, 1) === late, {});
 
+// 2b. Terrain caches are capped: generating chunks across a
+// wide spread must not grow them without limit (the globe
+// scrolls across thousands of tiles — an unbounded cache is
+// what killed the phone tab white, 2026-12-05). Eviction is
+// invisible: a re-read tile is byte-identical.
+const cap = new W.World(42);
+const capBefore = cap.tileAt(10, 10);
+for (let i = 0; i < 3000; i++) cap.chunk(i * 7, -i * 5);
+const sizes = cap.cacheSizes();
+check('terrain caches stay capped after generating 3000 far-apart chunks', sizes.chunks <= 2048 && sizes.elev <= 262144 && sizes.rivers <= 512, { sizes });
+check('evicted chunks regenerate identically', cap.tileAt(10, 10) === capBefore && cap.chunkString(0, 0) === a1.chunkString(0, 0), {});
+for (let i = 0; i < 300000; i++) cap.elevation(i - 150000, (i * 7) % 5000 - 2500);
+check('elevation memo stays capped after 300k distinct tiles', cap.cacheSizes().elev <= 262144, { elev: cap.cacheSizes().elev });
+check('elevation still exact after memo eviction', cap.elevation(10, 10) === a1.elevation(10, 10), {});
+
 // 3. Different seeds = genuinely different geography.
 const b = new W.World(99);
 const s3 = sample(b, X0, Y0, X1, Y1);
@@ -1317,6 +1332,79 @@ const gos = new N.Names(42, sc42.x, sc42.y);
 gos.namePlace('chunk', 'chunk:9:9', 4, [7]);
 const gossiped = gos.gossip(7, 8, () => 0);
 check('gossip spreads a name to a second person, and then it shows', gossiped === 'chunk:9:9' && gos.knows(8, 'chunk:9:9') && gos.chunkNameAt(9 * 16 + 8, 9 * 16 + 8) === gos.givenNameOf('chunk:9:9'), { gossiped });
+
+// — Valdrin V1: ships, bridges, piers, windmill, stalls,
+ // settlement tiers, scars — pure placement over the world. —
+const { build: buildValdrin } = require('esbuild');
+await buildValdrin({ entryPoints: ['src/valdrin.ts'], bundle: true, format: 'esm', outfile: '/tmp/lr-valdrin-test.mjs', logLevel: 'silent' });
+const V = await import('/tmp/lr-valdrin-test.mjs');
+const wsc42 = new W.World(42).startCenter();
+const wsc99 = new W.World(99).startCenter();
+const valSites = (sc) => [
+  { x: sc.x + 30, y: sc.y },
+  { x: sc.x - 30, y: sc.y + 20 },
+  { x: sc.x, y: sc.y - 40 },
+  { x: sc.x + 50, y: sc.y + 50 },
+];
+const w42 = new W.World(42);
+const w99 = new W.World(99);
+const routes42a = V.shipRoutes(w42, valSites(wsc42));
+const routes42b = V.shipRoutes(new W.World(42), valSites(wsc42));
+const routes99 = V.shipRoutes(w99, valSites(wsc99));
+check('same seed: identical ship routes', JSON.stringify(routes42a) === JSON.stringify(routes42b), { routes: routes42a.length });
+check('ships exist on seed 42 (rivers/coast near the start)', routes42a.length >= 1, { routes: routes42a.map((r) => r.tiles.length) });
+check('different seeds sail different routes', JSON.stringify(routes42a) !== JSON.stringify(routes99), { r42: routes42a.length, r99: routes99.length });
+if (routes42a.length > 0) {
+  const r = routes42a[0];
+  const p0 = V.shipAt(r, 1, 0);
+  const p1 = V.shipAt(r, 1, 0);
+  const pLater = V.shipAt(r, 1, 600);
+  const pDay2 = V.shipAt(r, 2, 0);
+  check('a ship is deterministic at the same day and minute', p0.x === p1.x && p0.y === p1.y, { p0 });
+  check('a ship moves over game time', Math.hypot(pLater.x - p0.x, pLater.y - p0.y) > 1 || Math.hypot(pDay2.x - p0.x, pDay2.y - p0.y) > 1, { p0, pLater, pDay2 });
+  // The ship stays on water at sampled times.
+  let onWater = true;
+  for (let m = 0; m < 1440; m += 120) {
+    const p = V.shipAt(r, 1, m);
+    const t = w42.tileAt(Math.round(p.x), Math.round(p.y));
+    if (t !== 'water' && t !== 'shallow') { onWater = false; break; }
+  }
+  check('a ship stays on water all day', onWater, { routeLen: r.tiles.length });
+}
+const bridges42a = V.bridgeSites(w42, valSites(wsc42));
+const bridges42b = V.bridgeSites(new W.World(42), valSites(wsc42));
+const bridges99 = V.bridgeSites(w99, valSites(wsc99));
+check('same seed: identical bridges', JSON.stringify(bridges42a) === JSON.stringify(bridges42b), { bridges: bridges42a.length });
+check('bridges exist near seed-42 settlements', bridges42a.length >= 1, { bridges: bridges42a });
+check('different seeds bridge different rivers', JSON.stringify(bridges42a) !== JSON.stringify(bridges99), { b42: bridges42a.length, b99: bridges99.length });
+const piers42a = V.pierSites(w42, valSites(wsc42));
+const piers42b = V.pierSites(new W.World(42), valSites(wsc42));
+check('same seed: identical piers', JSON.stringify(piers42a) === JSON.stringify(piers42b), { piers: piers42a.length });
+check('piers reach into real water', piers42a.every((p) => {
+  const t = w42.tileAt(p.x + p.dx * p.len, p.y + p.dy * p.len);
+  return t === 'water' || t === 'shallow';
+}), { piers: piers42a });
+const stallsNone = V.stallSites(valSites(wsc42), [0, 0, 0, 0]);
+const stallsSome = V.stallSites(valSites(wsc42), [3, 0, 4, 1]);
+const stallsSome2 = V.stallSites(valSites(wsc42), [3, 0, 4, 1]);
+check('no market without huts; 3+ huts gets stalls', stallsNone.length === 0 && stallsSome.length === 4, { stallsNone: stallsNone.length, stallsSome: stallsSome.length });
+check('same hut counts: identical stalls', JSON.stringify(stallsSome) === JSON.stringify(stallsSome2), {});
+const fieldTiles = [];
+for (let y = wsc42.y + 5; y < wsc42.y + 9; y++) for (let x = wsc42.x - 4; x < wsc42.x + 4; x++) fieldTiles.push({ x, y });
+const mills42a = V.windmillSites(w42, valSites(wsc42), [{ site: 0, tiles: fieldTiles }]);
+const mills42b = V.windmillSites(new W.World(42), valSites(wsc42), [{ site: 0, tiles: fieldTiles }]);
+check('same seed + same fields: identical windmill', JSON.stringify(mills42a) === JSON.stringify(mills42b), { mills: mills42a });
+check('a windmill stands on grass beside the fields', mills42a.length <= 1 && mills42a.every((m) => {
+  const t = w42.tileAt(m.x, m.y);
+  return t === 'grass' || t === 'dirt';
+}), { mills: mills42a });
+// Settlement tiers are pure age/population: day 1 a camp,
+// day 31 timber, day 91 a town.
+const ppTier = new P.People(42, stubWorld(42), 0, 0, true);
+check('site tiers: camp at day 1, timber at day 31, town at day 91', ppTier.siteTier(0, 1) === 0 && ppTier.siteTier(0, 31) === 1 && ppTier.siteTier(0, 91) === 2, {
+  t1: ppTier.siteTier(0, 1), t31: ppTier.siteTier(0, 31), t91: ppTier.siteTier(0, 91),
+});
+check('no scars before any building', ppTier.scarsIn(-100, -100, 100, 100).length === 0, {});
 
 const simFails = results.filter((r) => !r.ok).length;
 console.log(`\n${results.length - simFails}/${results.length} seed checks passed (incl. sim)`);

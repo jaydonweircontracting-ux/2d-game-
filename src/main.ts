@@ -79,6 +79,16 @@ import { Names } from './names';
 import type { Wind, SwayKind } from './wind';
 import { People } from './people';
 import type { PersonState } from './people';
+import {
+  shipRoutes,
+  shipAt,
+  bridgeSites,
+  pierSites,
+  windmillSites,
+  stallSites,
+  torchSites,
+} from './valdrin';
+import type { ShipRoute, Bridge } from './valdrin';
 import { Disasters, scheduleForDay, disasterWindDir } from './disasters';
 import type { DisasterEnv, DisasterKind, StormCell } from './disasters';
 
@@ -191,6 +201,45 @@ function makeDisasters(): Disasters {
   });
 }
 let disasters = makeDisasters();
+
+// — Valdrin V1 placements: ships, bridges, piers, windmills,
+// stalls and torches are pure functions of the world, the
+// sites and the huts/fields — recomputed only when that
+// input changes (a new hut, a new field, a new site), never
+// per frame. The cache key is the input, not the day: a ship
+// moves with the clock, but its route never moves. —
+interface ValdrinPlacements {
+  routes: ShipRoute[];
+  bridges: Bridge[];
+  piers: Array<{ x: number; y: number; dx: number; dy: number; len: number; site: number }>;
+  windmills: Array<{ x: number; y: number; site: number }>;
+  stalls: Array<{ x: number; y: number; site: number; awning: 'red' | 'blue' }>;
+  torches: Array<{ x: number; y: number; site: number }>;
+}
+let valdrinCache: { key: string; placements: ValdrinPlacements } | null = null;
+function valdrinPlacements(): ValdrinPlacements {
+  const sites = people.siteList();
+  const huts = people.hutsList();
+  const fields = people.farmSummary().fields;
+  const hutCounts = sites.map((_, i) => huts.filter((h) => h.site === i).length);
+  const key = [
+    world.seed,
+    sites.map((s) => `${s.x},${s.y}`).join(';'),
+    hutCounts.join(','),
+    fields.map((f) => `${f.site}:${f.tiles.length}`).join(';'),
+  ].join('|');
+  if (valdrinCache && valdrinCache.key === key) return valdrinCache.placements;
+  const placements: ValdrinPlacements = {
+    routes: shipRoutes(world, sites),
+    bridges: bridgeSites(world, sites),
+    piers: pierSites(world, sites),
+    windmills: windmillSites(world, sites, fields),
+    stalls: stallSites(sites, hutCounts),
+    torches: torchSites(sites),
+  };
+  valdrinCache = { key, placements };
+  return placements;
+}
 
 // — Zoom: 0.02x (the planet) to 5x (ground detail). The
 // world is drawn at TILE * zoom screen pixels per tile; the
@@ -513,6 +562,26 @@ interface DrawFigure {
   /** A stone-and-timber house (Milestone 6): drawn with the
    * stone-house sprite instead of the log hut. */
   sturdy: boolean;
+  /** Settlement tier of this hut's site (Valdrin V1): 0 hut,
+   * 1 timber house, 2 half-timbered town house. */
+  tier?: number;
+  /** A sailing ship (Valdrin V1): drawn from the ship sprite,
+   * facing its heading. */
+  ship?: { dirX: number; dirY: number } | null;
+  /** A bridge over a river (Valdrin V1): planks across the
+   * channel; a drawbridge has stone towers and a span that
+   * raises for ships. */
+  bridge?: { dx: number; dy: number; kind: 'wood' | 'drawbridge'; span: number } | null;
+  /** A pier reaching into the water (Valdrin V1): planks and
+   * posts, len tiles long in (dx, dy). */
+  pier?: { dx: number; dy: number; len: number } | null;
+  /** A windmill (Valdrin V1): stone tower, sails rotating
+   * with the wind. */
+  windmill?: boolean | null;
+  /** A market stall (Valdrin V1): striped awning over goods. */
+  stall?: { awning: 'red' | 'blue' } | null;
+  /** A torch post (Valdrin V1): flame flickers, glows at night. */
+  torch?: boolean | null;
   /** A volcano cone (disasters): drawn procedurally, smoking
    * while it is erupting. */
   volcano?: { erupting: boolean } | null;
@@ -1137,20 +1206,97 @@ function drawMain(): void {
     }
   }
 
-  // Water glints: pale dashes drifting with the animation clock.
+  // Water, Valdrin-level: drifting glints, foam lines along
+  // the shore, twinkling sparkle and a slow shore wash. The
+  // depth bands live in the baked ground (a smooth ramp);
+  // this live pass is the moving surface on top of it.
   gameCtx.fillStyle = 'rgba(255, 255, 255, 0.28)';
   for (const w of waterTiles) {
     const h = hash2(w.tx, w.ty, world.seed);
     const drift = ((animTime * 5 + h * 40) % 26 - 13) * zoom;
     gameCtx.fillRect(w.px + (4 + h * 12) * zoom + drift, w.py + (10 + h * 12) * zoom, 9 * zoom, 2 * zoom);
   }
+  // Sparkle: a few tiles each frame catch the light and
+  // blink — the twinkle is hash-gated by frame, so a sparkle
+  // appears, holds a beat, and is gone.
+  for (const w of waterTiles) {
+    const h = hash2(w.tx, w.ty, world.seed ^ 0x5a9);
+    const phase = (animTime * 1.4 + h * 7) % 3;
+    if (phase > 0.5) continue;
+    const a = 0.75 * (1 - phase / 0.5);
+    gameCtx.fillStyle = `rgba(255, 255, 255, ${a.toFixed(3)})`;
+    gameCtx.fillRect(w.px + (8 + h * 16) * zoom, w.py + (6 + h * 18) * zoom, 3 * zoom, 3 * zoom);
+  }
+  // Foam and shore wash: water beside land gets a foam line
+  // on its shore edge, pulsing with the wash, and a soft pale
+  // band that slides in and out over the shallows.
+  for (const w of waterTiles) {
+    const t = world.tileAt(w.tx, w.ty);
+    // Shore? Any land neighbour (not water/shallow).
+    let shore = false;
+    let shoreDx = 0;
+    let shoreDy = 0;
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
+      const nt = world.tileAt(w.tx + dx, w.ty + dy);
+      if (nt !== 'water' && nt !== 'shallow') {
+        shore = true;
+        shoreDx = dx;
+        shoreDy = dy;
+        break;
+      }
+    }
+    if (!shore) continue;
+    const h = hash2(w.tx, w.ty, world.seed ^ 0xf0a);
+    const wash = 0.5 + 0.5 * Math.sin(animTime * 0.9 + h * 9);
+    // Foam line on the shore edge.
+    gameCtx.fillStyle = `rgba(255, 255, 255, ${(0.25 + 0.45 * wash).toFixed(3)})`;
+    if (shoreDy !== 0) {
+      gameCtx.fillRect(w.px + 2 * zoom, w.py + (shoreDy > 0 ? s - 4 * zoom : 2 * zoom), s - 4 * zoom, 2 * zoom);
+    } else {
+      gameCtx.fillRect(w.px + (shoreDx > 0 ? s - 4 * zoom : 2 * zoom), w.py + 2 * zoom, 2 * zoom, s - 4 * zoom);
+    }
+    // Shore wash over the shallows: a pale band sliding in.
+    if (t === 'shallow') {
+      gameCtx.fillStyle = `rgba(255, 255, 255, ${(0.06 + 0.1 * wash).toFixed(3)})`;
+      gameCtx.fillRect(w.px + 2 * zoom, w.py + 2 * zoom, s - 4 * zoom, s - 4 * zoom);
+    }
+  }
 
   // Worn trails: dirt patches where people walk, drawn on the
   // ground before the plants (a path is ground, not a plant).
+  // A well-worn trail is cobbled: grey stones with eroded,
+  // ragged edges — grass pokes through where stones are
+  // missing (Valdrin V1, extending the trail-wear system).
   for (const tr of people.trailsIn(x0, y0, x1, y1)) {
     const a = 0.25 + tr.wear * 0.45;
     gameCtx.fillStyle = `rgba(138, 106, 68, ${a.toFixed(3)})`;
     gameCtx.fillRect(ox + tr.x * s + s * 0.08, oy + tr.y * s + s * 0.08, s * 0.84, s * 0.84);
+    if (tr.wear > 0.55) {
+      const bx = ox + tr.x * s;
+      const by = oy + tr.y * s;
+      const cell = s / 3;
+      for (let cy = 0; cy < 3; cy++) {
+        for (let cx = 0; cx < 3; cx++) {
+          // Eroded edges: edge stones sometimes missing, so
+          // the cobbles end ragged and grass shows through.
+          const edge = cx === 0 || cy === 0 || cx === 2 || cy === 2;
+          if (edge && hash2(tr.x * 3 + cx, tr.y * 3 + cy, world.seed ^ 0xc0b) < 0.35) continue;
+          const shade = 120 + Math.floor(hash2(tr.x * 3 + cx, tr.y * 3 + cy, world.seed ^ 0xc0c) * 40);
+          gameCtx.fillStyle = `rgba(${shade}, ${shade}, ${shade + 8}, ${a.toFixed(3)})`;
+          gameCtx.fillRect(bx + cx * cell + cell * 0.14, by + cy * cell + cell * 0.14, cell * 0.72, cell * 0.72);
+        }
+      }
+    }
+  }
+
+  // Ground scars (Valdrin V1): a building wears the grass
+  // under it to dirt as it stands, and the scar heals over
+  // five days once the building is gone. Drawn live like the
+  // trails — the baked ground never knows about buildings.
+  for (const sc of people.scarsIn(x0, y0, x1, y1)) {
+    const a = 0.55 * sc.strength;
+    gameCtx.fillStyle = `rgba(122, 94, 58, ${a.toFixed(3)})`;
+    gameCtx.fillRect(ox + sc.x * s + s * 0.05, oy + sc.y * s + s * 0.05, s * 0.9, s * 0.9);
   }
 
   // Tilled fields: dark brown soil with furrows, drawn on the
@@ -1195,7 +1341,7 @@ function drawMain(): void {
   if (people.enabled) {
     for (const h of people.hutsList()) {
       if (h.x < x0 || h.x > x1 || h.y < y0 || h.y > y1) continue;
-      figures.push({ baseX: ox + (h.x + 0.5) * s, baseY: oy + (h.y + 1) * s, hut: true, granary: false, flip: h.flip, person: null, fire: null, furnace: null, sturdy: !!h.sturdy, shadowRx: 14 });
+      figures.push({ baseX: ox + (h.x + 0.5) * s, baseY: oy + (h.y + 1) * s, hut: true, granary: false, flip: h.flip, person: null, fire: null, furnace: null, sturdy: !!h.sturdy, tier: h.tier, shadowRx: 14 });
     }
     // Granaries: the settlement's food store, golden-roofed.
     for (const g of people.farmSummary().granaries) {
@@ -1224,6 +1370,51 @@ function drawMain(): void {
     if (v.x < x0 || v.x > x1 || v.y < y0 || v.y > y1) continue;
     const erupting = disasters.eruptionsNow(day).some((e) => e.x === v.x && e.y === v.y);
     figures.push({ baseX: ox + (v.x + 0.5) * s, baseY: oy + (v.y + 1) * s, hut: false, granary: false, flip: false, person: null, fire: null, furnace: null, sturdy: false, volcano: { erupting }, shadowRx: 16 });
+  }
+
+  // Valdrin V1 structures, in the same y-sorted pass. Ships,
+  // bridges and piers are world features — they draw even
+  // when people are paused. Windmills, stalls and torches
+  // belong to settlements, so they follow the people flag.
+  {
+    const vp = valdrinPlacements();
+    for (const route of vp.routes) {
+      const pos = shipAt(route, day, minutesOfDay);
+      if (pos.x < x0 - 1 || pos.x > x1 + 1 || pos.y < y0 - 1 || pos.y > y1 + 1) continue;
+      figures.push({ baseX: ox + (pos.x + 0.5) * s, baseY: oy + (pos.y + 1) * s, hut: false, granary: false, flip: false, person: null, fire: null, furnace: null, sturdy: false, ship: { dirX: pos.dirX, dirY: pos.dirY }, shadowRx: 10 });
+    }
+    for (const b of vp.bridges) {
+      if (b.x < x0 || b.x > x1 || b.y < y0 || b.y > y1) continue;
+      // A drawbridge raises its span when a ship is near, so
+      // the ship can pass under it — otherwise it lies flat.
+      let span = 0;
+      if (b.kind === 'drawbridge') {
+        const near = vp.routes.some((r) => {
+          const p = shipAt(r, day, minutesOfDay);
+          return Math.max(Math.abs(p.x - b.x), Math.abs(p.y - b.y)) <= 8;
+        });
+        span = near ? 1 : 0;
+      }
+      figures.push({ baseX: ox + (b.x + 0.5) * s, baseY: oy + (b.y + 1) * s, hut: false, granary: false, flip: false, person: null, fire: null, furnace: null, sturdy: false, bridge: { dx: b.dx, dy: b.dy, kind: b.kind, span }, shadowRx: 8 });
+    }
+    for (const p of vp.piers) {
+      if (p.x < x0 || p.x > x1 || p.y < y0 || p.y > y1) continue;
+      figures.push({ baseX: ox + (p.x + 0.5) * s, baseY: oy + (p.y + 1) * s, hut: false, granary: false, flip: false, person: null, fire: null, furnace: null, sturdy: false, pier: { dx: p.dx, dy: p.dy, len: p.len }, shadowRx: 6 });
+    }
+    if (people.enabled) {
+      for (const w of vp.windmills) {
+        if (w.x < x0 || w.x > x1 || w.y < y0 || w.y > y1) continue;
+        figures.push({ baseX: ox + (w.x + 0.5) * s, baseY: oy + (w.y + 1) * s, hut: false, granary: false, flip: false, person: null, fire: null, furnace: null, sturdy: false, windmill: true, shadowRx: 12 });
+      }
+      for (const st of vp.stalls) {
+        if (st.x < x0 || st.x > x1 || st.y < y0 || st.y > y1) continue;
+        figures.push({ baseX: ox + (st.x + 0.5) * s, baseY: oy + (st.y + 1) * s, hut: false, granary: false, flip: false, person: null, fire: null, furnace: null, sturdy: false, stall: { awning: st.awning }, shadowRx: 8 });
+      }
+      for (const t of vp.torches) {
+        if (t.x < x0 || t.x > x1 || t.y < y0 || t.y > y1) continue;
+        figures.push({ baseX: ox + (t.x + 0.5) * s, baseY: oy + (t.y + 1) * s, hut: false, granary: false, flip: false, person: null, fire: null, furnace: null, sturdy: false, torch: true, shadowRx: 0 });
+      }
+    }
   }
 
   // Shadows first (they lie on the ground), then sprites
@@ -1300,7 +1491,19 @@ function drawMain(): void {
       return;
     }
     if (f.hut) {
-      const sp = f.sturdy ? sprites.stoneHouse : sprites.hut;
+      // Settlement growth in looks (Valdrin V1): a hut grows
+      // into a timber house when its settlement is
+      // established, and into a half-timbered town house when
+      // it is a town. The roof colour is fixed per hut by
+      // hash, so a town reads as varied roofs.
+      let sp = f.sturdy ? sprites.stoneHouse : sprites.hut;
+      if (f.tier === 2) {
+        const tx = Math.round((f.baseX - ox) / s - 0.5);
+        const ty = Math.round((f.baseY - oy) / s - 1);
+        sp = sprites.townHouse[Math.floor(hash2(tx, ty, world.seed ^ 0x70) * 4) % 4];
+      } else if (f.tier === 1) {
+        sp = sprites.timberHouse;
+      }
       if (f.flip) {
         // Mirror around the hut's centre: the chimney and
         // lit window swap sides, so flipped huts read as
@@ -1315,6 +1518,167 @@ function drawMain(): void {
       }
       return;
     }
+    if (f.ship) {
+      // A sailing ship, mirrored when it sails west.
+      const sp = sprites.ship;
+      if (f.ship.dirX < 0) {
+        gameCtx.save();
+        gameCtx.translate(2 * f.baseX, 0);
+        gameCtx.scale(-1, 1);
+        gameCtx.drawImage(sp.c, f.baseX - sp.ax * zoom, f.baseY - sp.ay * zoom, sp.w * zoom, sp.h * zoom);
+        gameCtx.restore();
+      } else {
+        gameCtx.drawImage(sp.c, f.baseX - sp.ax * zoom, f.baseY - sp.ay * zoom, sp.w * zoom, sp.h * zoom);
+      }
+      return;
+    }
+    if (f.bridge) {
+      // A bridge across the river: planks along the span,
+      // rails on the sides, posts at the ends. A drawbridge
+      // adds two stone towers, and its span raises for ships.
+      const b = f.bridge;
+      const ang = Math.atan2(b.dy, b.dx);
+      const half = 1.15 * s;
+      gameCtx.save();
+      gameCtx.translate(f.baseX, f.baseY);
+      gameCtx.rotate(ang);
+      // Deck planks.
+      gameCtx.fillStyle = '#6b4a2b';
+      gameCtx.fillRect(-half, -0.26 * s, half * 2, 0.52 * s);
+      gameCtx.fillStyle = '#8a6a44';
+      for (let i = -4; i <= 4; i++) {
+        gameCtx.fillRect(i * half / 4 - 1 * zoom, -0.26 * s, 2 * zoom, 0.52 * s);
+      }
+      // Rails.
+      gameCtx.fillStyle = '#3a2a18';
+      gameCtx.fillRect(-half, -0.32 * s, half * 2, 2 * zoom);
+      gameCtx.fillRect(-half, 0.32 * s - 2 * zoom, half * 2, 2 * zoom);
+      if (b.kind === 'drawbridge') {
+        // Stone towers at the banks.
+        gameCtx.fillStyle = '#8d8d94';
+        gameCtx.fillRect(-half - 0.14 * s, -0.42 * s, 0.28 * s, 0.84 * s);
+        gameCtx.fillRect(half - 0.14 * s, -0.42 * s, 0.28 * s, 0.84 * s);
+        gameCtx.fillStyle = '#6e6e75';
+        gameCtx.fillRect(-half - 0.14 * s, -0.42 * s, 0.28 * s, 0.14 * s);
+        gameCtx.fillRect(half - 0.14 * s, -0.42 * s, 0.28 * s, 0.14 * s);
+        if (b.span > 0) {
+          // Raised span: the deck lifts from the near tower,
+          // so a ship can pass under it.
+          gameCtx.save();
+          gameCtx.translate(-half, 0);
+          gameCtx.rotate(-1.1);
+          gameCtx.fillStyle = '#6b4a2b';
+          gameCtx.fillRect(0, -0.13 * s, half * 1.6, 0.26 * s);
+          gameCtx.restore();
+        }
+      }
+      gameCtx.restore();
+      return;
+    }
+    if (f.pier) {
+      // A pier: planks reaching into the water, posts at
+      // intervals, a mooring post at the end.
+      const p = f.pier;
+      const ang = Math.atan2(p.dy, p.dx);
+      const len = p.len * s;
+      gameCtx.save();
+      gameCtx.translate(f.baseX, f.baseY);
+      gameCtx.rotate(ang);
+      gameCtx.fillStyle = '#6b4a2b';
+      gameCtx.fillRect(-0.2 * s, -0.22 * s, len + 0.4 * s, 0.44 * s);
+      gameCtx.fillStyle = '#8a6a44';
+      for (let i = 0; i <= p.len * 2; i++) {
+        gameCtx.fillRect(-0.2 * s + (i * len) / (p.len * 2), -0.22 * s, 2 * zoom, 0.44 * s);
+      }
+      gameCtx.fillStyle = '#3a2a18';
+      for (let i = 1; i <= p.len; i++) {
+        gameCtx.fillRect(-0.2 * s + i * s - 1 * zoom, -0.3 * s, 2 * zoom, 0.16 * s);
+        gameCtx.fillRect(-0.2 * s + i * s - 1 * zoom, 0.14 * s, 2 * zoom, 0.16 * s);
+      }
+      gameCtx.fillRect(len + 0.1 * s, -0.3 * s, 2 * zoom, 0.6 * s);
+      gameCtx.restore();
+      return;
+    }
+    if (f.windmill) {
+      // A windmill: tapered stone tower, thatched cap, four
+      // sails turning with the wind.
+      const hubX = f.baseX;
+      const hubY = f.baseY - 1.5 * s;
+      // Tower.
+      gameCtx.fillStyle = '#8d8d94';
+      gameCtx.beginPath();
+      gameCtx.moveTo(f.baseX - 0.34 * s, f.baseY);
+      gameCtx.lineTo(f.baseX - 0.2 * s, f.baseY - 1.35 * s);
+      gameCtx.lineTo(f.baseX + 0.2 * s, f.baseY - 1.35 * s);
+      gameCtx.lineTo(f.baseX + 0.34 * s, f.baseY);
+      gameCtx.closePath();
+      gameCtx.fill();
+      gameCtx.fillStyle = 'rgba(0, 0, 0, 0.18)';
+      gameCtx.beginPath();
+      gameCtx.moveTo(f.baseX + 0.1 * s, f.baseY - 1.35 * s);
+      gameCtx.lineTo(f.baseX + 0.2 * s, f.baseY - 1.35 * s);
+      gameCtx.lineTo(f.baseX + 0.34 * s, f.baseY);
+      gameCtx.lineTo(f.baseX + 0.1 * s, f.baseY);
+      gameCtx.closePath();
+      gameCtx.fill();
+      // Thatched cap.
+      gameCtx.fillStyle = '#a8823a';
+      gameCtx.beginPath();
+      gameCtx.moveTo(f.baseX - 0.26 * s, f.baseY - 1.35 * s);
+      gameCtx.lineTo(f.baseX, f.baseY - 1.62 * s);
+      gameCtx.lineTo(f.baseX + 0.26 * s, f.baseY - 1.35 * s);
+      gameCtx.closePath();
+      gameCtx.fill();
+      // Sails: four blades, turning slowly with the wind.
+      const sailAng = animTime * 0.55 + f.baseX * 0.01;
+      for (let i = 0; i < 4; i++) {
+        const a = sailAng + (i * Math.PI) / 2;
+        const ex = hubX + Math.cos(a) * 0.95 * s;
+        const ey = hubY + Math.sin(a) * 0.95 * s;
+        gameCtx.strokeStyle = '#3a2a18';
+        gameCtx.lineWidth = Math.max(1, 2 * zoom);
+        gameCtx.beginPath();
+        gameCtx.moveTo(hubX, hubY);
+        gameCtx.lineTo(ex, ey);
+        gameCtx.stroke();
+        // Sail cloth: a pale blade beside the spar.
+        const px2 = Math.cos(a + Math.PI / 2);
+        const py2 = Math.sin(a + Math.PI / 2);
+        gameCtx.fillStyle = '#e8dcc0';
+        gameCtx.beginPath();
+        gameCtx.moveTo(hubX + px2 * 0.08 * s, hubY + py2 * 0.08 * s);
+        gameCtx.lineTo(ex + px2 * 0.08 * s, ey + py2 * 0.08 * s);
+        gameCtx.lineTo(ex - px2 * 0.08 * s, ey - py2 * 0.08 * s);
+        gameCtx.lineTo(hubX - px2 * 0.08 * s, hubY - py2 * 0.08 * s);
+        gameCtx.closePath();
+        gameCtx.fill();
+      }
+      gameCtx.fillStyle = '#3a2a18';
+      gameCtx.beginPath();
+      gameCtx.arc(hubX, hubY, Math.max(2, 3 * zoom), 0, Math.PI * 2);
+      gameCtx.fill();
+      return;
+    }
+    if (f.stall) {
+      const sp = sprites.stall[f.stall.awning === 'blue' ? 1 : 0];
+      gameCtx.drawImage(sp.c, f.baseX - sp.ax * zoom, f.baseY - sp.ay * zoom, sp.w * zoom, sp.h * zoom);
+      return;
+    }
+    if (f.torch) {
+      // A torch post: dark post, flickering flame.
+      const fl = 1 + 0.18 * Math.sin(animTime * 7 + f.baseX * 0.7);
+      gameCtx.fillStyle = '#3a2a18';
+      gameCtx.fillRect(f.baseX - 1 * zoom, f.baseY - 0.55 * s, 2 * zoom, 0.55 * s);
+      gameCtx.fillStyle = '#ff8c1a';
+      gameCtx.beginPath();
+      gameCtx.ellipse(f.baseX, f.baseY - 0.62 * s, 3.5 * zoom * fl, 6 * zoom * fl, 0, 0, Math.PI * 2);
+      gameCtx.fill();
+      gameCtx.fillStyle = '#ffd97a';
+      gameCtx.beginPath();
+      gameCtx.ellipse(f.baseX, f.baseY - 0.6 * s, 1.8 * zoom * fl, 3 * zoom * fl, 0, 0, Math.PI * 2);
+      gameCtx.fill();
+      return;
+    }
     if (f.person) drawPersonFigure(f.baseX, f.baseY, f.person, zoom);
     if (f.fire) drawFireFigure(f.baseX, f.baseY, f.fire, zoom);
     if (f.furnace) drawFurnaceFigure(f.baseX, f.baseY, f.furnace, zoom);
@@ -1325,7 +1689,16 @@ function drawMain(): void {
     const h = p.sprite.h * p.scale * zoom;
     const sway = swayAt(world.seed, p.tx, p.ty, animTime, wind, p.kind, p.stage);
     if (sway.dx === 0 && sway.dy === 0 && sway.lean === 0) {
-      gameCtx.drawImage(p.sprite.c, p.baseX - p.sprite.ax * p.scale * zoom, p.baseY - p.sprite.ay * p.scale * zoom, w, h);
+      if (p.kind === 'crop') {
+        // Crop rows (Valdrin V1): three tufts across the tile,
+        // so a field reads as planted rows growing through
+        // the season — not one centred clump.
+        for (const off of [-0.28, 0, 0.28]) {
+          gameCtx.drawImage(p.sprite.c, p.baseX + off * s - p.sprite.ax * p.scale * zoom * 0.8, p.baseY - p.sprite.ay * p.scale * zoom * 0.8, w * 0.8, h * 0.8);
+        }
+      } else {
+        gameCtx.drawImage(p.sprite.c, p.baseX - p.sprite.ax * p.scale * zoom, p.baseY - p.sprite.ay * p.scale * zoom, w, h);
+      }
       continue;
     }
     gameCtx.save();
@@ -1334,7 +1707,13 @@ function drawMain(): void {
     // sprite hangs above the base (y < 0), so a negative lean
     // shifts the canopy +x — swayAt signs lean for that.
     gameCtx.transform(1, 0, sway.lean, 1, sway.dx * zoom, sway.dy * zoom);
-    gameCtx.drawImage(p.sprite.c, -p.sprite.ax * p.scale * zoom, -p.sprite.ay * p.scale * zoom, w, h);
+    if (p.kind === 'crop') {
+      for (const off of [-0.28, 0, 0.28]) {
+        gameCtx.drawImage(p.sprite.c, off * s - p.sprite.ax * p.scale * zoom * 0.8, -p.sprite.ay * p.scale * zoom * 0.8, w * 0.8, h * 0.8);
+      }
+    } else {
+      gameCtx.drawImage(p.sprite.c, -p.sprite.ax * p.scale * zoom, -p.sprite.ay * p.scale * zoom, w, h);
+    }
     gameCtx.restore();
   }
   while (fi < figures.length) drawFigure(figures[fi++]);
@@ -1345,6 +1724,51 @@ function drawMain(): void {
     gameCtx.fillRect(d.x - 2 * zoom, d.y - 1 * zoom, 3 * zoom, 3 * zoom);
     gameCtx.fillRect(d.x + 2 * zoom, d.y + 2 * zoom, 3 * zoom, 3 * zoom);
     gameCtx.fillRect(d.x - 4 * zoom, d.y + 3 * zoom, 2 * zoom, 2 * zoom);
+  }
+
+  // Bunting (Valdrin V1): strings of little flags between
+  // neighbouring houses at a settlement, sagging between
+  // the roofs — a town celebrating, or just a market day.
+  // One string per pair, drawn from the lower hut id.
+  if (people.enabled) {
+    const FLAG_COLS = ['#a83c2a', '#3a5a7a', '#d8b25e', '#5d8a4a'];
+    const nearHuts = people.hutsList().filter((h) => h.x >= x0 && h.x <= x1 && h.y >= y0 && h.y <= y1);
+    for (const h of nearHuts) {
+      let best: { x: number; y: number; id: number } | null = null;
+      let bestD = Infinity;
+      for (const o of nearHuts) {
+        if (o.id === h.id) continue;
+        const d = Math.hypot(o.x - h.x, o.y - h.y);
+        if (d < bestD && d <= 8 && d >= 2) {
+          best = o;
+          bestD = d;
+        }
+      }
+      if (!best || best.id < h.id) continue;
+      const ax = ox + (h.x + 0.5) * s;
+      const ay = oy + (h.y + 1) * s - 1.05 * s;
+      const bx = ox + (best.x + 0.5) * s;
+      const by = oy + (best.y + 1) * s - 1.05 * s;
+      const sag = 0.3 * s;
+      gameCtx.strokeStyle = 'rgba(40, 30, 20, 0.7)';
+      gameCtx.lineWidth = Math.max(1, zoom);
+      gameCtx.beginPath();
+      gameCtx.moveTo(ax, ay);
+      gameCtx.quadraticCurveTo((ax + bx) / 2, (ay + by) / 2 + sag, bx, by);
+      gameCtx.stroke();
+      for (let i = 0; i < 5; i++) {
+        const t = 0.15 + i * 0.175;
+        const qx = (1 - t) * (1 - t) * ax + 2 * (1 - t) * t * ((ax + bx) / 2) + t * t * bx;
+        const qy = (1 - t) * (1 - t) * ay + 2 * (1 - t) * t * ((ay + by) / 2 + sag) + t * t * by;
+        gameCtx.fillStyle = FLAG_COLS[(h.id + i) % FLAG_COLS.length];
+        gameCtx.beginPath();
+        gameCtx.moveTo(qx - 2.5 * zoom, qy);
+        gameCtx.lineTo(qx + 2.5 * zoom, qy);
+        gameCtx.lineTo(qx, qy + 5 * zoom);
+        gameCtx.closePath();
+        gameCtx.fill();
+      }
+    }
   }
 
   // Disaster weather over the ground: rain streaks, tornado
@@ -1425,6 +1849,33 @@ function drawMain(): void {
       g.addColorStop(1, 'rgba(255, 110, 20, 0)');
       gameCtx.fillStyle = g;
       gameCtx.fillRect(fx - R, fy - R, R * 2, R * 2);
+    }
+    // Lit windows and torches (Valdrin V1 + Riteborn art
+    // direction): at night every house window and torch post
+    // throws a small warm pool — a town that glows after
+    // dark, not just a dark map with fires.
+    const vp = valdrinPlacements();
+    for (const h of people.hutsList()) {
+      const hx = ox + (h.x + 0.5) * s;
+      const hy = oy + (h.y + 1) * s - 0.55 * s;
+      if (hx < -200 || hx > viewW + 200 || hy < -200 || hy > viewH + 200) continue;
+      const R = 1.6 * s;
+      const g = gameCtx.createRadialGradient(hx, hy, 0, hx, hy, R);
+      g.addColorStop(0, `rgba(255, 200, 110, ${(0.22 * night).toFixed(3)})`);
+      g.addColorStop(1, 'rgba(255, 180, 80, 0)');
+      gameCtx.fillStyle = g;
+      gameCtx.fillRect(hx - R, hy - R, R * 2, R * 2);
+    }
+    for (const t of vp.torches) {
+      const tx = ox + (t.x + 0.5) * s;
+      const ty = oy + (t.y + 1) * s - 0.62 * s;
+      if (tx < -200 || tx > viewW + 200 || ty < -200 || ty > viewH + 200) continue;
+      const R = 2.2 * s;
+      const g = gameCtx.createRadialGradient(tx, ty, 0, tx, ty, R);
+      g.addColorStop(0, `rgba(255, 160, 50, ${(0.3 * night).toFixed(3)})`);
+      g.addColorStop(1, 'rgba(255, 140, 30, 0)');
+      gameCtx.fillStyle = g;
+      gameCtx.fillRect(tx - R, ty - R, R * 2, R * 2);
     }
     gameCtx.restore();
   }
@@ -2168,6 +2619,67 @@ function globeKey(cx: number, cy: number): string {
   return `${world.seed}:${season}:${Math.round(cx)}:${Math.round(cy)}`;
 }
 
+/** Paint one row of a globe bake into an ImageData buffer.
+ * Shared by the map panel's synchronous renderGlobe and the
+ * planet view's budgeted bake job, so both paint the same
+ * pixels. */
+function paintGlobeRow(d: Uint8ClampedArray, S: number, py: number, cx: number, cy: number): void {
+  const R = S / 2 - 4;
+  const cc = S / 2;
+  for (let px = 0; px < S; px++) {
+    const dx = px - cc;
+    const dy = py - cc;
+    const i = (py * S + px) * 4;
+    const r2 = dx * dx + dy * dy;
+    if (r2 > R * R) {
+      // Starfield on black, deterministic per seed: three
+      // brightness tiers (a few bright, more mid, many dim)
+      // instead of one flat white — the same sky as the
+      // planet view, baked into the globe.
+      const h = hash2(px, py, world.seed ^ 0x57a2);
+      if (h > 0.9985) {
+        d[i] = 255; d[i + 1] = 255; d[i + 2] = 255; d[i + 3] = 255;
+      } else if (h > 0.992) {
+        d[i] = 215; d[i + 1] = 222; d[i + 2] = 255; d[i + 3] = 255;
+      } else if (h > 0.978) {
+        d[i] = 140; d[i + 1] = 152; d[i + 2] = 190; d[i + 3] = 255;
+      } else {
+        d[i] = 4; d[i + 1] = 6; d[i + 2] = 14; d[i + 3] = 255;
+      }
+      continue;
+    }
+    // Orthographic projection: longitude/latitude of this point
+    // on the visible face, mapped onto the world around the centre.
+    const nz = Math.sqrt(1 - r2 / (R * R)); // 1 centre, 0 limb
+    const lon = Math.atan2(dx, Math.sqrt(R * R - r2)); // -PI/2..PI/2
+    const lat = -Math.asin(dy / R); // north up
+    const wx = Math.floor(cx + (lon / (Math.PI / 2)) * GLOBE_HALF);
+    const wy = Math.floor(cy + (lat / (Math.PI / 2)) * GLOBE_HALF);
+    const t = world.tileAt(wx, wy);
+    let [r, gg, b] = flatRgb(t, wx, wy);
+    // Dark navy ocean, like the reference globe.
+    if (t === 'water' || t === 'shallow') {
+      r *= 0.62; gg *= 0.62; b *= 0.62;
+    }
+    // Limb shading: depth at the edge of the sphere.
+    const shadeF = 0.55 + 0.45 * nz;
+    r *= shadeF; gg *= shadeF; b *= shadeF;
+    // White polar caps, blended AFTER the limb shading so
+    // the cap stays bright white at the top of the sphere
+    // instead of being darkened grey at the limb.
+    const cap = Math.abs(lat) > 1.13 ? Math.min(1, (Math.abs(lat) - 1.13) / 0.12) : 0;
+    if (cap > 0) {
+      r += (238 - r) * cap;
+      gg += (242 - gg) * cap;
+      b += (245 - b) * cap;
+    }
+    d[i] = Math.round(r);
+    d[i + 1] = Math.round(gg);
+    d[i + 2] = Math.round(b);
+    d[i + 3] = 255;
+  }
+}
+
 /** Render the planet once into an offscreen canvas, centred
  * on the given world tile. */
 function renderGlobe(cx: number, cy: number): HTMLCanvasElement {
@@ -2177,63 +2689,7 @@ function renderGlobe(cx: number, cy: number): HTMLCanvasElement {
   cv.height = S;
   const g = cv.getContext('2d')!;
   const img = g.createImageData(S, S);
-  const d = img.data;
-  const R = S / 2 - 4;
-  const cc = S / 2;
-  for (let py = 0; py < S; py++) {
-    for (let px = 0; px < S; px++) {
-      const dx = px - cc;
-      const dy = py - cc;
-      const i = (py * S + px) * 4;
-      const r2 = dx * dx + dy * dy;
-      if (r2 > R * R) {
-        // Starfield on black, deterministic per seed: three
-        // brightness tiers (a few bright, more mid, many dim)
-        // instead of one flat white — the same sky as the
-        // planet view, baked into the globe.
-        const h = hash2(px, py, world.seed ^ 0x57a2);
-        if (h > 0.9985) {
-          d[i] = 255; d[i + 1] = 255; d[i + 2] = 255; d[i + 3] = 255;
-        } else if (h > 0.992) {
-          d[i] = 215; d[i + 1] = 222; d[i + 2] = 255; d[i + 3] = 255;
-        } else if (h > 0.978) {
-          d[i] = 140; d[i + 1] = 152; d[i + 2] = 190; d[i + 3] = 255;
-        } else {
-          d[i] = 4; d[i + 1] = 6; d[i + 2] = 14; d[i + 3] = 255;
-        }
-        continue;
-      }
-      // Orthographic projection: longitude/latitude of this point
-      // on the visible face, mapped onto the world around the centre.
-      const nz = Math.sqrt(1 - r2 / (R * R)); // 1 centre, 0 limb
-      const lon = Math.atan2(dx, Math.sqrt(R * R - r2)); // -PI/2..PI/2
-      const lat = -Math.asin(dy / R); // north up
-      const wx = Math.floor(cx + (lon / (Math.PI / 2)) * GLOBE_HALF);
-      const wy = Math.floor(cy + (lat / (Math.PI / 2)) * GLOBE_HALF);
-      const t = world.tileAt(wx, wy);
-      let [r, gg, b] = flatRgb(t, wx, wy);
-      // Dark navy ocean, like the reference globe.
-      if (t === 'water' || t === 'shallow') {
-        r *= 0.62; gg *= 0.62; b *= 0.62;
-      }
-      // Limb shading: depth at the edge of the sphere.
-      const shadeF = 0.55 + 0.45 * nz;
-      r *= shadeF; gg *= shadeF; b *= shadeF;
-      // White polar caps, blended AFTER the limb shading so
-      // the cap stays bright white at the top of the sphere
-      // instead of being darkened grey at the limb.
-      const cap = Math.abs(lat) > 1.13 ? Math.min(1, (Math.abs(lat) - 1.13) / 0.12) : 0;
-      if (cap > 0) {
-        r += (238 - r) * cap;
-        gg += (242 - gg) * cap;
-        b += (245 - b) * cap;
-      }
-      d[i] = Math.round(r);
-      d[i + 1] = Math.round(gg);
-      d[i + 2] = Math.round(b);
-      d[i + 3] = 255;
-    }
-  }
+  for (let py = 0; py < S; py++) paintGlobeRow(img.data, S, py, cx, cy);
   g.putImageData(img, 0, 0);
   return cv;
 }
@@ -2363,6 +2819,69 @@ let planetBakeAt = 0;
 const PLANET_BAKE_MS = 90;
 const PLANET_MAX_RESIDUAL = 12;
 
+/** A globe bake in progress: the 220x220 surface is painted
+ * row by row, a few ms per frame, so scrolling the globe
+ * never blocks the main thread. A full synchronous bake cost
+ * 2.6-3.4s at a fresh centre (measured 2026-12-05) — a freeze
+ * that reads as a white/dead globe on the phone, where the
+ * tab can be killed for unresponsiveness mid-scroll. While a
+ * bake runs, the previous surface keeps drawing, translated
+ * by the residual, exactly as the old throttle did. */
+const GLOBE_S = 220;
+interface GlobeBakeJob {
+  cx: number;
+  cy: number;
+  key: string;
+  canvas: HTMLCanvasElement;
+  g: CanvasRenderingContext2D;
+  img: ImageData;
+  nextRow: number;
+}
+let planetBakeJob: GlobeBakeJob | null = null;
+/** Max ms a bake may spend in one frame. */
+const PLANET_BAKE_BUDGET_MS = 12;
+
+function startPlanetBake(cx: number, cy: number): GlobeBakeJob {
+  const cv = document.createElement('canvas');
+  cv.width = GLOBE_S;
+  cv.height = GLOBE_S;
+  const g = cv.getContext('2d')!;
+  const job: GlobeBakeJob = {
+    cx,
+    cy,
+    key: globeKey(cx, cy),
+    canvas: cv,
+    g,
+    img: g.createImageData(GLOBE_S, GLOBE_S),
+    nextRow: 0,
+  };
+  planetBakeJob = job;
+  return job;
+}
+
+/** Paint rows of the bake job until the frame budget is spent.
+ * Returns true when the surface is complete and installed as
+ * the planet cache. */
+function stepPlanetBake(job: GlobeBakeJob): boolean {
+  const t0 = performance.now();
+  while (job.nextRow < GLOBE_S) {
+    paintGlobeRow(job.img.data, GLOBE_S, job.nextRow, job.cx, job.cy);
+    job.nextRow++;
+    // Checked after EVERY row: one row can cost ~13ms over
+    // fresh territory (chunk generation), so a coarser check
+    // would still blow the frame budget.
+    if (performance.now() - t0 >= PLANET_BAKE_BUDGET_MS) break;
+  }
+  if (job.nextRow >= GLOBE_S) {
+    job.g.putImageData(job.img, 0, 0);
+    planetCache = { key: job.key, canvas: job.canvas };
+    planetBaked = { x: job.cx, y: job.cy };
+    if (planetBakeJob === job) planetBakeJob = null;
+    return true;
+  }
+  return false;
+}
+
 /** Inertia after a flick on the planet, tiles per second. */
 let planetVel = { x: 0, y: 0 };
 
@@ -2403,25 +2922,43 @@ function drawPlanet(): void {
   const bc = planetBakeCentre();
   const key = globeKey(bc.x, bc.y);
   const residual = Math.max(Math.abs(camera.x - planetBaked.x), Math.abs(camera.y - planetBaked.y));
-  // A bake over new territory generates chunks and can take
-  // hundreds of ms — during an active drag it would stall
-  // the pointer, so drags throttle bakes harder (400ms) and
-  // let the surface slide further (24 tiles) before forcing
-  // one; the translation below keeps the motion continuous
-  // and the bake catches up when the drag slows or ends.
+  // A bake over new territory generates chunks and used to take
+  // seconds — during an active drag it would stall the pointer,
+  // so drags throttle bake STARTS harder (400ms) and let the
+  // surface slide further (24 tiles) before forcing one; the
+  // translation below keeps the motion continuous and the bake
+  // catches up when the drag slows or ends. The bake itself is
+  // budgeted a few ms per frame (stepPlanetBake), so it can
+  // never freeze the game mid-scroll the way the old
+  // synchronous bake did.
   const bakeMs = dragging ? 400 : PLANET_BAKE_MS;
   const residCap = dragging ? 24 : PLANET_MAX_RESIDUAL;
-  let cv: HTMLCanvasElement;
-  if (planetCache && planetCache.key === key) {
-    cv = planetCache.canvas;
+  // The finished surface for this centre, if one exists.
+  let cv: HTMLCanvasElement | null = planetCache && planetCache.key === key ? planetCache.canvas : null;
+  if (cv) {
     planetBaked = bc;
-  } else if (planetCache && performance.now() - planetBakeAt < bakeMs && residual <= residCap) {
-    cv = planetCache.canvas; // stale globe while dragging — the translation below keeps it continuous
+    planetBakeJob = null;
   } else {
-    planetBakeAt = performance.now();
-    cv = globeCanvas(bc.x, bc.y);
-    planetCache = { key, canvas: cv };
-    planetBaked = bc;
+    // A bake for an older centre is superseded: drop it.
+    if (planetBakeJob && planetBakeJob.key !== key) planetBakeJob = null;
+    if (!planetBakeJob) {
+      const throttleOk = !planetCache || performance.now() - planetBakeAt >= bakeMs || residual > residCap;
+      if (throttleOk) {
+        planetBakeAt = performance.now();
+        startPlanetBake(bc.x, bc.y);
+      }
+    }
+    if (planetBakeJob) stepPlanetBake(planetBakeJob);
+    if (planetCache && planetCache.key === key) {
+      cv = planetCache.canvas;
+      planetBaked = bc;
+    }
+    // No finished surface yet (first planet view, or a bake
+    // still running): fall back to the stale surface, which the
+    // translation below keeps glued to the camera — or nothing
+    // at all, and the disc area shows starfield until the bake
+    // lands a few frames later.
+    if (!cv) cv = planetCache?.canvas ?? null;
   }
   const D = (zoom / PLANET_ZOOM) * viewH;
   // Screen px per tile at the disc centre (orthographic
@@ -2435,13 +2972,17 @@ function drawPlanet(): void {
   planetResidual = { x: ox, y: oy };
   const R = (D / 2) * (106 / 110);
   // The disc stays centred; only the surface inside it slides.
-  gameCtx.save();
-  gameCtx.beginPath();
-  gameCtx.arc(viewW / 2, viewH / 2, R, 0, Math.PI * 2);
-  gameCtx.clip();
-  gameCtx.imageSmoothingEnabled = true;
-  gameCtx.drawImage(cv, viewW / 2 - D / 2 + ox, viewH / 2 - D / 2 + oy, D, D);
-  gameCtx.restore();
+  // No finished surface yet: the disc area shows starfield
+  // until the budgeted bake lands a few frames later.
+  if (cv) {
+    gameCtx.save();
+    gameCtx.beginPath();
+    gameCtx.arc(viewW / 2, viewH / 2, R, 0, Math.PI * 2);
+    gameCtx.clip();
+    gameCtx.imageSmoothingEnabled = true;
+    gameCtx.drawImage(cv, viewW / 2 - D / 2 + ox, viewH / 2 - D / 2 + oy, D, D);
+    gameCtx.restore();
+  }
   // Night dims the planet, same as the land.
   const mapDark = (1 - lightLevel(minutesOfDay)) * 0.55;
   if (mapDark > 0.01) {
@@ -2703,7 +3244,21 @@ let lastPlaceChunk = '';
 // a setSeed), so the footer gains its chunk name without
 // waiting for the camera to move.
 let lastNamesReady = false;
+/** One frame of the game. The rAF re-schedule lives in a
+ * finally so a single throw can never kill the loop for
+ * good: before this, any exception in drawMain (or the sim)
+ * stopped every future frame and left the canvas frozen. */
 function frame(now: number): void {
+  try {
+    frameBody(now);
+  } catch (err) {
+    console.error('frame error', err);
+  } finally {
+    requestAnimationFrame(frame);
+  }
+}
+
+function frameBody(now: number): void {
   const dt = Math.min(0.1, (now - last) / 1000);
   last = now;
   frameCount++;
@@ -2747,6 +3302,11 @@ function frame(now: number): void {
     showSeed();
   }
   drawMain();
+  // A globe bake started at boot (or superseded mid-scroll)
+  // finishes here, budgeted, while the ground view is up —
+  // so the planet is ready before the user zooms out. In the
+  // planet view drawPlanet steps the job itself.
+  if (planetBakeJob && zoom >= PLANET_ZOOM) stepPlanetBake(planetBakeJob);
   // The sky is its own layer, drawn after the terrain and its
   // overlays — never inside the terrain pass. The planet view
   // paints its own starfield, so the sky layer stays off there.
@@ -2758,9 +3318,15 @@ function frame(now: number): void {
   // While the world map is open, repaint it now and then so its
   // light level follows the clock instead of freezing at open.
   if (!mapPanel.hidden && frameCount % 30 === 0) drawMap();
-  requestAnimationFrame(frame);
 }
 showSeed();
+// Warm the globe bake for the start centre, budgeted over
+// the first frames — so the planet is already painted when
+// the user first zooms out, instead of baking on demand.
+{
+  const bc = planetBakeCentre();
+  startPlanetBake(bc.x, bc.y);
+}
 requestAnimationFrame(frame);
 
 // Advance the clock by whole days and bring the sim fully up
@@ -2777,6 +3343,12 @@ function advanceDays(n: number): void {
   }
   world.setYears(yearOfDay(day));
   sim.advanceToDay(day, camera.x, camera.y);
+  // People track the day too: lastDay (scars, site tiers,
+  // trail decay) only moves inside people.update, so a day
+  // jump without a frame would leave scars unhealed and
+  // trails undecayed. dt 0 / speed 0: just the day-change
+  // bookkeeping, no steps.
+  people.update(0, 0, day, minutesOfDay);
   disasters.update(day, minutesOfDay);
   updateClockText();
 }
@@ -2970,6 +3542,10 @@ function advanceDays(n: number): void {
     vy: planetVel.y,
     zoom,
   }),
+  /** Terrain cache sizes (probe only): the globe fix caps
+   * them, so they plateau while the globe scrolls instead of
+   * growing without limit. */
+  cacheSizes: () => world.cacheSizes(),
   /** Time a fresh globe bake in ms (probe only): forces the
    * shared cache clear so the number is a real bake, not a
    * cache hit. */
@@ -3090,6 +3666,41 @@ function advanceDays(n: number): void {
   wanderPerson: (id: number): boolean => people.wanderPerson(id),
   trailWearAt: (x: number, y: number): number => people.trailWearAt(x, y),
   trailsIn: (x0: number, y0: number, x1: number, y1: number) => people.trailsIn(x0, y0, x1, y1),
+  // — Valdrin V1: ships, bridges, piers, windmill, stalls,
+  // torches, settlement tiers, ground scars. —
+  ships: () => {
+    const vp = valdrinPlacements();
+    return vp.routes.map((r, i) => ({ route: i, site: r.site, ...shipAt(r, day, minutesOfDay), tiles: r.tiles }));
+  },
+  bridges: () => valdrinPlacements().bridges.map((b) => ({ ...b })),
+  bridgeSpan: (x: number, y: number): number => {
+    const b = valdrinPlacements().bridges.find((br) => br.x === x && br.y === y);
+    if (!b || b.kind !== 'drawbridge') return 0;
+    const near = valdrinPlacements().routes.some((r) => {
+      const p = shipAt(r, day, minutesOfDay);
+      return Math.max(Math.abs(p.x - b.x), Math.abs(p.y - b.y)) <= 8;
+    });
+    return near ? 1 : 0;
+  },
+  piers: () => valdrinPlacements().piers.map((p) => ({ ...p })),
+  windmills: () => valdrinPlacements().windmills.map((w) => ({ ...w })),
+  stalls: () => valdrinPlacements().stalls.map((s) => ({ ...s })),
+  torches: () => valdrinPlacements().torches.map((t) => ({ ...t })),
+  siteTier: (i: number): number => people.siteTier(i, day),
+  siteTiers: () => people.siteList().map((s, i) => ({ site: i, tier: s.tier, x: s.x, y: s.y })),
+  scars: (x0: number, y0: number, x1: number, y1: number) => people.scarsIn(x0, y0, x1, y1),
+  /** Remove a hut (probe only — a tornado does this in play). */
+  removeHutAt: (x: number, y: number): boolean => people.removeHutAt(x, y),
+  /** Test setup: plant a field and sow it (probe only —
+   * the farmer does this naturally in play). */
+  addField: (site: number, tiles: Array<{ x: number; y: number }>, variety: 'wheat' | 'barley') => {
+    people.farm.addField(site, tiles, variety);
+    for (const t of tiles) sim.sowAt(t.x, t.y, 'crop', { variety });
+    return true;
+  },
+  /** Test setup: set a trail's wear directly (probe only —
+   * wear accumulates by walking in play). */
+  setTrailWear: (x: number, y: number, wear: number): boolean => people.setTrailWear(x, y, wear),
   directPerson: (id: number, x: number, y: number): boolean => people.directPerson(id, x, y),
   sendPersonTo: (id: number, x: number, y: number): boolean => people.sendPersonTo(id, x, y),
   // Sky effects (golden-hour beams, night fireflies/vignette).

@@ -70,6 +70,24 @@ export interface SpriteSet {
    * same thatch roof as a hut — what a bronze or iron tool
    * builds (Milestone 6). */
   stoneHouse: Sprite;
+  /** A sailing ship: dark hull, mast, a white sail with a
+   * red band and a small flag — Valdrin V1, sails the rivers
+   * and coasts on a fixed route. */
+  ship: Sprite;
+  /** A timber house: dark log walls under a shingle roof,
+   * chimney and lit window — what a hut grows into when its
+   * settlement is established (Valdrin V1, tier 1). */
+  timberHouse: Sprite;
+  /** Half-timbered town houses, one per roof colour (red,
+   * slate, brown, moss): white plaster, dark timber frame,
+   * two storeys, chimney, lit windows — what a timber house
+   * grows into when its settlement is a town (Valdrin V1,
+   * tier 2). The roof colour is fixed per hut by hash, so a
+   * town reads as varied roofs, not clones. */
+  townHouse: Sprite[];
+  /** Market stalls: striped awning over a counter of goods —
+   * red stripes and blue stripes, one sprite each. */
+  stall: Sprite[];
 }
 
 // — Palette (the one source of truth; main.ts imports these). —
@@ -881,6 +899,10 @@ export function makeSprites(season: Season): SpriteSet {
     granary: granarySprite(),
     furnace: furnaceSprite(),
     stoneHouse: stoneHouseSprite(),
+    ship: shipSprite(),
+    timberHouse: timberHouseSprite(),
+    townHouse: TOWN_ROOFS.map(([r, d]) => townHouseSprite(r, d)),
+    stall: [stallSprite('red'), stallSprite('blue')],
   };
 }
 
@@ -997,4 +1019,142 @@ function stoneHouseSprite(): Sprite {
   // Stone step at the door.
   px(ctx, 6, 14, 4, 1, '#6e6e75');
   return finish(c, 16, 15, 8, 15);
+}
+
+/** A sailing ship: dark hull, mast, white sail with a red
+ * band, small flag. 20x16 logical px, anchored at the
+ * waterline centre. */
+function shipSprite(): Sprite {
+  const [c, ctx] = mkCanvas(20, 16);
+  // Sail: white, billowing — wider at the bottom, with a red
+  // band across the middle like the Valdrin reference ship.
+  px(ctx, 9, 2, 3, 1, '#f2ead8');
+  px(ctx, 8, 3, 5, 1, '#f2ead8');
+  px(ctx, 7, 4, 7, 1, '#f2ead8');
+  px(ctx, 6, 5, 9, 1, '#a83c2a');
+  px(ctx, 6, 6, 9, 1, '#a83c2a');
+  px(ctx, 5, 7, 11, 1, '#f2ead8');
+  px(ctx, 5, 8, 11, 1, '#f2ead8');
+  px(ctx, 5, 9, 11, 1, '#e8dcc0');
+  // Mast behind the sail.
+  px(ctx, 10, 1, 1, 11, '#3a2a18');
+  // Flag at the mast top.
+  px(ctx, 11, 1, 3, 1, '#a83c2a');
+  // Hull: dark wood, stepped bow and stern, pale deck line.
+  px(ctx, 3, 11, 14, 1, '#5a4028');
+  px(ctx, 2, 12, 16, 2, '#4a3423');
+  px(ctx, 3, 14, 14, 1, '#3a2a18');
+  px(ctx, 2, 12, 1, 2, '#6b4a2e');
+  px(ctx, 17, 12, 1, 2, '#6b4a2e');
+  return finish(c, 20, 16, 10, 15);
+}
+
+/** A timber house: dark log walls under a shingle roof, with
+ * a chimney and a lit window — the hut's grown-up form.
+ * 18x20 logical px, anchored at the base centre. */
+function timberHouseSprite(): Sprite {
+  const [c, ctx] = mkCanvas(18, 20);
+  // Shingle roof: steep rows, dark grey-brown.
+  const rows: Array<[number, number]> = [[8, 2], [7, 4], [6, 6], [5, 8], [4, 10], [3, 12], [2, 14], [1, 16]];
+  rows.forEach(([x, w], i) => {
+    px(ctx, x, i, w, 1, i === 0 ? '#7a6a54' : i % 2 === 0 ? '#5a4a3a' : '#6b5844');
+  });
+  // Chimney on the roof's right slope.
+  px(ctx, 13, 2, 2, 4, '#8d8d94');
+  px(ctx, 13, 2, 2, 1, '#6e6e75');
+  // Dark log walls with horizontal lines.
+  px(ctx, 3, 8, 12, 10, '#6b4a2b');
+  px(ctx, 3, 8, 12, 1, '#8a6a44');
+  px(ctx, 3, 10, 12, 1, '#54371f');
+  px(ctx, 3, 12, 12, 1, '#54371f');
+  px(ctx, 3, 14, 12, 1, '#54371f');
+  px(ctx, 3, 16, 12, 1, '#4a2e1a');
+  // Door, centred, with a lit window beside it and a small
+  // upper window under the eaves.
+  px(ctx, 8, 13, 2, 5, '#2e2012');
+  px(ctx, 5, 12, 2, 2, '#ffd97a');
+  px(ctx, 5, 12, 2, 1, '#e8b84a');
+  px(ctx, 12, 9, 2, 2, '#ffd97a');
+  // Stone step at the door.
+  px(ctx, 7, 18, 4, 1, '#8d8d94');
+  return finish(c, 18, 20, 9, 20);
+}
+
+/** Half-timbered town house roofs: muted medieval colours,
+ * never bright — the Riteborn gothic palette. */
+const TOWN_ROOFS: Array<[string, string]> = [
+  ['#8a3b2e', '#6e2d22'],
+  ['#4a5a6a', '#38444f'],
+  ['#6b4a2e', '#54371f'],
+  ['#5a6a3a', '#46522c'],
+];
+
+/** A half-timbered town house: white plaster, dark timber
+ * frame, two storeys, chimney, two lit windows. 18x24
+ * logical px, anchored at the base centre — taller than a
+ * timber house, so a town reads as grown, not just bigger
+ * huts. */
+function townHouseSprite(roof: string, roofDark: string): Sprite {
+  const [c, ctx] = mkCanvas(18, 24);
+  // Gabled roof: steep rows in the house's roof colour.
+  const rows: Array<[number, number]> = [[8, 2], [7, 4], [6, 6], [5, 8], [4, 10], [3, 12], [2, 14], [1, 16]];
+  rows.forEach(([x, w], i) => {
+    px(ctx, x, i, w, 1, i === 0 ? roof : i % 2 === 0 ? roofDark : roof);
+  });
+  // Chimney on the roof's right slope.
+  px(ctx, 13, 2, 2, 4, '#8d8d94');
+  px(ctx, 13, 2, 2, 1, '#6e6e75');
+  // Plaster walls.
+  px(ctx, 3, 8, 12, 14, '#e8ddc4');
+  px(ctx, 3, 8, 12, 1, '#f2ead8');
+  // Dark timber frame: verticals, horizontals, diagonals.
+  px(ctx, 3, 8, 1, 14, '#3a2a1c');
+  px(ctx, 14, 8, 1, 14, '#3a2a1c');
+  px(ctx, 8, 8, 1, 14, '#3a2a1c');
+  px(ctx, 3, 8, 12, 1, '#3a2a1c');
+  px(ctx, 3, 14, 12, 1, '#3a2a1c');
+  px(ctx, 3, 21, 12, 1, '#3a2a1c');
+  px(ctx, 4, 9, 1, 1, '#3a2a1c');
+  px(ctx, 5, 10, 1, 1, '#3a2a1c');
+  px(ctx, 12, 9, 1, 1, '#3a2a1c');
+  px(ctx, 11, 10, 1, 1, '#3a2a1c');
+  px(ctx, 4, 15, 1, 1, '#3a2a1c');
+  px(ctx, 5, 16, 1, 1, '#3a2a1c');
+  px(ctx, 12, 15, 1, 1, '#3a2a1c');
+  px(ctx, 11, 16, 1, 1, '#3a2a1c');
+  // Two lit windows (one per storey) and a door with a step.
+  px(ctx, 5, 9, 2, 2, '#ffd97a');
+  px(ctx, 5, 9, 2, 1, '#e8b84a');
+  px(ctx, 11, 15, 2, 2, '#ffd97a');
+  px(ctx, 11, 15, 2, 1, '#e8b84a');
+  px(ctx, 7, 17, 2, 5, '#2e2012');
+  px(ctx, 6, 22, 4, 1, '#8d8d94');
+  return finish(c, 18, 24, 9, 24);
+}
+
+/** A market stall: striped awning over a counter of goods.
+ * 14x11 logical px, anchored at the base centre. */
+function stallSprite(awning: 'red' | 'blue'): Sprite {
+  const [c, ctx] = mkCanvas(14, 11);
+  const stripe = awning === 'red' ? '#a83c2a' : '#3a5a7a';
+  const cream = '#f2ead8';
+  // Awning: alternating stripes, sloping, scalloped edge.
+  for (let i = 0; i < 7; i++) {
+    px(ctx, 1 + i * 2, 0, 2, 3, i % 2 === 0 ? stripe : cream);
+    px(ctx, 1 + i * 2, 3, 2, 1, i % 2 === 0 ? stripe : cream);
+  }
+  px(ctx, 2, 4, 1, 1, stripe);
+  px(ctx, 5, 4, 1, 1, cream);
+  px(ctx, 8, 4, 1, 1, stripe);
+  px(ctx, 11, 4, 1, 1, cream);
+  // Posts.
+  px(ctx, 1, 4, 1, 6, '#3a2a18');
+  px(ctx, 12, 4, 1, 6, '#3a2a18');
+  // Counter with goods: apple, bread, greens.
+  px(ctx, 2, 7, 10, 2, '#6b4a2b');
+  px(ctx, 2, 7, 10, 1, '#8a6a44');
+  px(ctx, 3, 6, 2, 1, '#c23b2a');
+  px(ctx, 6, 6, 2, 1, '#d8b25e');
+  px(ctx, 9, 6, 2, 1, '#5d8a4a');
+  return finish(c, 14, 11, 7, 11);
 }
