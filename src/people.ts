@@ -56,6 +56,7 @@ import { Industry, SMELT_RECIPES } from './industry';
 import type { Furnace, MetalKind, MetalStockKind, OreKind, SmeltKind } from './industry';
 import { Knowledge, makeTraits, skillLevel, DISCOVERIES, SKILL_IDS } from './knowledge';
 import type { SkillId, Traits } from './knowledge';
+import { Names } from './names';
 
 /** What people.ts needs from the world — a narrow interface
  * so the module never imports main.ts (which would be a
@@ -412,6 +413,18 @@ export class People {
   huts: Hut[] = [];
   fires: Fire[] = [];
   bones: Bones[] = [];
+  /** Place-names (src/names.ts): people create names by
+   * settling and travelling, and spread them by gossip.
+   * Set by main.ts after construction — null in stub-world
+   * tests that do not wire it, where no naming happens. */
+  private names: Names | null = null;
+
+  /** Wire the place-name registry in (main.ts, after the
+   * Names for this seed exists). */
+  setNames(n: Names): void {
+    this.names = n;
+  }
+
   /** The settlement food system: fields, granaries, orchards. */
   farm = new Farm();
   /** The settlement metal system: furnaces and stored ore,
@@ -707,6 +720,12 @@ export class People {
       p.ry += Math.max(-glide, Math.min(glide, p.y - p.ry));
       p.bob += Math.hypot(p.rx - ox, p.ry - oy);
     }
+    // Settlements get named by the people living in them —
+    // founders naming their home, within the first day of
+    // sim time — and residents learn the name on arrival.
+    // Runs even when the clock is paused out below: naming
+    // is a settlement event, not a step.
+    this.nameSettlements(day);
     if (gameMinutesPerSecond <= 0) return;
     for (const p of this.people) {
       p.timer += dt * gameMinutesPerSecond;
@@ -766,6 +785,8 @@ export class People {
       p.x = next.x;
       p.y = next.y;
       this.wear(p.x, p.y);
+      // Stepping onto new land: name it, or learn its name.
+      this.notePosition(p);
       if (p.pathI >= p.path.length) this.arrive(p);
       return;
     }
@@ -1246,6 +1267,17 @@ export class People {
           p.wait = 2;
           return true;
         }
+      }
+    }
+    // Gossip: tell a neighbour a place-name they don't know
+    // yet. Names spread person to person, like knowledge —
+    // a lone explorer's name only shows on the map once
+    // they have told someone.
+    if (this.names && this.rng() < (p.traits.sociability / 100) * 0.5) {
+      if (this.names.gossip(p.id, nb.id, this.rng) !== null) {
+        p.state = 'idle';
+        p.wait = 2;
+        return true;
       }
     }
     return false;
@@ -2941,6 +2973,46 @@ export class People {
     return n;
   }
 
+  /** Settlements are named by the people living in them:
+   * the residents name their settlement (and the chunk,
+   * area and continent around it) as they settle — within
+   * the first day of sim time — and anyone living there
+   * learns the name. Residents are the people whose home is
+   * this site and who are standing within 12 tiles of it. */
+  private nameSettlements(day: number): void {
+    const names = this.names;
+    if (!names) return;
+    for (let idx = 0; idx < this.sites.length; idx++) {
+      const site = this.sites[idx];
+      const residents = this.people.filter(
+        (p) => p.site === idx && Math.max(Math.abs(p.x - site.x), Math.abs(p.y - site.y)) <= 12,
+      );
+      if (residents.length === 0) continue;
+      const ids = residents.map((p) => p.id);
+      if (!names.siteGivenName(idx)) {
+        names.nameSite(idx, site.x, site.y, day, ids);
+      } else {
+        for (const id of ids) names.learnSite(idx, id);
+      }
+    }
+  }
+
+  /** A person arrives somewhere new: they name the land
+   * they step onto if it is still unnamed, learn the names
+   * already given there, and learn the name of any
+   * settlement they are standing beside. */
+  private notePosition(p: Person): void {
+    const names = this.names;
+    if (!names) return;
+    names.visit(p.x, p.y, this.lastDay, p.id);
+    for (let idx = 0; idx < this.sites.length; idx++) {
+      const site = this.sites[idx];
+      if (Math.max(Math.abs(p.x - site.x), Math.abs(p.y - site.y)) <= 12) {
+        names.learnSite(idx, p.id);
+      }
+    }
+  }
+
   /** A site with 4 huts is full: a new person founds a new
    * site (the tribe grows), and the people here walk to it —
    * the frontier moves on. Returns false when no new site
@@ -3042,6 +3114,8 @@ export class People {
     p.state = 'idle';
     p.wait = 0;
     p.timer = 0;
+    // Landing somewhere new: name it, or learn its name.
+    this.notePosition(p);
     return true;
   }
 
@@ -3136,8 +3210,8 @@ export class People {
     return true;
   }
 
-  siteList(): Array<{ x: number; y: number }> {
-    return this.sites.map((s) => ({ ...s }));
+  siteList(): Array<{ x: number; y: number; name: string | null }> {
+    return this.sites.map((s, i) => ({ ...s, name: this.names?.siteName(i) ?? null }));
   }
 
   firesList(): Fire[] {
@@ -3181,6 +3255,10 @@ export class People {
     experimentsAttempted: number;
     teaches: number;
     cookedMeals: number;
+    /** The settlement's name, once it is named and known. */
+    siteName: string | null;
+    /** Place-names this person knows. */
+    placesKnown: Array<{ key: string; name: string }>;
   } | null {
     const p = this.people.find((q) => q.id === id);
     if (!p) return null;
@@ -3216,6 +3294,8 @@ export class People {
       experimentsAttempted: p.experimentsAttempted,
       teaches: p.teaches,
       cookedMeals: p.cookedMeals,
+      siteName: this.names?.siteName(p.site) ?? null,
+      placesKnown: this.names ? this.names.knownPlaces(p.id) : [],
     };
   }
 

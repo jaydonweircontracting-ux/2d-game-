@@ -1,14 +1,25 @@
-// names.ts — procedural place-names for The Long Run.
+// names.ts — emergent place-names for The Long Run.
 //
-// Every continent, area and chunk has a seeded, deterministic
-// fantasy name: the same seed always gives the same name at
-// the same place, and different seeds give different names.
-// Names are syllable-built (first + middle + ending), never
-// copied from anywhere — the video's named places (The Old
-// Land, Hope Strand, The Red Mountains) are its own story;
-// these are this world's own names.
+// Places start UNNAMED. No continent, area, chunk or
+// settlement has a name at world start — names only come
+// into existence when PEOPLE create them, through a naming
+// event: founders naming their settlement (and the land
+// around it), or a traveller first naming a place they
+// reach. The syllable vocabulary below is the linguistic
+// material people draw from, but a name is never assigned
+// by worldgen alone.
 //
-// How a place is found:
+// A name is deterministic per seed + sim history: the name
+// string derives from (seed, place, day, first namer), so
+// the same seed + the same ticks = the same names. Names
+// spread like knowledge: the namers know a name first, and
+// it spreads person to person (gossip, visits, teaching)
+// until more than one person knows it — only then does it
+// show on the map, the globe or the ground. A lone
+// explorer's name stays theirs until they tell someone.
+// Names are never un-named: once known, a name stays.
+//
+// How a place is found (geography, unchanged):
 // - Continents: a coarse flood fill over the elevation field
 //   (land = above sea level) on a grid around the start
 //   centre. One connected landmass = one continent.
@@ -75,6 +86,25 @@ interface Component {
   seeds: Array<{ x: number; y: number }>; // area seeds, tiles
 }
 
+export type PlaceKind = 'continent' | 'area' | 'chunk' | 'site';
+
+/** One given name: the event that created it, who named it,
+ * and who knows it now. */
+export interface GivenName {
+  key: string;
+  kind: PlaceKind;
+  name: string;
+  day: number;
+  namers: number[];
+  knownBy: Set<number>;
+}
+
+/** A name shows on the map, globe and ground once more than
+ * one person knows it — the namers, or a namer plus someone
+ * they told. A lone explorer's name stays theirs until it
+ * spreads. */
+export const SHOWN_MIN_KNOWERS = 2;
+
 export class Names {
   private seed: number;
   private ox: number; // region origin, tiles
@@ -84,6 +114,9 @@ export class Names {
   private area = new Int16Array(0);
   private nearest = new Int32Array(0);
   private components: Component[] = [];
+  /** Names people have created, by place key. Empty at world
+   * start: nothing is named until a naming event. */
+  private given = new Map<string, GivenName>();
 
   constructor(seed: number, centreX: number, centreY: number) {
     this.seed = seed;
@@ -272,61 +305,144 @@ export class Names {
     return this.comp[near];
   }
 
-  continentName(id: number): string {
-    if (id < 0) return 'the Wilds';
-    return buildName(rngFor(this.seed, id, 0), true);
+  // — Given names: the registry. Nothing is named until a
+  // naming event records it here. —
+
+  private static continentKey(id: number): string {
+    return `continent:${id}`;
+  }
+  private static areaKey(compId: number, regionIdx: number): string {
+    return `area:${compId}:${regionIdx}`;
+  }
+  private static chunkKey(cx: number, cy: number): string {
+    return `chunk:${cx}:${cy}`;
+  }
+  private static siteKey(siteIdx: number): string {
+    return `site:${siteIdx}`;
   }
 
-  continentNameAt(x: number, y: number): string {
-    return this.continentName(this.continentIdAt(x, y));
+  /** The name a place shows as — null until it is named AND
+   * known by at least SHOWN_MIN_KNOWERS people. */
+  nameOf(key: string): string | null {
+    const g = this.given.get(key);
+    if (!g || g.knownBy.size < SHOWN_MIN_KNOWERS) return null;
+    return g.name;
   }
 
-  areaName(compId: number, regionIdx: number): string {
-    return buildName(rngFor(this.seed, compId, regionIdx + 1), false);
+  /** The name a place was given, whether or not it shows yet. */
+  givenNameOf(key: string): string | null {
+    return this.given.get(key)?.name ?? null;
   }
 
-  areaNameAt(x: number, y: number): string {
-    this.ensureGrid();
-    const i = this.sampleIndex(x, y);
-    const near = this.nearest[i];
-    if (near === -1) return 'the Wilds';
-    return this.areaName(this.comp[near], this.area[near]);
+  /** How many people know a given name (0 when unnamed). */
+  knownCount(key: string): number {
+    return this.given.get(key)?.knownBy.size ?? 0;
   }
 
-  /** One chunk's candidate name at a salt. Pure: no grid. */
-  private chunkCandidate(cx: number, cy: number, salt: number): string {
-    return buildName(rngFor(this.seed, cx, cy, salt), false);
+  /** Does this person know this place's name? */
+  knows(personId: number, key: string): boolean {
+    return this.given.get(key)?.knownBy.has(personId) ?? false;
   }
 
-  /** A chunk's name. Never equal to a neighbour's name (any
-   * salt of theirs), and never equal to its own area's name.
-   * The check is against the neighbours' whole candidate
-   * lists, so whatever salt a neighbour ends up on, the two
-   * names cannot be the same string. */
-  chunkName(cx: number, cy: number): string {
-    const area = this.areaNameAt(cx * CHUNK_TILES + CHUNK_TILES / 2, cy * CHUNK_TILES + CHUNK_TILES / 2);
-    const neighbourCandidates = new Set<string>();
+  /** Mark a person as knowing a name. Returns true when they
+   * learned it just now (it was given, and new to them). */
+  learn(key: string, personId: number): boolean {
+    const g = this.given.get(key);
+    if (!g || g.knownBy.has(personId)) return false;
+    g.knownBy.add(personId);
+    return true;
+  }
+
+  /** Every given name this person knows, with its key. */
+  knownPlaces(personId: number): Array<{ key: string; name: string }> {
+    const out: Array<{ key: string; name: string }> = [];
+    for (const g of this.given.values()) {
+      if (g.knownBy.has(personId)) out.push({ key: g.key, name: g.name });
+    }
+    return out;
+  }
+
+  /** One person tells another a name they know and the other
+   * doesn't — gossip, building on the teaching system. The
+   * rng picks which name; returns the key shared, or null. */
+  gossip(fromId: number, toId: number, rng: () => number): string | null {
+    const mine = this.knownPlaces(fromId).filter((p) => !this.knows(toId, p.key));
+    if (mine.length === 0) return null;
+    const pick = mine[Math.floor(rng() * mine.length)];
+    this.learn(pick.key, toId);
+    return pick.key;
+  }
+
+  /** The full registry, sorted by key — determinism checks
+   * compare snapshots, never live state. */
+  snapshot(): Array<{ key: string; kind: PlaceKind; name: string; day: number; namers: number[]; known: number[] }> {
+    return [...this.given.values()]
+      .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
+      .map((g) => ({ key: g.key, kind: g.kind, name: g.name, day: g.day, namers: [...g.namers], known: [...g.knownBy].sort((a, b) => a - b) }));
+  }
+
+  /** Fold a naming event's (day, namer, salt index) into the
+   * rng salt, so the same event always builds the same name. */
+  private eventSalt(day: number, namerId: number, saltIdx: number): number {
+    return ((day << 12) ^ (namerId << 4) ^ saltIdx) | 0;
+  }
+
+  private buildContinentName(id: number, day: number, namerId: number): string {
+    for (let s = 0; s < 9; s++) {
+      const name = buildName(rngFor(this.seed, id, 0, this.eventSalt(day, namerId, s)), true);
+      let clash = false;
+      for (const g of this.given.values()) {
+        if (g.kind === 'continent' && g.name === name) {
+          clash = true;
+          break;
+        }
+      }
+      if (!clash) return name;
+    }
+    return `${buildName(rngFor(this.seed, id, 0, this.eventSalt(day, namerId, 9)), true)} ${DIRS[id % DIRS.length]}`;
+  }
+
+  private buildAreaName(compId: number, regionIdx: number, day: number, namerId: number): string {
+    const contName = this.givenNameOf(Names.continentKey(compId));
+    for (let s = 0; s < 9; s++) {
+      const name = buildName(rngFor(this.seed, compId, regionIdx + 1, this.eventSalt(day, namerId, s)), false);
+      if (name === contName) continue;
+      let clash = false;
+      for (const g of this.given.values()) {
+        if (g.kind === 'area' && g.name === name) {
+          clash = true;
+          break;
+        }
+      }
+      if (!clash) return name;
+    }
+    return `${buildName(rngFor(this.seed, compId, regionIdx + 1, this.eventSalt(day, namerId, 9)), false)} ${DIRS[regionIdx % DIRS.length]}`;
+  }
+
+  private buildChunkName(cx: number, cy: number, day: number, namerId: number): string {
+    const centreX = cx * CHUNK_TILES + CHUNK_TILES / 2;
+    const centreY = cy * CHUNK_TILES + CHUNK_TILES / 2;
+    const a = this.areaAt(centreX, centreY);
+    const areaGiven = a ? this.givenNameOf(Names.areaKey(a.comp, a.region)) : null;
+    const neighbourNames = new Set<string>();
     for (let dy = -1; dy <= 1; dy++) {
       for (let dx = -1; dx <= 1; dx++) {
         if (dx === 0 && dy === 0) continue;
-        for (let s = 0; s < 9; s++) neighbourCandidates.add(this.chunkCandidate(cx + dx, cy + dy, s));
+        const n = this.givenNameOf(Names.chunkKey(cx + dx, cy + dy));
+        if (n) neighbourNames.add(n);
       }
     }
     for (let s = 0; s < 9; s++) {
-      const name = this.chunkCandidate(cx, cy, s);
-      if (name === area) continue;
-      if (neighbourCandidates.has(name)) continue;
+      const name = buildName(rngFor(this.seed, cx, cy, this.eventSalt(day, namerId, s)), false);
+      if (name === areaGiven) continue;
+      if (neighbourNames.has(name)) continue;
       return name;
     }
-    // Last resort: the base name with the direction toward
-    // the first colliding neighbour — the two chunks point
-    // at each other from opposite sides, so the suffixes
-    // differ and the names cannot collide.
-    const base = this.chunkCandidate(cx, cy, 0);
+    const base = buildName(rngFor(this.seed, cx, cy, this.eventSalt(day, namerId, 0)), false);
     for (let dy = -1; dy <= 1; dy++) {
       for (let dx = -1; dx <= 1; dx++) {
         if (dx === 0 && dy === 0) continue;
-        if (this.chunkCandidate(cx + dx, cy + dy, 0) === base) {
+        if (this.givenNameOf(Names.chunkKey(cx + dx, cy + dy)) === base) {
           const dir = dx === 1 ? 2 : dx === -1 ? 3 : dy === 1 ? 1 : 0;
           return `${base} ${DIRS[dir]}`;
         }
@@ -335,11 +451,151 @@ export class Names {
     return base;
   }
 
-  chunkNameAt(x: number, y: number): string {
-    return this.chunkName(Math.floor(x / CHUNK_TILES), Math.floor(y / CHUNK_TILES));
+  private buildSiteName(siteIdx: number, day: number, namerId: number): string {
+    for (let s = 0; s < 9; s++) {
+      const name = buildName(rngFor(this.seed, siteIdx, 0, this.eventSalt(day, namerId, s)), false);
+      let clash = false;
+      for (const g of this.given.values()) {
+        if (g.kind === 'site' && g.name === name) {
+          clash = true;
+          break;
+        }
+      }
+      if (!clash) return name;
+    }
+    return `${buildName(rngFor(this.seed, siteIdx, 0, this.eventSalt(day, namerId, 9)), false)} ${DIRS[siteIdx % DIRS.length]}`;
   }
 
-  placeAt(x: number, y: number): { chunk: string; area: string; continent: string } {
+  /** A naming event: these people name this place, today.
+   * Idempotent — naming an already-named place returns its
+   * name and adds the callers to its knowers. The name
+   * string derives from (seed, place, day, first namer), so
+   * the same event always makes the same name. */
+  namePlace(kind: PlaceKind, key: string, day: number, namerIds: number[]): string {
+    const existing = this.given.get(key);
+    if (existing) {
+      for (const id of namerIds) existing.knownBy.add(id);
+      return existing.name;
+    }
+    const namer = namerIds[0] ?? 0;
+    let name: string;
+    if (kind === 'continent') {
+      name = this.buildContinentName(Number(key.split(':')[1]), day, namer);
+    } else if (kind === 'area') {
+      const [, comp, region] = key.split(':').map(Number);
+      name = this.buildAreaName(comp, region, day, namer);
+    } else if (kind === 'chunk') {
+      const [, cx, cy] = key.split(':').map(Number);
+      name = this.buildChunkName(cx, cy, day, namer);
+    } else {
+      name = this.buildSiteName(Number(key.split(':')[1]), day, namer);
+    }
+    this.given.set(key, { key, kind, name, day, namers: [...namerIds], knownBy: new Set(namerIds) });
+    return name;
+  }
+
+  /** Founders name their settlement — and the chunk, area
+   * and continent it sits in, if those are still unnamed.
+   * Returns the settlement's name. */
+  nameSite(siteIdx: number, x: number, y: number, day: number, namerIds: number[]): string {
+    const siteName = this.namePlace('site', Names.siteKey(siteIdx), day, namerIds);
+    const cx = Math.floor(x / CHUNK_TILES);
+    const cy = Math.floor(y / CHUNK_TILES);
+    this.namePlace('chunk', Names.chunkKey(cx, cy), day, namerIds);
+    const a = this.areaAt(x, y);
+    if (a) this.namePlace('area', Names.areaKey(a.comp, a.region), day, namerIds);
+    const cid = this.continentIdAt(x, y);
+    if (cid >= 0) this.namePlace('continent', Names.continentKey(cid), day, namerIds);
+    return siteName;
+  }
+
+  /** The area (continent component + region) under a tile, or
+   * null where there is no land nearby. */
+  areaAt(x: number, y: number): { comp: number; region: number } | null {
+    this.ensureGrid();
+    const i = this.sampleIndex(x, y);
+    const near = this.nearest[i];
+    if (near === -1) return null;
+    return { comp: this.comp[near], region: this.area[near] };
+  }
+
+  /** A person steps onto a tile: they name the chunk, area
+   * and continent there if those are still unnamed, and they
+   * learn any names already given there. Returns the place
+   * keys they learned or named just now. */
+  visit(x: number, y: number, day: number, personId: number): string[] {
+    const learned: string[] = [];
+    const cx = Math.floor(x / CHUNK_TILES);
+    const cy = Math.floor(y / CHUNK_TILES);
+    const chunkK = Names.chunkKey(cx, cy);
+    if (!this.given.has(chunkK)) {
+      this.namePlace('chunk', chunkK, day, [personId]);
+      learned.push(chunkK);
+    } else if (this.learn(chunkK, personId)) {
+      learned.push(chunkK);
+    }
+    const a = this.areaAt(x, y);
+    if (a) {
+      const areaK = Names.areaKey(a.comp, a.region);
+      if (!this.given.has(areaK)) {
+        this.namePlace('area', areaK, day, [personId]);
+        learned.push(areaK);
+      } else if (this.learn(areaK, personId)) {
+        learned.push(areaK);
+      }
+    }
+    const cid = this.continentIdAt(x, y);
+    if (cid >= 0) {
+      const contK = Names.continentKey(cid);
+      if (!this.given.has(contK)) {
+        this.namePlace('continent', contK, day, [personId]);
+        learned.push(contK);
+      } else if (this.learn(contK, personId)) {
+        learned.push(contK);
+      }
+    }
+    return learned;
+  }
+
+  /** Mark a person as knowing a settlement's name. Returns
+   * true when they learned it just now. */
+  learnSite(siteIdx: number, personId: number): boolean {
+    return this.learn(Names.siteKey(siteIdx), personId);
+  }
+
+  /** The settlement's shown name, or null until it is named
+   * and known. */
+  siteName(siteIdx: number): string | null {
+    return this.nameOf(Names.siteKey(siteIdx));
+  }
+
+  /** The settlement's given name, whether or not it shows. */
+  siteGivenName(siteIdx: number): string | null {
+    return this.givenNameOf(Names.siteKey(siteIdx));
+  }
+
+  /** The continent's shown name at a tile, or null. */
+  continentNameAt(x: number, y: number): string | null {
+    const id = this.continentIdAt(x, y);
+    if (id < 0) return null;
+    return this.nameOf(Names.continentKey(id));
+  }
+
+  /** The area's shown name at a tile, or null. */
+  areaNameAt(x: number, y: number): string | null {
+    this.ensureGrid();
+    const i = this.sampleIndex(x, y);
+    const near = this.nearest[i];
+    if (near === -1) return null;
+    return this.nameOf(Names.areaKey(this.comp[near], this.area[near]));
+  }
+
+  /** The chunk's shown name at a tile, or null. */
+  chunkNameAt(x: number, y: number): string | null {
+    return this.nameOf(Names.chunkKey(Math.floor(x / CHUNK_TILES), Math.floor(y / CHUNK_TILES)));
+  }
+
+  placeAt(x: number, y: number): { chunk: string | null; area: string | null; continent: string | null } {
     return {
       chunk: this.chunkNameAt(x, y),
       area: this.areaNameAt(x, y),
@@ -369,7 +625,9 @@ export class Names {
       if (c.count < 20 || c.seeds.length === 0) continue;
       const a = c.seeds[0];
       if (a.x < x0 || a.x > x1 || a.y < y0 || a.y > y1) continue;
-      out.push({ id: c.id, name: this.continentName(c.id), cx: a.x, cy: a.y });
+      const name = this.nameOf(Names.continentKey(c.id));
+      if (!name) continue;
+      out.push({ id: c.id, name, cx: a.x, cy: a.y });
     }
     return out;
   }
@@ -412,7 +670,9 @@ export class Names {
     for (const [id, s] of sums) {
       const comp = this.components[id];
       if (!comp || comp.count < 20 || s.count < 3) continue;
-      out.push({ id, name: this.continentName(id), cx: s.sx / s.count, cy: s.sy / s.count });
+      const name = this.nameOf(Names.continentKey(id));
+      if (!name) continue;
+      out.push({ id, name, cx: s.sx / s.count, cy: s.sy / s.count });
     }
     return out;
   }
@@ -430,7 +690,9 @@ export class Names {
       for (let s = 0; s < c.seeds.length; s++) {
         const seed = c.seeds[s];
         if (seed.x < x0 || seed.x > x1 || seed.y < y0 || seed.y > y1) continue;
-        out.push({ id: `${c.id}:${s}`, name: this.areaName(c.id, s), cx: seed.x, cy: seed.y });
+        const name = this.nameOf(Names.areaKey(c.id, s));
+        if (!name) continue;
+        out.push({ id: `${c.id}:${s}`, name, cx: seed.x, cy: seed.y });
       }
     }
     return out;
@@ -476,8 +738,9 @@ export class Names {
     const out: Array<{ id: string; name: string; cx: number; cy: number }> = [];
     for (const [key, s] of sums) {
       if (s.count < 3) continue;
-      const [compId, regionIdx] = key.split(':').map(Number);
-      out.push({ id: key, name: this.areaName(compId, regionIdx), cx: s.sx / s.count, cy: s.sy / s.count });
+      const name = this.nameOf(`area:${key}`);
+      if (!name) continue;
+      out.push({ id: key, name, cx: s.sx / s.count, cy: s.sy / s.count });
     }
     return out;
   }

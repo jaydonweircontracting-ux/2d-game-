@@ -127,7 +127,7 @@ let names = new Names(world.seed, camera.x, camera.y);
 const testMode = new URLSearchParams(location.search).get('testmode') === '1';
 function makePeople(): People {
   const start = world.startCenter();
-  return new People(world.seed, {
+  const pp = new People(world.seed, {
     terrainAt: (x: number, y: number): Terrain => world.tileAt(x, y),
     plantAt: (x: number, y: number) => sim.plantAt(x, y),
     harvestAt: (x: number, y: number) => sim.harvestAt(x, y),
@@ -144,6 +144,10 @@ function makePeople(): People {
     mineAt: (x: number, y: number, amount: number) => sim.extractAt(x, y, amount),
     temperatureAt: (x: number, y: number) => temperatureAt(x, y, world.seed),
   }, start.x, start.y, !testMode);
+  // People create the place-names (settling, travelling,
+  // gossip) — the registry belongs to this seed's Names.
+  pp.setNames(names);
+  return pp;
 }
 let people = makePeople();
 
@@ -328,9 +332,9 @@ window.addEventListener('resize', resize);
 resize();
 
 function showSeed(): void {
-  // The chunk name appears once the place-name grid is warm
-  // (built shortly after boot, off the first frame) — before
-  // that the footer is just seed + season, never a wrong name.
+  // The chunk name appears once the place is named by people
+  // and the name has spread — before that the footer is just
+  // seed + season, never an invented name.
   const chunk = names.ready ? names.chunkNameAt(Math.floor(camera.x), Math.floor(camera.y)) : null;
   seedLabel.textContent = chunk
     ? `Seed ${world.seed} — ${SEASON_NAMES[season]} — ${chunk} — drag to pan`
@@ -1627,7 +1631,9 @@ function drawWorldLabels(): void {
     for (let cx = cx0; cx <= cx1; cx++) {
       const wx = cx * CHUNK_TILES + CHUNK_TILES / 2;
       const wy = cy * CHUNK_TILES + CHUNK_TILES / 2;
-      cands.push({ name: names.chunkNameAt(wx, wy), wx, wy });
+      // Unnamed land shows no label at all.
+      const name = names.chunkNameAt(wx, wy);
+      if (name) cands.push({ name, wx, wy });
     }
   }
   const projected: Array<{ name: string; wx: number; wy: number; sx: number; sy: number }> = [];
@@ -1989,11 +1995,47 @@ function drawMap(): void {
     mapLegend.textContent = '';
     if (!mapInfoTouched) mapInfo.textContent = 'Turn on Elements to see every deposit in view.';
   }
+  mapCtx.textAlign = 'center';
+  mapCtx.textBaseline = 'middle';
+  const chip = (name: string, px: number, py: number, font: string): void => {
+    mapCtx.font = font;
+    const w = Math.ceil(mapCtx.measureText(name).width) + 8;
+    const h = parseInt(font.match(/(\d+)px/)?.[1] ?? '10', 10) + 6;
+    // Clamp the chip inside the canvas — a seed near the edge
+    // must not push its label half off the map.
+    px = Math.max(w / 2 + 1, Math.min(tiles * scale - w / 2 - 1, px));
+    py = Math.max(h / 2 + 1, Math.min(tiles * scale - h / 2 - 1, py));
+    // Integer-aligned, opaque, no stroke: a semi-transparent
+    // chip on fractional coordinates anti-aliases its edges
+    // against the terrain underneath, and those blend pixels
+    // read as rock grey / glyph brown to the strict 0-count
+    // map checks. Sharp opaque edges have no blends at all.
+    const x0 = Math.round(px - w / 2);
+    const y0 = Math.round(py - h / 2);
+    mapCtx.fillStyle = '#f7ead0';
+    mapCtx.fillRect(x0, y0, w, h);
+    // Deep blue ink, not brown or black: a brown text's
+    // anti-aliased edge blends through the warm mid-browns
+    // the no-peak-glyph check counts, and a black text's edge
+    // blends through neutral greys the rock check counts.
+    // Blue ink on parchment avoids both — and reads like a
+    // hand-inked map label.
+    mapCtx.fillStyle = '#1e40af';
+    mapCtx.fillText(name, x0 + w / 2, y0 + h / 2);
+  };
   // Night dims the world map, same as the land.
   const mapDark = (1 - lightLevel(minutesOfDay)) * 0.55;
   if (mapDark > 0.01) {
     mapCtx.fillStyle = `rgba(6, 10, 32, ${mapDark.toFixed(3)})`;
     mapCtx.fillRect(0, 0, tiles * scale, tiles * scale);
+  }
+  // Settlements that have been named show their name too —
+  // drawn BEFORE the huts, so a hut dot never hides under
+  // the settlement's own name chip.
+  for (const s of people.siteList()) {
+    if (!s.name) continue;
+    if (s.x < ox || s.x > ox + tiles - 1 || s.y < oy || s.y > oy + tiles - 1) continue;
+    chip(s.name, (s.x - ox) * scale, (s.y - oy) * scale, 'bold 11px Georgia, serif');
   }
   // Huts and worn trails, on top of the dim so they read at
   // night: brown dots for huts, dirt dots for worn paths.
@@ -2069,34 +2111,6 @@ function drawMap(): void {
   // parchment chip — the text's anti-aliased edge then blends
   // dark-on-cream (warm) instead of against the terrain,
   // where it could read as a rock-grey pixel on the map.
-  mapCtx.textAlign = 'center';
-  mapCtx.textBaseline = 'middle';
-  const chip = (name: string, px: number, py: number, font: string): void => {
-    mapCtx.font = font;
-    const w = Math.ceil(mapCtx.measureText(name).width) + 8;
-    const h = parseInt(font.match(/(\d+)px/)?.[1] ?? '10', 10) + 6;
-    // Clamp the chip inside the canvas — a seed near the edge
-    // must not push its label half off the map.
-    px = Math.max(w / 2 + 1, Math.min(tiles * scale - w / 2 - 1, px));
-    py = Math.max(h / 2 + 1, Math.min(tiles * scale - h / 2 - 1, py));
-    // Integer-aligned, opaque, no stroke: a semi-transparent
-    // chip on fractional coordinates anti-aliases its edges
-    // against the terrain underneath, and those blend pixels
-    // read as rock grey / glyph brown to the strict 0-count
-    // map checks. Sharp opaque edges have no blends at all.
-    const x0 = Math.round(px - w / 2);
-    const y0 = Math.round(py - h / 2);
-    mapCtx.fillStyle = '#f7ead0';
-    mapCtx.fillRect(x0, y0, w, h);
-    // Deep blue ink, not brown or black: a brown text's
-    // anti-aliased edge blends through the warm mid-browns
-    // the no-peak-glyph check counts, and a black text's edge
-    // blends through neutral greys the rock check counts.
-    // Blue ink on parchment avoids both — and reads like a
-    // hand-inked map label.
-    mapCtx.fillStyle = '#1e40af';
-    mapCtx.fillText(name, x0 + w / 2, y0 + h / 2);
-  };
   for (const c of names.continentsIn(ox, oy, ox + tiles - 1, oy + tiles - 1)) {
     chip(c.name, (c.cx - ox) * scale, (c.cy - oy) * scale, 'bold 15px Georgia, serif');
   }
@@ -2505,7 +2519,7 @@ function showPersonCard(id: number): void {
   const pickName = d.pick === 'none' ? 'no pick' : `${d.pick} pick`;
   const oreBits = [`Cu ${d.ore.copper}`, `Sn ${d.ore.tin}`, `Fe ${d.ore.iron}`, `C ${d.ore.coal}`].filter((b) => !b.endsWith(' 0')).join(' ');
   personNameEl.textContent = `${d.name} — ${d.state} · 👷 ${d.profession}`;
-  personStateEl.textContent = `Site ${d.site + 1} · 🪵 ${d.carried} wood · 🍎 ${d.food} food · 🌾 ${d.grain} grain · 🍞 ${d.bread} bread · 🌱 ${d.seeds.wheat + d.seeds.barley} seeds · 🔧 ${toolName} · ⛏️ ${pickName}${d.stone > 0 ? ` · 🪨 ${d.stone} stone` : ''}${oreBits ? ` · ⛏️ ${oreBits}` : ''}`;
+  personStateEl.textContent = `🏡 ${d.siteName ?? `Site ${d.site + 1}`} · 🪵 ${d.carried} wood · 🍎 ${d.food} food · 🌾 ${d.grain} grain · 🍞 ${d.bread} bread · 🌱 ${d.seeds.wheat + d.seeds.barley} seeds · 🔧 ${toolName} · ⛏️ ${pickName}${d.stone > 0 ? ` · 🪨 ${d.stone} stone` : ''}${oreBits ? ` · ⛏️ ${oreBits}` : ''}`;
   const n = d.needs;
   personNeedsEl.textContent =
     `🍗 ${Math.round(n.hunger)} · 💧 ${Math.round(n.thirst)} · ⚡ ${Math.round(n.energy)} · 🌡️ ${Math.round(n.warmth)} · ❤️ ${Math.round(n.health)}`;
@@ -2602,7 +2616,12 @@ mapCanvas.addEventListener('click', (e) => {
   ].join(' · ');
   mapInfoTouched = true;
   const place = names.placeAt(tx, ty);
-  const placeBits = `📍 ${place.chunk}, ${place.area}, ${place.continent}`;
+  const placeBits = [place.chunk, place.area, place.continent].filter(Boolean).length > 0
+    ? `📍 ${[place.chunk, place.area, place.continent].filter(Boolean).join(', ')}`
+    : '📍 Unnamed land — no one has named this place yet';
+  // A settlement beside the tapped tile reports its name.
+  const nearSite = people.siteList().find((s) => s.name && Math.max(Math.abs(s.x - tx), Math.abs(s.y - ty)) <= 2);
+  const siteBits = nearSite ? `🏡 ${nearSite.name}` : '';
   // Farm bits: a field tile reports its variety and crop,
   // a granary reports what is stored.
   const field = people.fieldAt(tx, ty);
@@ -2625,7 +2644,7 @@ mapCanvas.addEventListener('click', (e) => {
       break;
     }
   }
-  const allBits = [farmBits, furnaceBits].filter(Boolean).join(' · ');
+  const allBits = [farmBits, furnaceBits, siteBits].filter(Boolean).join(' · ');
   if (el) {
     const def = elementBySymbol(el)!;
     const left = sim.depositRemainingAt(tx, ty);
@@ -2946,13 +2965,19 @@ function advanceDays(n: number): void {
   },
   // Place-names: seeded, deterministic — continents, areas,
   // chunks. Same seed = same names; different seed = different.
-  continentNameAt: (x: number, y: number): string => names.continentNameAt(x, y),
-  areaNameAt: (x: number, y: number): string => names.areaNameAt(x, y),
-  chunkNameAt: (x: number, y: number): string => names.chunkNameAt(x, y),
+  continentNameAt: (x: number, y: number): string | null => names.continentNameAt(x, y),
+  areaNameAt: (x: number, y: number): string | null => names.areaNameAt(x, y),
+  chunkNameAt: (x: number, y: number): string | null => names.chunkNameAt(x, y),
   placeNameAt: (x: number, y: number) => names.placeAt(x, y),
+  // Emergent naming: the registry, who knows what, and the
+  // settlements' names.
+  namedPlaces: () => names.snapshot(),
+  personKnows: (id: number) => names.knownPlaces(id),
+  siteName: (site: number): string | null => names.siteName(site),
   mapLabels: () => ({
     continents: names.continentsIn(mapGeom.ox, mapGeom.oy, mapGeom.ox + mapGeom.tiles - 1, mapGeom.oy + mapGeom.tiles - 1),
     areas: names.areasIn(mapGeom.ox, mapGeom.oy, mapGeom.ox + mapGeom.tiles - 1, mapGeom.oy + mapGeom.tiles - 1),
+    sites: people.siteList().filter((s) => s.name && s.x >= mapGeom.ox && s.x <= mapGeom.ox + mapGeom.tiles - 1 && s.y >= mapGeom.oy && s.y <= mapGeom.oy + mapGeom.tiles - 1),
   }),
   // In-world place-name labels on the ground view (zoom
   // bands: far zoom-out = chunks, planet = areas, smallest

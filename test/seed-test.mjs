@@ -628,10 +628,11 @@ const wsWest = Wi.swayAt(42, tree.x, tree.y, 100, { dir: Math.PI, speed: 0.9, gu
 check('sway is deterministic, neighbours differ, calm and dead plants still', JSON.stringify(ws1) === JSON.stringify(ws1b) && Math.abs(ws1.dx - wsNeighbour.dx) > 0.01 && Math.abs(wsCalm.dx) < 1 && wsDead.dx === 0 && wsDead.lean === 0, { ws1, wsNeighbour, wsCalm, wsDead });
 check('sway follows the wind direction: east leans east, west leans west', ws1.dx > 1 && wsWest.dx < -1 && ws1.lean < 0 && wsWest.lean > 0, { ws1, wsWest });
 
-// — 11. Place-names: continents, areas, chunks. —
-//
-// Same seed = same names; different seeds = different names;
-// neighbouring chunks never share a name.
+// — 11. Emergent place-names: nothing is named at world
+// start; names only come from naming events, are
+// deterministic per seed + event, never collide with a
+// neighbour, and only show once more than one person knows
+// them. —
 const { build: buildNames } = require('esbuild');
 await buildNames({ entryPoints: ['src/names.ts'], bundle: true, format: 'esm', outfile: '/tmp/lr-names-test.mjs', logLevel: 'silent' });
 const N = await import('/tmp/lr-names-test.mjs');
@@ -641,41 +642,84 @@ const names42a = new N.Names(42, sc42.x, sc42.y);
 const names42b = new N.Names(42, sc42.x, sc42.y);
 const names99 = new N.Names(99, sc99.x, sc99.y);
 const namePts = [[0, 0], [40, 60], [-80, 120], [200, -150], [-200, -200], [64, 64]];
-const sameNames = namePts.every(
+// At world start nothing has a name: no continent, area or
+// chunk name exists, and every label list is empty.
+const unnamedAtStart = namePts.every(
   ([x, y]) =>
-    names42a.continentNameAt(x, y) === names42b.continentNameAt(x, y) &&
-    names42a.areaNameAt(x, y) === names42b.areaNameAt(x, y) &&
-    names42a.chunkNameAt(x, y) === names42b.chunkNameAt(x, y),
-);
-check('same seed = same place-names', sameNames, { sample: names42a.placeAt(0, 0) });
-const diffChunk = namePts.filter(([x, y]) => names42a.chunkNameAt(x, y) !== names99.chunkNameAt(x, y)).length;
-const diffCont = namePts.filter(([x, y]) => names42a.continentNameAt(x, y) !== names99.continentNameAt(x, y)).length;
-check('different seeds = different place-names', diffChunk >= 4 && diffCont >= 1, { diffChunk, diffCont });
-const chunkBlock = [];
-for (let cy = -2; cy <= 2; cy++) {
-  for (let cx = -2; cx <= 2; cx++) chunkBlock.push(names42a.chunkName(cx, cy));
+    names42a.continentNameAt(x, y) === null &&
+    names42a.areaNameAt(x, y) === null &&
+    names42a.chunkNameAt(x, y) === null &&
+    names42a.placeAt(x, y).chunk === null,
+) && names42a.snapshot().length === 0 &&
+  names42a.continentsFixed(-512, -512, 512, 512).length === 0 &&
+  names42a.continentsIn(-512, -512, 512, 512).length === 0 &&
+  names42a.areasIn(-256, -256, 256, 256).length === 0 &&
+  names42a.areasInView(-256, -256, 256, 256).length === 0;
+check('at world start nothing is named: no names, no labels', unnamedAtStart, { snapshot: names42a.snapshot().length });
+// The same naming event makes the same name; a different
+// seed makes different names; naming twice is idempotent.
+function nameAll(n, day, namers) {
+  const out = [];
+  for (const [x, y] of namePts) {
+    out.push(n.visit(x, y, day, namers[0]));
+  }
+  return out;
 }
-const chunkUnique = new Set(chunkBlock).size === chunkBlock.length;
-check('no two adjacent chunks share a name (5x5 block, all distinct)', chunkUnique, { names: chunkBlock.slice(0, 5) });
-const conts42 = names42a.continentsIn(-512, -512, 512, 512);
-const areas42 = names42a.areasIn(-256, -256, 256, 256);
-check('continents and areas exist with non-empty names', conts42.length >= 1 && areas42.length >= 1 && conts42.every((c) => c.name.length >= 3) && areas42.every((a) => a.name.length >= 3), { continents: conts42.length, areas: areas42.length, firstContinent: conts42[0]?.name });
-// Globe labels: a continent's fixed anchor is the same tile
-// whatever bounds you query (it is a land sample, never the
-// centroid of the land currently in view), and it sits on
-// real land — never ocean, snow or the polar cap. Same for
-// area seeds.
-const fixedWide = names42a.continentsFixed(-512, -512, 512, 512);
-const fixedNarrow = names42a.continentsFixed(-256, -256, 256, 256);
-const fixedSame = fixedNarrow.every((c) => {
-  const w = fixedWide.find((x) => x.id === c.id);
-  return w !== undefined && w.cx === c.cx && w.cy === c.cy && w.name === c.name;
-});
-const fixedOnLand = fixedWide.every((c) => W.elevationAt(Math.floor(c.cx), Math.floor(c.cy), 42) >= W.SEA_LEVEL);
-const areaSeedsOnLand = areas42.every((a) => W.elevationAt(Math.floor(a.cx), Math.floor(a.cy), 42) >= W.SEA_LEVEL);
-check('continent label anchors are fixed land tiles, identical across query bounds', fixedWide.length >= 1 && fixedSame && fixedOnLand && areaSeedsOnLand, { fixed: fixedWide.length, fixedSame, fixedOnLand, areaSeedsOnLand, first: fixedWide[0] });
-const chunkNeArea = namePts.every(([x, y]) => names42a.chunkNameAt(x, y) !== names42a.areaNameAt(x, y));
-check('a chunk never shares its area name', chunkNeArea, {});
+nameAll(names42a, 5, [0, 1]);
+nameAll(names42b, 5, [0, 1]);
+nameAll(names99, 5, [0, 1]);
+const snap42a = names42a.snapshot();
+const snap42b = names42b.snapshot();
+const snap99 = names99.snapshot();
+const sameEventSameName = JSON.stringify(snap42a) === JSON.stringify(snap42b) && snap42a.length > 0;
+const diffSeedDiffName = snap42a.filter((g) => {
+  const other = snap99.find((h) => h.key === g.key);
+  return other && other.name !== g.name;
+}).length;
+check('same seed + same naming event = same names; different seed = different names', sameEventSameName && diffSeedDiffName >= 4, { named: snap42a.length, diffSeedDiffName, first: snap42a[0]?.name });
+const again = names42a.namePlace('chunk', 'chunk:0:0', 5, [0, 1]);
+check('naming an already-named place returns its name', again === names42a.givenNameOf('chunk:0:0'), { again });
+// No two adjacent chunks share a name, and no chunk shares
+// its area's name — even when every chunk in a block is
+// named by the same founders on the same day.
+const blockNames = new N.Names(42, sc42.x, sc42.y);
+const blockArea = blockNames.areaAt(0, 0);
+const blockAreaKey = blockArea ? `area:${blockArea.comp}:${blockArea.region}` : null;
+if (blockAreaKey) blockNames.namePlace('area', blockAreaKey, 3, [0, 1]);
+const blockChunkNames = [];
+for (let cy = -2; cy <= 2; cy++) {
+  for (let cx = -2; cx <= 2; cx++) {
+    blockChunkNames.push(blockNames.namePlace('chunk', `chunk:${cx}:${cy}`, 3, [0, 1]));
+  }
+}
+const areaGiven = blockAreaKey ? blockNames.givenNameOf(blockAreaKey) : null;
+check('no two adjacent chunks share a name, and none shares its area name (5x5 block)', new Set(blockChunkNames).size === blockChunkNames.length && !blockChunkNames.includes(areaGiven), { names: blockChunkNames.slice(0, 5), areaGiven });
+// A name only SHOWS once more than one person knows it: a
+// lone namer's chunk stays hidden until a second person
+// learns it (visit or gossip).
+const lone = new N.Names(42, sc42.x, sc42.y);
+lone.namePlace('chunk', 'chunk:5:5', 2, [7]);
+const hiddenAlone = lone.chunkNameAt(5 * 16 + 8, 5 * 16 + 8) === null && lone.givenNameOf('chunk:5:5') !== null;
+lone.learn('chunk:5:5', 8);
+const shownAfterSpread = lone.chunkNameAt(5 * 16 + 8, 5 * 16 + 8) === lone.givenNameOf('chunk:5:5');
+check('a lone namer\u2019s name stays hidden until a second person knows it', hiddenAlone && shownAfterSpread, { name: lone.givenNameOf('chunk:5:5') });
+// A continent shows on the fixed-anchor list only once
+// named and known: hidden for one knower, listed for two.
+const contLone = new N.Names(42, sc42.x, sc42.y);
+const cid = contLone.continentIdAt(0, 0);
+contLone.namePlace('continent', `continent:${cid}`, 2, [7]);
+const contHidden = contLone.continentsFixed(-512, -512, 512, 512).length === 0;
+contLone.learn(`continent:${cid}`, 8);
+const contShown = contLone.continentsFixed(-512, -512, 512, 512).some((c) => c.id === cid);
+check('a continent lists on the fixed-anchor list only once named and known', contHidden && contShown, { cid });
+// Founders naming a settlement name the site, its chunk,
+// its area and its continent together — and the same
+// founding event repeats exactly.
+const foundA = new N.Names(42, sc42.x, sc42.y);
+const foundB = new N.Names(42, sc42.x, sc42.y);
+const siteA = foundA.nameSite(0, sc42.x, sc42.y, 1, [0, 1, 2]);
+const siteB = foundB.nameSite(0, sc42.x, sc42.y, 1, [0, 1, 2]);
+check('founders name the settlement, its chunk, area and continent together, deterministically', siteA === siteB && foundA.snapshot().length >= 4 && JSON.stringify(foundA.snapshot()) === JSON.stringify(foundB.snapshot()), { site: siteA, named: foundA.snapshot().length });
 
 // — 12. Knowledge: levels, experimentation, teaching, practice. —
 //
@@ -1209,6 +1253,38 @@ const shakeNow = dis.shakeAmp(qDay, 60);
 const shakeLater = dis.shakeAmp(qDay, 400);
 const kinds = new Set(dis.log.map((e) => e.kind));
 check('forced quake shakes now and not later; the log records every forced event', shakeNow > 0 && shakeLater === 0 && ['storm', 'fire', 'eruption', 'tornado', 'tsunami', 'mudslide', 'quake'].every((k) => kinds.has(k)), { shakeNow, shakeLater, kinds: [...kinds] });
+
+// — 16. Emergent naming in People: settlements name
+// themselves as people settle, travellers name the land
+// they walk, and gossip spreads names. Same seed + same
+// fixed-dt drive = same names. —
+function driveNaming(seed) {
+  const nm = new N.Names(seed, 0, 0);
+  const pp = new P.People(seed, stubWorld(seed), 0, 0, true);
+  pp.setNames(nm);
+  const before = nm.snapshot().length;
+  // 60 updates x 6 game-minutes = 360 game-minutes (6 hours)
+  // of settling, walking and talking on day 1.
+  for (let i = 0; i < 60; i++) pp.update(1, 6, 1, 720 + i * 6);
+  return { snapshot: nm.snapshot(), sites: pp.siteList(), before };
+}
+const named42a = driveNaming(42);
+const named42b = driveNaming(42);
+const named99 = driveNaming(99);
+const namedKinds = new Set(named42a.snapshot.map((g) => g.kind));
+check('nothing is named before the first update (day 1 start)', named42a.before === 0, { before: named42a.before });
+check('settlements name themselves as people settle (day 1)', named42a.sites.length >= 1 && named42a.sites.some((s) => s.name && s.name.length >= 3), { sites: named42a.sites.map((s) => s.name) });
+check('travellers name the land they walk: chunk, area and continent names exist', namedKinds.has('chunk') && namedKinds.has('area') && namedKinds.has('continent'), { kinds: [...namedKinds], named: named42a.snapshot.length });
+check('same seed + same fixed-dt drive = same names', JSON.stringify(named42a.snapshot) === JSON.stringify(named42b.snapshot) && JSON.stringify(named42a.sites) === JSON.stringify(named42b.sites), { named: named42a.snapshot.length });
+const siteNames42 = new Set(named42a.sites.map((s) => s.name).filter(Boolean));
+const siteNames99 = new Set(named99.sites.map((s) => s.name).filter(Boolean));
+const siteDiff = [...siteNames42].filter((n) => !siteNames99.has(n)).length;
+check('different seeds name their settlements differently', siteDiff >= 1, { siteNames42: [...siteNames42], siteNames99: [...siteNames99] });
+// Gossip: one person tells another a name they know.
+const gos = new N.Names(42, sc42.x, sc42.y);
+gos.namePlace('chunk', 'chunk:9:9', 4, [7]);
+const gossiped = gos.gossip(7, 8, () => 0);
+check('gossip spreads a name to a second person, and then it shows', gossiped === 'chunk:9:9' && gos.knows(8, 'chunk:9:9') && gos.chunkNameAt(9 * 16 + 8, 9 * 16 + 8) === gos.givenNameOf('chunk:9:9'), { gossiped });
 
 const simFails = results.filter((r) => !r.ok).length;
 console.log(`\n${results.length - simFails}/${results.length} seed checks passed (incl. sim)`);

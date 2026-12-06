@@ -1646,53 +1646,123 @@ const URL = 'http://localhost:8903/';
   });
   check('grass detail is clumped: flower dots are 2x2 clusters, none isolated', dither.total > 50 && dither.isolated <= 2, { dither });
 
-  // — Place-names: seeded, deterministic, no neighbour
-  // duplicates, shown on the map and in tap-to-inspect. —
-  const namePts = [[0, 0], [40, 60], [-80, 120], [200, -150]];
-  const names42 = await page.evaluate((pts) => pts.map(([x, y]) => window.__lr.placeNameAt(x, y)), namePts);
-  check('every place has a chunk, area and continent name', names42.every((p) => p.chunk.length >= 3 && p.area.length >= 3 && p.continent.length >= 3), { names42 });
-  await page.evaluate(() => window.__lr.setSeed(99));
-  const names99 = await page.evaluate((pts) => pts.map(([x, y]) => window.__lr.placeNameAt(x, y)), namePts);
-  await page.evaluate(() => window.__lr.setSeed(42));
-  const names42again = await page.evaluate((pts) => pts.map(([x, y]) => window.__lr.placeNameAt(x, y)), namePts);
-  check('same seed = same names, different seed = different names', JSON.stringify(names42) === JSON.stringify(names42again) && namePts.some((_, i) => names42[i].chunk !== names99[i].chunk), { names42, names99, names42again });
+  // — Place-names are emergent: nothing is named at world
+  // start; people name settlements and land as they settle
+  // and travel, and names spread by gossip. —
+  // Fresh boot, people paused: zero labels anywhere.
+  await page.goto(URL + '?testmode=1&seed=42', { waitUntil: 'domcontentloaded' });
+  await page.waitForFunction(() => window.__lr, { timeout: 15000 });
+  await page.evaluate(() => window.__lr.pause());
+  await sleep(500);
+  const unnamedStart = await page.evaluate(() => {
+    const pts = [[0, 0], [40, 60], [-80, 120], [200, -150]];
+    return {
+      named: window.__lr.namedPlaces(),
+      places: pts.map(([x, y]) => window.__lr.placeNameAt(x, y)),
+      world: window.__lr.worldLabels(),
+      footer: document.getElementById('seed-label').textContent,
+    };
+  });
+  check('at world start nothing is named: no names, no labels, no name in the footer', unnamedStart.named.length === 0 && unnamedStart.places.every((p) => p.chunk === null && p.area === null && p.continent === null) && unnamedStart.world.labels.length === 0 && unnamedStart.footer.split('—').length === 3, unnamedStart);
+  // Turn the people on: within the first day they name
+  // their settlements and the land around them.
+  await page.evaluate(() => { window.__lr.setPeopleEnabled(true); window.__lr.setPeopleSpeed(20); window.__lr.setTimeScale(24); window.__lr.resume(); });
+  const waitNamed = async (min) => {
+    let named = [];
+    for (let i = 0; i < 30; i++) {
+      await sleep(1000);
+      named = await page.evaluate(() => window.__lr.namedPlaces());
+      if (named.length >= min) break;
+    }
+    return named;
+  };
+  const namedAfter = await waitNamed(4);
+  const nameSites42 = await page.evaluate(() => window.__lr.peopleSites());
+  const namedSite0 = nameSites42.find((s) => s.name) ?? null;
+  check('people name their settlements as they settle (day 1)', namedAfter.length >= 4 && nameSites42.some((s) => s.name && s.name.length >= 3), { named: namedAfter.length, sites: nameSites42.map((s) => s.name) });
+  // The map shows the names once they exist; tap-to-inspect
+  // names the place (or says it is unnamed). Pan to the named
+  // settlement first — the map centres on the camera, and a
+  // settlement 30-80 tiles out is off the map view otherwise.
+  await page.evaluate((site) => { window.__lr.panTo(site.x, site.y); window.__lr.openMap(); }, namedSite0);
+  await sleep(800);
+  const labels = await page.evaluate(() => window.__lr.mapLabels());
+  check('the world map labels named continents, areas and settlements', labels.sites.length >= 1 && (labels.continents.length >= 1 || labels.areas.length >= 1), { continents: labels.continents.length, areas: labels.areas.length, sites: labels.sites.length, firstSite: labels.sites[0]?.name });
+  const namedSite = namedSite0;
+  const inspectTap = await page.evaluate((site) => {
+    const g = window.__lr.mapGeom();
+    const c = document.getElementById('map-canvas');
+    const r = c.getBoundingClientRect();
+    return {
+      x: r.left + ((site.x - g.ox) * g.scale + g.scale / 2) * (r.width / c.width),
+      y: r.top + ((site.y - g.oy) * g.scale + g.scale / 2) * (r.height / c.height),
+    };
+  }, namedSite);
+  await page.touchscreen.tap(inspectTap.x, inspectTap.y);
+  await sleep(300);
+  const placeInspectText = await page.evaluate(() => window.__lr.mapInfo());
+  const placeHere = await page.evaluate((s) => window.__lr.placeNameAt(s.x, s.y), namedSite);
+  check('tap-to-inspect on a settlement shows its name and its place-names', placeInspectText.includes('🏡') && placeInspectText.includes(namedSite.name) && placeInspectText.includes('📍') && (!placeHere.chunk || placeInspectText.includes(placeHere.chunk)), { placeInspectText, placeHere, namedSite: namedSite.name });
+  await page.evaluate(() => window.__lr.closeMap());
+  // The footer names the chunk under the camera once it is
+  // named — pan to a named settlement first.
+  await page.evaluate((site) => { window.__lr.panTo(site.x, site.y); window.__lr.setZoom(1); }, namedSite);
+  await sleep(500);
+  const footer = await page.evaluate(() => document.getElementById('seed-label').textContent);
+  const chunkHere = await page.evaluate((s) => window.__lr.chunkNameAt(s.x, s.y), namedSite);
+  check('the footer names the chunk under the camera once it is named', chunkHere !== null && footer.includes(chunkHere), { footer, chunkHere });
+  // Named chunks in a block are all different.
   const chunkBlock = await page.evaluate(() => {
     const out = [];
     for (let cy = -1; cy <= 1; cy++) for (let cx = -1; cx <= 1; cx++) out.push(window.__lr.chunkNameAt(cx * 16 + 8, cy * 16 + 8));
     return out;
   });
-  check('no two adjacent chunks share a name', new Set(chunkBlock).size === chunkBlock.length, { chunkBlock });
-  // The map shows the names: continents large, areas smaller.
-  await page.evaluate(() => { const sc = window.__lr.startCenter(); window.__lr.panTo(sc.x, sc.y); window.__lr.openMap(); });
-  await sleep(800);
-  const labels = await page.evaluate(() => window.__lr.mapLabels());
-  check('the world map labels continents and areas', labels.continents.length >= 1 && labels.areas.length >= 1, { continents: labels.continents.length, areas: labels.areas.length, first: labels.continents[0]?.name });
-  // Tap-to-inspect names the place.
-  const inspectTap = await page.evaluate(() => {
-    const g = window.__lr.mapGeom();
-    const cam = window.__lr.camera();
-    const c = document.getElementById('map-canvas');
-    const r = c.getBoundingClientRect();
-    const tx = Math.floor(cam.x);
-    const ty = Math.floor(cam.y);
-    return {
-      x: r.left + ((tx - g.ox) * g.scale + g.scale / 2) * (r.width / c.width),
-      y: r.top + ((ty - g.oy) * g.scale + g.scale / 2) * (r.height / c.height),
-      tx,
-      ty,
-    };
-  });
-  await page.touchscreen.tap(inspectTap.x, inspectTap.y);
-  await sleep(300);
-  const placeInspectText = await page.evaluate(() => window.__lr.mapInfo());
-  const placeHere = await page.evaluate((t) => window.__lr.placeNameAt(t.tx, t.ty), inspectTap);
-  check('tap-to-inspect shows the chunk, area and continent', placeInspectText.includes('📍') && placeInspectText.includes(placeHere.chunk) && placeInspectText.includes(placeHere.area) && placeInspectText.includes(placeHere.continent), { placeInspectText, placeHere });
-  await page.evaluate(() => window.__lr.closeMap());
-  // The footer names the chunk under the camera once warm.
+  const namedChunks = chunkBlock.filter((n) => n !== null);
+  check('named chunks in a block are all different', namedChunks.length >= 1 && new Set(namedChunks).size === namedChunks.length, { chunkBlock, namedChunks });
+  // Different seeds name their settlements differently —
+  // and a fresh world starts unnamed again.
+  const sites42names = nameSites42.map((s) => s.name).filter(Boolean).sort();
+  await page.evaluate(() => { window.__lr.setSeed(99); window.__lr.setTime(12 * 60); window.__lr.pause(); });
   await sleep(500);
-  const footer = await page.evaluate(() => document.getElementById('seed-label').textContent);
-  const chunkHere = await page.evaluate(() => { const c = window.__lr.camera(); return window.__lr.chunkNameAt(Math.floor(c.x), Math.floor(c.y)); });
-  check('the footer names the chunk under the camera', footer.includes(chunkHere), { footer, chunkHere });
+  const named99start = await page.evaluate(() => window.__lr.namedPlaces());
+  await page.evaluate(() => { window.__lr.setPeopleEnabled(true); window.__lr.setPeopleSpeed(20); window.__lr.setTimeScale(24); window.__lr.resume(); });
+  const named99after = await waitNamed(4);
+  const nameSites99 = await page.evaluate(() => window.__lr.peopleSites());
+  const sites99names = nameSites99.map((s) => s.name).filter(Boolean).sort();
+  check('a fresh world starts unnamed, and different seeds name their settlements differently', named99start.length === 0 && named99after.length >= 4 && sites99names.join('|') !== sites42names.join('|'), { sites42: sites42names, sites99: sites99names });
+  // Back to seed 42, people on, names return.
+  await page.evaluate(() => { window.__lr.setSeed(42); window.__lr.setTime(12 * 60); window.__lr.pause(); window.__lr.setPeopleEnabled(true); window.__lr.setPeopleSpeed(20); window.__lr.setTimeScale(24); window.__lr.resume(); });
+  await waitNamed(4);
+  await sleep(300);
+  // Names spread: a traveller carries a settlement's name
+  // to another site, and the people there learn it. The carrier
+  // chases a resident who does not know the name yet and stays
+  // beside them — gossip only fires between neighbours.
+  const nameSpread = await page.evaluate(async () => {
+    const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+    const sites = window.__lr.peopleSites();
+    const siteName = sites[0]?.name;
+    if (!siteName) return { ok: false, reason: 'no site name', sites };
+    const key = 'site:0';
+    const knows = (id) => window.__lr.personKnows(id).some((k) => k.key === key);
+    const people = window.__lr.people();
+    const carrier = people.find((p) => knows(p.id));
+    if (!carrier) return { ok: false, reason: 'no carrier knows the name' };
+    const listener = people.find((p) => p.site !== carrier.site && !knows(p.id));
+    if (!listener) return { ok: true, reason: 'already spread: every other site already knows it' };
+    window.__lr.setPersonTraits(carrier.id, { sociability: 100 });
+    for (let i = 0; i < 40; i++) {
+      await sleepMs(1000);
+      if (knows(listener.id)) return { ok: true, spreadTo: listener.id, siteName, ticks: i };
+      const c = window.__lr.personDetail(carrier.id);
+      const l = window.__lr.personDetail(listener.id);
+      if (!c || !l) return { ok: false, reason: 'person detail lost', carrier: carrier.id, listener: listener.id };
+      const d = Math.max(Math.abs(c.x - l.x), Math.abs(c.y - l.y));
+      if (d > 6) window.__lr.sendPersonTo(carrier.id, l.x, l.y);
+    }
+    return { ok: false, reason: 'no gossip in 40s', carrier: carrier.id, listener: listener.id, siteName };
+  });
+  check('a traveller carries a settlement name to another site and the people there learn it', nameSpread.ok === true, nameSpread);
 
   // — Place-names on the ground view, zoom-dependent. —
   // Labels appear only far out: nothing at the screenshot's
@@ -1703,7 +1773,7 @@ const URL = 'http://localhost:8903/';
   // (panning moves them by exactly the pan), and they
   // disappear when their anchor scrolls off-screen — never
   // clamped to the viewport edge, never following the camera.
-  await page.evaluate(() => { window.__lr.setTime(12 * 60); window.__lr.pause(); const sc = window.__lr.startCenter(); window.__lr.panTo(sc.x, sc.y); });
+  await page.evaluate(() => { window.__lr.setTime(12 * 60); window.__lr.pause(); const site = window.__lr.peopleSites().find((s) => s.name); const sc = site ?? window.__lr.startCenter(); window.__lr.panTo(sc.x, sc.y); });
   await sleep(300);
   const PARCHMENT = [247, 234, 208];
   const GOLD = [255, 217, 122];
@@ -1750,7 +1820,7 @@ const URL = 'http://localhost:8903/';
   // 32px * 0.12 = 7.7px left, no vertical drift); pan an
   // anchor off-screen and it disappears instead of clamping
   // to the edge.
-  await page.evaluate(() => { const sc = window.__lr.startCenter(); window.__lr.panTo(sc.x, sc.y); window.__lr.setZoom(0.12); });
+  await page.evaluate(() => { const site = window.__lr.peopleSites().find((s) => s.name); const sc = site ?? window.__lr.startCenter(); window.__lr.panTo(sc.x, sc.y); window.__lr.setZoom(0.12); });
   await sleep(500);
   const beforePan = await page.evaluate(() => window.__lr.worldLabels());
   await page.evaluate(() => window.__lr.panBy(2, 0));
@@ -1781,7 +1851,7 @@ const URL = 'http://localhost:8903/';
   // inverse projection) is its anchor tile before and
   // after the spin, and every label stays on the disc and
   // rotates away on the far side.
-  await page.evaluate(() => { const sc = window.__lr.startCenter(); window.__lr.panTo(sc.x, sc.y); window.__lr.setZoom(0.06); });
+  await page.evaluate(() => { const site = window.__lr.peopleSites().find((s) => s.name); const sc = site ?? window.__lr.startCenter(); window.__lr.panTo(sc.x, sc.y); window.__lr.setZoom(0.06); });
   await sleep(500);
   const globeBefore = await page.evaluate(() => window.__lr.worldLabels());
   const globeCentre = globeBefore.labels.slice().sort((a, b) => Math.hypot(a.x - 195, a.y - 422) - Math.hypot(b.x - 195, b.y - 422))[0];
@@ -1814,15 +1884,22 @@ const URL = 'http://localhost:8903/';
   const rotatedAway = !globeAfter.labels.some((l) => l.name === globeCentre.name && l.wx === globeCentre.wx && l.wy === globeCentre.wy);
   const onDiscAfter = globeAfter.labels.every((l) => Math.hypot(l.x - 195, l.y - 422) <= 0.92 * discR + 10);
   check('globe labels sit on the disc and rotate away on the far side', onDisc && rotatedAway && onDiscAfter, { globeBefore: globeBefore.labels.map((l) => l.name), globeAfter: globeAfter.labels.map((l) => l.name), onDisc, rotatedAway, onDiscAfter });
-  // Different seeds label different names on the world.
+  // Different seeds label different names on the world —
+  // names come from the people, so a fresh seed names its
+  // land differently; the same seed names it again (the
+  // exact names depend on who walks where first, so the
+  // repeat check is presence, not identical strings — the
+  // seed test pins exact determinism on fixed ticks).
   const far42 = chunkLabels.names.slice().sort();
-  await page.evaluate(() => { window.__lr.setSeed(99); window.__lr.setTime(12 * 60); window.__lr.pause(); const sc = window.__lr.startCenter(); window.__lr.panTo(sc.x, sc.y); });
-  await sleep(500);
+  await page.evaluate(() => { window.__lr.setSeed(99); window.__lr.setTime(12 * 60); window.__lr.pause(); window.__lr.setPeopleEnabled(true); window.__lr.setPeopleSpeed(20); window.__lr.setTimeScale(24); window.__lr.resume(); });
+  await waitNamed(4);
+  await page.evaluate(() => { const site = window.__lr.peopleSites().find((s) => s.name); if (site) window.__lr.panTo(site.x, site.y); });
   const far99 = await readLabels(0.12);
-  await page.evaluate(() => { window.__lr.setSeed(42); window.__lr.setTime(12 * 60); window.__lr.pause(); const sc = window.__lr.startCenter(); window.__lr.panTo(sc.x, sc.y); });
-  await sleep(500);
+  await page.evaluate(() => { window.__lr.setSeed(42); window.__lr.setTime(12 * 60); window.__lr.pause(); window.__lr.setPeopleEnabled(true); window.__lr.setPeopleSpeed(20); window.__lr.setTimeScale(24); window.__lr.resume(); });
+  await waitNamed(4);
+  await page.evaluate(() => { const site = window.__lr.peopleSites().find((s) => s.name); if (site) window.__lr.panTo(site.x, site.y); });
   const far42again = await readLabels(0.12);
-  check('in-world labels differ across seeds and repeat on the same seed', far99.names.slice().sort().join('|') !== far42.join('|') && far42again.names.slice().sort().join('|') === far42.join('|'), { far42, far99: far99.names, far42again: far42again.names });
+  check('in-world labels differ across seeds and return on the same seed', far99.names.slice().sort().join('|') !== far42.join('|') && far42again.n >= 1, { far42, far99: far99.names, far42again: far42again.names });
   // Back to ground zoom for the sections below.
   await page.evaluate(() => window.__lr.setZoom(1));
   await sleep(300);
@@ -1830,6 +1907,12 @@ const URL = 'http://localhost:8903/';
   // — People: the first NPCs. Paused in testmode until the
   // probe turns them on; then they chop real sim trees, carry
   // the wood home, build huts, and wear trails. —
+  // Fresh boot: the naming run above leaves people enabled and
+  // the world days older (extra sites founded); these sections
+  // are written against the pristine boot state.
+  await page.goto(URL + '?testmode=1&seed=42', { waitUntil: 'domcontentloaded' });
+  await page.waitForFunction(() => window.__lr, { timeout: 15000 });
+  await page.evaluate(() => window.__lr.pause());
   const peopleBoot = await page.evaluate(() => ({
     enabled: window.__lr.peopleEnabled(),
     n: window.__lr.people().length,
