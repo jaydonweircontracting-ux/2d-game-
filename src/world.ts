@@ -740,6 +740,38 @@ interface RiverSystem {
   lakes: Set<string>;
   /** Main stems + tributaries, in flow order, for tests/probes. */
   paths: Array<Array<[number, number]>>;
+  /** Lazily built chunk index (16-tile chunks): without it,
+   * every riverTilesIn call scanned ALL tiles of ALL systems
+   * within 200 tiles — ~15k string splits for one chunk query
+   * — which is what made 24x hitch (startCenter -> riverAt)
+   * and globe rows cost 100ms+ over fresh territory. */
+  tilesByChunk?: Map<string, Array<[number, number, number]>>;
+  lakesByChunk?: Map<string, Array<[number, number]>>;
+}
+
+/** Build the per-chunk index for a river system, once: each
+ * tile is parsed out of its "x,y" key a single time for the
+ * system's whole lifetime instead of once per query. */
+function indexRiverSystem(s: RiverSystem): void {
+  if (s.tilesByChunk) return;
+  const tbc = new Map<string, Array<[number, number, number]>>();
+  for (const [k, flow] of s.tiles) {
+    const [x, y] = k.split(',').map(Number);
+    const ck = `${Math.floor(x / CHUNK_TILES)},${Math.floor(y / CHUNK_TILES)}`;
+    let arr = tbc.get(ck);
+    if (!arr) { arr = []; tbc.set(ck, arr); }
+    arr.push([x, y, flow]);
+  }
+  const lbc = new Map<string, Array<[number, number]>>();
+  for (const k of s.lakes) {
+    const [x, y] = k.split(',').map(Number);
+    const ck = `${Math.floor(x / CHUNK_TILES)},${Math.floor(y / CHUNK_TILES)}`;
+    let arr = lbc.get(ck);
+    if (!arr) { arr = []; lbc.set(ck, arr); }
+    arr.push([x, y]);
+  }
+  s.tilesByChunk = tbc;
+  s.lakesByChunk = lbc;
 }
 
 const keyOf = (x: number, y: number): string => `${x},${y}`;
@@ -913,6 +945,12 @@ export class World {
   private elevCache = new Map<string, number>();
   /** Disaster scars, keyed "x,y". */
   private overrides = new Map<string, TileOverride>();
+  /** Bumped on every scar/heal: startCenter's answer is a
+   * pure function of (seed, years, overrides), so this is
+   * part of its memo key. */
+  private overrideVersion = 0;
+  /** Memoised start centre (see startCenter). */
+  private startCenterCache: { x: number; y: number; years: number; ov: number } | null = null;
 
   /** Cache caps: the terrain caches are pure functions of the
    * seed, so evicting an entry only costs a regeneration on
@@ -1005,6 +1043,7 @@ export class World {
     const k = keyOf(x, y);
     const cur = this.overrides.get(k) ?? {};
     this.overrides.set(k, { ...cur, ...patch });
+    this.overrideVersion++;
     this.elevCache.delete(k);
     this.chunks.delete(`${Math.floor(x / CHUNK_TILES)},${Math.floor(y / CHUNK_TILES)}`);
   }
@@ -1013,6 +1052,7 @@ export class World {
   clearTileOverride(x: number, y: number): void {
     const k = keyOf(x, y);
     if (!this.overrides.delete(k)) return;
+    this.overrideVersion++;
     this.elevCache.delete(k);
     this.chunks.delete(`${Math.floor(x / CHUNK_TILES)},${Math.floor(y / CHUNK_TILES)}`);
   }
@@ -1068,33 +1108,63 @@ export class World {
   }
 
   /** River + lake water tiles in a region: "x,y" -> flow.
-   * Busy stretches (flow >= 2) widen by one tile to the side. */
+   * Busy stretches (flow >= 2) widen by one tile to the side.
+   * Reads only the 16-tile chunks overlapping the region
+   * (per-system index) instead of every tile of every nearby
+   * system — the old scan was ~15k string splits per call. */
   riverTilesIn(x0: number, y0: number, x1: number, y1: number): Map<string, number> {
     const out = new Map<string, number>();
+    const ccx0 = Math.floor(x0 / CHUNK_TILES);
+    const ccx1 = Math.floor(x1 / CHUNK_TILES);
+    const ccy0 = Math.floor(y0 / CHUNK_TILES);
+    const ccy1 = Math.floor(y1 / CHUNK_TILES);
     for (const s of this.systemsFor(x0, y0, x1, y1)) {
-      for (const [k, flow] of s.tiles) {
-        const [x, y] = k.split(',').map(Number);
-        if (x < x0 || x > x1 || y < y0 || y > y1) continue;
-        out.set(k, flow);
-        if (flow >= 2) {
-          // Widen to one deterministic side.
-          const side = hash2(x, y, this.seed ^ 0x1d) < 0.5 ? 1 : -1;
-          const wk = keyOf(x + side, y);
-          if (!out.has(wk)) out.set(wk, 1);
+      indexRiverSystem(s);
+      for (let cy = ccy0; cy <= ccy1; cy++) {
+        for (let cx = ccx0; cx <= ccx1; cx++) {
+          const ck = `${cx},${cy}`;
+          const arr = s.tilesByChunk!.get(ck);
+          if (arr) {
+            for (const [x, y, flow] of arr) {
+              if (x < x0 || x > x1 || y < y0 || y > y1) continue;
+              out.set(keyOf(x, y), flow);
+              if (flow >= 2) {
+                // Widen to one deterministic side.
+                const side = hash2(x, y, this.seed ^ 0x1d) < 0.5 ? 1 : -1;
+                const wk = keyOf(x + side, y);
+                if (!out.has(wk)) out.set(wk, 1);
+              }
+            }
+          }
+          const larr = s.lakesByChunk!.get(ck);
+          if (larr) {
+            for (const [x, y] of larr) {
+              if (x < x0 || x > x1 || y < y0 || y > y1) continue;
+              const k = keyOf(x, y);
+              if (!out.has(k)) out.set(k, 0);
+            }
+          }
         }
-      }
-      for (const k of s.lakes) {
-        const [x, y] = k.split(',').map(Number);
-        if (x < x0 || x > x1 || y < y0 || y > y1) continue;
-        if (!out.has(k)) out.set(k, 0);
       }
     }
     return out;
   }
 
-  /** Is this tile river/lake water from a river system? */
+  /** Is this tile river/lake water from a river system?
+   * Membership checks against the nearby systems — NOT a
+   * full riverTilesIn scan (that made one tile cost ~15k
+   * string splits, and startCenter calls this hundreds of
+   * times per ship-route recompute). Note the widening rule
+   * does NOT apply here: riverTilesIn adds a busy river's
+   * side tile at (x±1, y), never at (x, y) itself, so a
+   * 1-tile query's size is set by membership alone — the
+   * old riverAt was exactly this membership test. */
   riverAt(x: number, y: number): boolean {
-    return this.riverTilesIn(x, y, x, y).size > 0;
+    const k = keyOf(x, y);
+    for (const s of this.systemsFor(x, y, x, y)) {
+      if (s.tiles.has(k) || s.lakes.has(k)) return true;
+    }
+    return false;
   }
 
   /** River paths (in flow order) clipped to a region. */
@@ -1183,22 +1253,39 @@ export class World {
 
   /** Where the view starts: on a river tile near the origin if
    * one exists, else on any water tile, else plain land. */
+  /** Where the world starts: the first river tile near the
+   * centre of the map, else the first sea tile, else (48,48).
+   * Memoised — the scan calls riverAt hundreds of times and
+   * shipRoutes calls this on every placement recompute, which
+   * is what made 24x spend 70% of its CPU here. The answer is
+   * a pure function of (seed, years, overrides). */
   startCenter(): { x: number; y: number } {
-    for (let r = 0; r <= 120; r += 8) {
+    const c = this.startCenterCache;
+    if (c && c.years === this.years && c.ov === this.overrideVersion) {
+      return { x: c.x, y: c.y };
+    }
+    let found: { x: number; y: number } | null = null;
+    for (let r = 0; r <= 120 && !found; r += 8) {
       for (let y = 48 - r; y <= 48 + r; y += 4) {
         for (let x = 48 - r; x <= 48 + r; x += 4) {
-          if (this.riverAt(x, y)) return { x, y };
+          if (this.riverAt(x, y)) { found = { x, y }; break; }
+        }
+        if (found) break;
+      }
+    }
+    if (!found) {
+      for (let r = 0; r <= 120 && !found; r += 8) {
+        for (let y = 48 - r; y <= 48 + r; y += 4) {
+          for (let x = 48 - r; x <= 48 + r; x += 4) {
+            if (this.elevation(x, y) < SEA_LEVEL) { found = { x, y }; break; }
+          }
+          if (found) break;
         }
       }
     }
-    for (let r = 0; r <= 120; r += 8) {
-      for (let y = 48 - r; y <= 48 + r; y += 4) {
-        for (let x = 48 - r; x <= 48 + r; x += 4) {
-          if (this.elevation(x, y) < SEA_LEVEL) return { x, y };
-        }
-      }
-    }
-    return { x: 48, y: 48 };
+    const out = found ?? { x: 48, y: 48 };
+    this.startCenterCache = { x: out.x, y: out.y, years: this.years, ov: this.overrideVersion };
+    return out;
   }
 
   generatedChunks(): number {

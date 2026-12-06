@@ -3478,10 +3478,18 @@ function globeKey(cx: number, cy: number): string {
  * Shared by the map panel's synchronous renderGlobe and the
  * planet view's budgeted bake job, so both paint the same
  * pixels. */
-function paintGlobeRow(d: Uint8ClampedArray, S: number, py: number, cx: number, cy: number): void {
+/** Paint one row of the globe bake, from startPx to the row's
+ * end — or stop early at the deadline (checked every 32 px)
+ * and return the next px to paint, so a row over fresh
+ * territory can never blow the frame budget: one row used to
+ * cost 100ms+ there (a fresh chunk per few pixels), and the
+ * old per-row check only caught it after the fact. Returns S
+ * when the row is complete. */
+function paintGlobeRow(d: Uint8ClampedArray, S: number, py: number, cx: number, cy: number, startPx: number, deadline: number): number {
   const R = S / 2 - 4;
   const cc = S / 2;
-  for (let px = 0; px < S; px++) {
+  for (let px = startPx; px < S; px++) {
+    if ((px & 31) === 0 && px > startPx && performance.now() >= deadline) return px;
     const dx = px - cc;
     const dy = py - cc;
     const i = (py * S + px) * 4;
@@ -3533,6 +3541,7 @@ function paintGlobeRow(d: Uint8ClampedArray, S: number, py: number, cx: number, 
     d[i + 2] = Math.round(b);
     d[i + 3] = 255;
   }
+  return S;
 }
 
 /** Render the planet once into an offscreen canvas, centred
@@ -3544,7 +3553,7 @@ function renderGlobe(cx: number, cy: number): HTMLCanvasElement {
   cv.height = S;
   const g = cv.getContext('2d')!;
   const img = g.createImageData(S, S);
-  for (let py = 0; py < S; py++) paintGlobeRow(img.data, S, py, cx, cy);
+  for (let py = 0; py < S; py++) paintGlobeRow(img.data, S, py, cx, cy, 0, Infinity);
   g.putImageData(img, 0, 0);
   return cv;
 }
@@ -3691,6 +3700,8 @@ interface GlobeBakeJob {
   g: CanvasRenderingContext2D;
   img: ImageData;
   nextRow: number;
+  /** Pixel within nextRow to resume from (mid-row deadline). */
+  nextPx: number;
 }
 let planetBakeJob: GlobeBakeJob | null = null;
 /** Max ms a bake may spend in one frame. */
@@ -3709,6 +3720,7 @@ function startPlanetBake(cx: number, cy: number): GlobeBakeJob {
     g,
     img: g.createImageData(GLOBE_S, GLOBE_S),
     nextRow: 0,
+    nextPx: 0,
   };
   planetBakeJob = job;
   return job;
@@ -3716,16 +3728,19 @@ function startPlanetBake(cx: number, cy: number): GlobeBakeJob {
 
 /** Paint rows of the bake job until the frame budget is spent.
  * Returns true when the surface is complete and installed as
- * the planet cache. */
+ * the planet cache. The deadline is checked INSIDE each row
+ * (every 32 px) and the row resumes mid-row next frame — a
+ * row over fresh territory used to cost 100ms+ in one go
+ * (a fresh chunk per few pixels) and the old per-row check
+ * only caught it after the fact. */
 function stepPlanetBake(job: GlobeBakeJob): boolean {
-  const t0 = performance.now();
+  const deadline = performance.now() + PLANET_BAKE_BUDGET_MS;
   while (job.nextRow < GLOBE_S) {
-    paintGlobeRow(job.img.data, GLOBE_S, job.nextRow, job.cx, job.cy);
+    job.nextPx = paintGlobeRow(job.img.data, GLOBE_S, job.nextRow, job.cx, job.cy, job.nextPx, deadline);
+    if (job.nextPx < GLOBE_S) break; // row unfinished: budget spent
     job.nextRow++;
-    // Checked after EVERY row: one row can cost ~13ms over
-    // fresh territory (chunk generation), so a coarser check
-    // would still blow the frame budget.
-    if (performance.now() - t0 >= PLANET_BAKE_BUDGET_MS) break;
+    job.nextPx = 0;
+    if (performance.now() >= deadline) break;
   }
   if (job.nextRow >= GLOBE_S) {
     job.g.putImageData(job.img, 0, 0);

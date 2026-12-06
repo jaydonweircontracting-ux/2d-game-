@@ -94,6 +94,93 @@ for (let i = 0; i < 300000; i++) cap.elevation(i - 150000, (i * 7) % 5000 - 2500
 check('elevation memo stays capped after 300k distinct tiles', cap.cacheSizes().elev <= 262144, { elev: cap.cacheSizes().elev });
 check('elevation still exact after memo eviction', cap.elevation(10, 10) === a1.elevation(10, 10), {});
 
+// 2c. River fast paths are behaviour-identical (perf pass):
+// riverAt used to be a full riverTilesIn scan per tile and
+// startCenter scanned it hundreds of times per ship-route
+// recompute; both are now indexed/memoised. These pin the
+// equivalence: fast riverAt agrees with the region query
+// tile by tile, region queries agree whole or per chunk,
+// and startCenter is stable + matches a direct scan.
+for (const seed of [42, 99]) {
+  const w = new W.World(seed);
+  const region = riverKeySet(w, X0, Y0, X1, Y1);
+  // riverAt must equal the OLD definition — a 1-tile region
+  // query's size. (A widened side tile counts in a REGION
+  // query but not in riverAt: the widening lands at (x±1,y),
+  // never at the queried tile itself — so the two are only
+  // equal tile-by-tile against 1-tile queries, not against
+  // the region set.)
+  let mismatch = 0;
+  let riverTiles = 0;
+  for (let y = Y0; y <= Y1; y += 2) {
+    for (let x = X0; x <= X1; x += 2) {
+      const at = w.riverAt(x, y);
+      const ref = w.riverTilesIn(x, y, x, y).size > 0;
+      if (at) riverTiles++;
+      if (at !== ref) mismatch++;
+    }
+  }
+  check(`riverAt agrees with the 1-tile region query (seed ${seed})`, mismatch === 0, { mismatch, riverTiles });
+  // The widening rule survived the index rewrite: a busy
+  // river tile's deterministic side tile is in the region map.
+  const regionMap = w.riverTilesIn(X0, Y0, X1, Y1);
+  let busyChecked = 0;
+  let widenOk = true;
+  for (const [k, flow] of regionMap) {
+    if (flow < 2) continue;
+    const [x, y] = k.split(',').map(Number);
+    const side = W.hash2(x, y, w.seed ^ 0x1d) < 0.5 ? 1 : -1;
+    if (!regionMap.has(`${x + side},${y}`)) widenOk = false;
+    if (++busyChecked >= 20) break;
+  }
+  check(`busy river stretches still widen to one side (seed ${seed})`, widenOk && busyChecked > 0, { busyChecked });
+  // Whole region vs union of per-chunk queries.
+  const union = new Set();
+  for (let cy = Math.floor(Y0 / 16); cy <= Math.floor(Y1 / 16); cy++) {
+    for (let cx = Math.floor(X0 / 16); cx <= Math.floor(X1 / 16); cx++) {
+      for (const k of riverKeySet(w, cx * 16, cy * 16, cx * 16 + 15, cy * 16 + 15)) union.add(k);
+    }
+  }
+  check(`riverTilesIn whole region = union of per-chunk queries (seed ${seed})`, jaccard(region, union) === 1, { region: region.size, union: union.size });
+}
+{
+  // startCenter: stable across calls, identical on a fresh
+  // World, and equal to a direct scan in the same order.
+  const refScan = (w) => {
+    for (let r = 0; r <= 120; r += 8) {
+      for (let y = 48 - r; y <= 48 + r; y += 4) {
+        for (let x = 48 - r; x <= 48 + r; x += 4) {
+          if (w.riverAt(x, y)) return { x, y };
+        }
+      }
+    }
+    for (let r = 0; r <= 120; r += 8) {
+      for (let y = 48 - r; y <= 48 + r; y += 4) {
+        for (let x = 48 - r; x <= 48 + r; x += 4) {
+          if (w.elevation(x, y) < W.SEA_LEVEL) return { x, y };
+        }
+      }
+    }
+    return { x: 48, y: 48 };
+  };
+  const w = new W.World(42);
+  const sc1 = w.startCenter();
+  const sc2 = w.startCenter();
+  const scFresh = new W.World(42).startCenter();
+  const scRef = refScan(w);
+  check('startCenter stable across calls and identical on a fresh World', sc1.x === sc2.x && sc1.y === sc2.y && sc1.x === scFresh.x && sc1.y === scFresh.y, { sc1, scFresh });
+  check('startCenter matches a direct scan in the same order', sc1.x === scRef.x && sc1.y === scRef.y, { sc1, scRef });
+  // The memo follows the year clock: a year change re-scans,
+  // and coming back restores the original answer.
+  const w1 = new W.World(42);
+  w1.setYears(1);
+  const scY1 = w1.startCenter();
+  const refY1 = refScan(w1);
+  w1.setYears(0);
+  const scBack = w1.startCenter();
+  check('startCenter re-scans after setYears and restores on return', scY1.x === refY1.x && scY1.y === refY1.y && scBack.x === sc1.x && scBack.y === sc1.y, { scY1, refY1, scBack, sc1 });
+}
+
 // 3. Different seeds = genuinely different geography.
 const b = new W.World(99);
 const s3 = sample(b, X0, Y0, X1, Y1);

@@ -644,6 +644,41 @@ export const ROCK_RADIUS = 20;
 
 const key = (x: number, y: number): string => `${x},${y}`;
 
+/** A set of tiles as Map<x, Set<y>> — O(1) lookups with no
+ * string allocation and exact for any integer tile. The BFS
+ * used to pay key()'s `${x},${y}` string 3x per neighbour
+ * (seen + prev + walkable's barrier check) plus a linear
+ * .some() scan over every hut/fire/furnace — that was the
+ * 24x hotspot (findPath 42% of CPU). */
+type TileSet = Map<number, Set<number>>;
+const tileSetHas = (s: TileSet, x: number, y: number): boolean => s.get(x)?.has(y) ?? false;
+const tileSetAdd = (s: TileSet, x: number, y: number): void => {
+  let c = s.get(x);
+  if (!c) { c = new Set(); s.set(x, c); }
+  c.add(y);
+};
+const tileSetDelete = (s: TileSet, x: number, y: number): void => {
+  const c = s.get(x);
+  if (!c) return;
+  c.delete(y);
+  if (c.size === 0) s.delete(x);
+};
+
+/** One expanding BFS frontier, shared across the approach
+ * attempts of a single decision (see newSharedBfs). */
+interface SharedBfs {
+  from: { x: number; y: number };
+  walker: Person | null;
+  /** Neighbour order, fixed by the first attempt's shuffle. */
+  dirs: Array<{ x: number; y: number }> | null;
+  queue: Array<{ x: number; y: number }>;
+  head: number;
+  seen: TileSet;
+  prev: Map<number, Map<number, { x: number; y: number }>>;
+  /** True when the frontier drained or hit its node budget. */
+  done: boolean;
+}
+
 export class People {
   readonly seed: number;
   private w: PeopleWorld;
@@ -745,7 +780,13 @@ export class People {
    * main.ts so a completed goal is chronicled. shipRoutes
    * is set by main.ts (valdrin.ts) so journeys can sail. */
   private walls = new Map<number, Set<string>>();
-  private barrierTiles = new Set<string>();
+  private barrierTiles: TileSet = new Map();
+  /** O(1) obstacle tiles for walkable() — maintained
+   * incrementally at the (few) places huts/fires/furnaces
+   * are added or removed, so the BFS never scans the lists. */
+  private hutTiles: TileSet = new Map();
+  private fireTiles: TileSet = new Map();
+  private furnaceTiles: TileSet = new Map();
   private castles: Castle[] = [];
   private roads = new Set<string>();
   private goalEvents: Array<{ id: number; name: string; kind: GoalKind; day: number }> = [];
@@ -1100,15 +1141,15 @@ export class People {
   walkable(x: number, y: number): boolean {
     const t = this.w.terrainAt(x, y);
     if (t === 'water' || t === 'shallow' || t === 'tree') return false;
-    if (this.huts.some((h) => h.x === x && h.y === y)) return false;
-    if (this.fires.some((f) => f.x === x && f.y === y)) return false;
-    if (this.industry.furnaces.some((f) => f.x === x && f.y === y)) return false;
+    if (tileSetHas(this.hutTiles, x, y)) return false;
+    if (tileSetHas(this.fireTiles, x, y)) return false;
+    if (tileSetHas(this.furnaceTiles, x, y)) return false;
     // Palisade walls and castle keeps are real barriers:
     // pathfinding routes around them and through the gates
     // (ring tiles left unbuilt). A person standing ON a tile
     // that just became a wall is still allowed to leave it —
     // callers that path FROM a barrier tile pass through.
-    if (this.barrierTiles.has(key(x, y))) return false;
+    if (tileSetHas(this.barrierTiles, x, y)) return false;
     return true;
   }
 
@@ -1124,18 +1165,32 @@ export class People {
     return this.walkable(x, y);
   }
 
-  private findPath(from: { x: number; y: number }, to: { x: number; y: number }, maxNodes = 20000, walker: Person | null = null): Array<{ x: number; y: number }> | null {
-    // The neighbour order is shuffled per path: a fixed
-    // order made every person take the identical route and
-    // walk in a line. (BFS still finds a shortest path —
-    // only which shortest path varies.)
-    const shuffledDirs = [{ x: 1, y: 0 }, { x: -1, y: 0 }, { x: 0, y: 1 }, { x: 0, y: -1 }];
-    for (let i = shuffledDirs.length - 1; i > 0; i--) {
+  /** The four neighbour directions in a fresh shuffled
+   * order (3 rng() calls). A fixed order made every person
+   * take the identical route and walk in a line; BFS still
+   * finds a shortest path — only which shortest path
+   * varies. */
+  private shuffledDirs(): Array<{ x: number; y: number }> {
+    const dirs = [{ x: 1, y: 0 }, { x: -1, y: 0 }, { x: 0, y: 1 }, { x: 0, y: -1 }];
+    for (let i = dirs.length - 1; i > 0; i--) {
       const j = Math.floor(this.rng() * (i + 1));
-      [shuffledDirs[i], shuffledDirs[j]] = [shuffledDirs[j], shuffledDirs[i]];
+      [dirs[i], dirs[j]] = [dirs[j], dirs[i]];
     }
-    const prev = new Map<string, { x: number; y: number }>();
-    const seen = new Set<string>([key(from.x, from.y)]);
+    return dirs;
+  }
+
+  private findPath(from: { x: number; y: number }, to: { x: number; y: number }, maxNodes = 20000, walker: Person | null = null): Array<{ x: number; y: number }> | null {
+    return this.bfs(from, to, maxNodes, walker, this.shuffledDirs()).path;
+  }
+
+  /** One BFS. `exhausted` is true when the search visited
+   * the whole reachable region (queue drained) instead of
+   * hitting the node cap — only then is `seen` the complete
+   * reachable set, which findFirstApproach reuses. */
+  private bfs(from: { x: number; y: number }, to: { x: number; y: number }, maxNodes: number, walker: Person | null, dirs: Array<{ x: number; y: number }>): { path: Array<{ x: number; y: number }> | null; exhausted: boolean; seen: TileSet } {
+    const prev = new Map<number, Map<number, { x: number; y: number }>>();
+    const seen: TileSet = new Map();
+    tileSetAdd(seen, from.x, from.y);
     const queue: Array<{ x: number; y: number }> = [{ ...from }];
     let head = 0;
     while (head < queue.length && queue.length <= maxNodes) {
@@ -1145,24 +1200,119 @@ export class People {
         let c: { x: number; y: number } | undefined = cur;
         while (c && !(c.x === from.x && c.y === from.y)) {
           path.push({ ...c });
-          c = prev.get(key(c.x, c.y));
+          c = prev.get(c.x)?.get(c.y);
         }
         path.reverse();
-        return path;
+        return { path, exhausted: false, seen };
       }
-      for (const d of shuffledDirs) {
+      for (const d of dirs) {
         const nx = cur.x + d.x;
         const ny = cur.y + d.y;
-        const k = key(nx, ny);
-        if (seen.has(k)) continue;
+        if (tileSetHas(seen, nx, ny)) continue;
         // The destination itself is always reachable — a
         // person can arrive at their tree even if another
         // person is standing beside it.
         if ((nx !== to.x || ny !== to.y) && !this.walkableFor(walker, nx, ny)) continue;
-        seen.add(k);
-        prev.set(k, { ...cur });
+        tileSetAdd(seen, nx, ny);
+        let col = prev.get(nx);
+        if (!col) { col = new Map(); prev.set(nx, col); }
+        col.set(ny, { ...cur });
         queue.push({ x: nx, y: ny });
       }
+    }
+    return { path: null, exhausted: head >= queue.length, seen };
+  }
+
+  /** Try approach tiles in order from the same start and
+   * return the first reachable one's path. A failed BFS
+   * that exhausted the whole reachable region proves every
+   * later target outside that region is unreachable too, so
+   * those attempts are skipped — same result, no re-search.
+   * Each attempt still burns the same 3 rng() calls
+   * findPath would for its shuffle, so the sim's random
+   * stream and every returned path are identical to the
+   * uncached version. `region` is carried across the calls
+   * of one decision (same start, same walker, world
+   * unchanged within the call); targets must be walkable
+   * tiles, so the destination exemption never engages.
+   * (Used by the single-candidate go* sites — at most 4
+   * attempts, where the exact per-attempt BFS is cheap.
+   * pickTree uses the shared frontier instead: up to 32
+   * attempts, where a fresh capped BFS per attempt was the
+   * 24x hitch.) */
+  private findFirstApproach(from: { x: number; y: number }, targets: Array<{ x: number; y: number }>, maxNodes: number, walker: Person | null, region: { seen: TileSet | null }): { path: Array<{ x: number; y: number }>; target: { x: number; y: number } } | null {
+    for (const t of targets) {
+      const dirs = this.shuffledDirs();
+      if (region.seen && !tileSetHas(region.seen, t.x, t.y)) continue;
+      const res = this.bfs(from, t, maxNodes, walker, dirs);
+      if (res.path) return { path: res.path, target: t };
+      if (res.exhausted) region.seen = res.seen;
+    }
+    return null;
+  }
+
+  /** Shared BFS state for one decision (one pickTree call):
+   * one expanding frontier from the same start, reused
+   * across every approach attempt. The old code ran a fresh
+   * 20,000-node BFS per attempt — up to 32 of them per pick,
+   * each re-exploring the same region when the tree sat
+   * across a river (the 300–1000ms hitches at 24x). One
+   * shared frontier explores the region once (same 20,000
+   * node total budget) and serves every attempt. */
+  private newSharedBfs(from: { x: number; y: number }, walker: Person | null): SharedBfs {
+    const seen: TileSet = new Map();
+    tileSetAdd(seen, from.x, from.y);
+    return { from: { ...from }, walker, dirs: null, queue: [{ ...from }], head: 0, seen, prev: new Map(), done: false };
+  }
+
+  /** First reachable approach tile from the shared frontier.
+   * Each target still burns the same 3 rng() calls findPath
+   * would for its shuffle (the first burn sets the shared
+   * neighbour order; later burns are discarded), so the
+   * sim's random stream is identical to the per-attempt
+   * version. The chosen target and the path length are
+   * identical too — only which equal-length route is taken
+   * can differ when the first approach fails, because the
+   * shared frontier keeps the first attempt's neighbour
+   * order instead of re-shuffling per attempt. */
+  private findFirstApproachShared(targets: Array<{ x: number; y: number }>, bfs: SharedBfs): { path: Array<{ x: number; y: number }>; target: { x: number; y: number } } | null {
+    for (const t of targets) {
+      const dirs = this.shuffledDirs();
+      if (!bfs.dirs) bfs.dirs = dirs;
+      // Expand the shared frontier until this target is
+      // enqueued (path ready) or the frontier is done
+      // (capped at one attempt's budget, or drained).
+      while (!bfs.done && !tileSetHas(bfs.seen, t.x, t.y)) {
+        if (bfs.head >= bfs.queue.length) { bfs.done = true; break; }
+        if (bfs.queue.length > 20000) { bfs.done = true; break; }
+        const cur = bfs.queue[bfs.head++];
+        for (const d of bfs.dirs) {
+          const nx = cur.x + d.x;
+          const ny = cur.y + d.y;
+          if (tileSetHas(bfs.seen, nx, ny)) continue;
+          if ((nx !== t.x || ny !== t.y) && !this.walkableFor(bfs.walker, nx, ny)) continue;
+          tileSetAdd(bfs.seen, nx, ny);
+          let col = bfs.prev.get(nx);
+          if (!col) { col = new Map(); bfs.prev.set(nx, col); }
+          col.set(ny, { ...cur });
+          bfs.queue.push({ x: nx, y: ny });
+        }
+      }
+      if (tileSetHas(bfs.seen, t.x, t.y)) {
+        const path: Array<{ x: number; y: number }> = [];
+        let c: { x: number; y: number } | undefined = { x: t.x, y: t.y };
+        while (c && !(c.x === bfs.from.x && c.y === bfs.from.y)) {
+          path.push({ ...c });
+          c = bfs.prev.get(c.x)?.get(c.y);
+        }
+        path.reverse();
+        return { path, target: t };
+      }
+      // Not in the explored region (and the frontier is
+      // done or it would be there): unreachable within
+      // budget — same answer a fresh capped BFS gives for
+      // any target whose shortest path needs more than one
+      // attempt's exploration.
     }
     return null;
   }
@@ -2080,6 +2230,11 @@ export class People {
    * idling when home is far away — and an approach tile
    * beside it. Returns false if there is no water in reach. */
   private goDrink(p: Person): boolean {
+    // One failed BFS that exhausted the region proves the
+    // rest of this call's attempts unreachable — the region
+    // is shared across water tiles (same start, same
+    // walker). See findFirstApproach.
+    const region = { seen: null as TileSet | null };
     for (let r = 1; r <= WATER_RADIUS; r++) {
       for (let dy = -r; dy <= r; dy++) {
         for (let dx = -r; dx <= r; dx++) {
@@ -2090,19 +2245,22 @@ export class People {
           if (t !== 'water' && t !== 'shallow') continue;
           // An approach tile beside the water.
           const dirs = [{ x: 1, y: 0 }, { x: -1, y: 0 }, { x: 0, y: 1 }, { x: 0, y: -1 }];
+          const targets: Array<{ x: number; y: number }> = [];
           for (const d of dirs) {
             const ax = wx + d.x;
             const ay = wy + d.y;
             if (!this.walkable(ax, ay)) continue;
-            const path = this.findPath({ x: p.x, y: p.y }, { x: ax, y: ay }, 20000, p);
-            if (!path) continue;
-            p.target = { x: ax, y: ay };
-            p.path = path;
-            p.pathI = 0;
-            p.state = 'toWater';
-            if (path.length === 0) p.state = 'drink';
-            return true;
+            targets.push({ x: ax, y: ay });
           }
+          const hit = this.findFirstApproach({ x: p.x, y: p.y }, targets, 20000, p, region);
+          if (!hit) continue;
+          const path = hit.path;
+          p.target = { x: hit.target.x, y: hit.target.y };
+          p.path = path;
+          p.pathI = 0;
+          p.state = 'toWater';
+          if (path.length === 0) p.state = 'drink';
+          return true;
         }
       }
     }
@@ -2120,12 +2278,16 @@ export class People {
       const j = Math.floor(this.rng() * (i + 1));
       [dirs[i], dirs[j]] = [dirs[j], dirs[i]];
     }
+    const targets: Array<{ x: number; y: number }> = [];
     for (const d of dirs) {
       const ax = found.x + d.x;
       const ay = found.y + d.y;
       if (!this.walkable(ax, ay)) continue;
-      const path = this.findPath({ x: p.x, y: p.y }, { x: ax, y: ay }, 20000, p);
-      if (!path) continue;
+      targets.push({ x: ax, y: ay });
+    }
+    const hit = this.findFirstApproach({ x: p.x, y: p.y }, targets, 20000, p, { seen: null });
+    if (hit) {
+      const path = hit.path;
       p.target = { x: found.x, y: found.y };
       p.path = path;
       p.pathI = 0;
@@ -2161,13 +2323,17 @@ export class People {
       const j = Math.floor(this.rng() * (i + 1));
       [dirs[i], dirs[j]] = [dirs[j], dirs[i]];
     }
+    const targets: Array<{ x: number; y: number }> = [];
     for (const d of dirs) {
       const ax = fire.x + d.x;
       const ay = fire.y + d.y;
       if (!this.walkable(ax, ay)) continue;
-      const path = this.findPath({ x: p.x, y: p.y }, { x: ax, y: ay }, 20000, p);
-      if (!path) continue;
-      p.target = { x: ax, y: ay };
+      targets.push({ x: ax, y: ay });
+    }
+    const hit = this.findFirstApproach({ x: p.x, y: p.y }, targets, 20000, p, { seen: null });
+    if (hit) {
+      const path = hit.path;
+      p.target = { x: hit.target.x, y: hit.target.y };
       p.path = path;
       p.pathI = 0;
       p.state = 'toFire';
@@ -2309,12 +2475,16 @@ export class People {
       const j = Math.floor(this.rng() * (i + 1));
       [dirs[i], dirs[j]] = [dirs[j], dirs[i]];
     }
+    const targets: Array<{ x: number; y: number }> = [];
     for (const d of dirs) {
       const ax = crop.x + d.x;
       const ay = crop.y + d.y;
       if (!this.walkable(ax, ay)) continue;
-      const path = this.findPath({ x: p.x, y: p.y }, { x: ax, y: ay }, 20000, p);
-      if (!path) continue;
+      targets.push({ x: ax, y: ay });
+    }
+    const hit = this.findFirstApproach({ x: p.x, y: p.y }, targets, 20000, p, { seen: null });
+    if (hit) {
+      const path = hit.path;
       p.target = { x: crop.x, y: crop.y };
       p.path = path;
       p.pathI = 0;
@@ -2563,12 +2733,16 @@ export class People {
       const j = Math.floor(this.rng() * (i + 1));
       [dirs[i], dirs[j]] = [dirs[j], dirs[i]];
     }
+    const targets: Array<{ x: number; y: number }> = [];
     for (const d of dirs) {
       const ax = found.x + d.x;
       const ay = found.y + d.y;
       if (!this.walkable(ax, ay)) continue;
-      const path = this.findPath({ x: p.x, y: p.y }, { x: ax, y: ay }, 20000, p);
-      if (!path) continue;
+      targets.push({ x: ax, y: ay });
+    }
+    const hit = this.findFirstApproach({ x: p.x, y: p.y }, targets, 20000, p, { seen: null });
+    if (hit) {
+      const path = hit.path;
       p.target = { x: found.x, y: found.y };
       p.path = path;
       p.pathI = 0;
@@ -2914,6 +3088,7 @@ export class People {
           if (!this.walkable(x, y)) continue;
           p.carried -= FIRE_WOOD;
           this.fires.push({ id: this.nextFire++, x, y, site: p.site, fuel: FIRE_FUEL_START, lit: true, day: this.lastDay });
+          tileSetAdd(this.fireTiles, x, y);
           this.version++;
           return;
         }
@@ -3087,12 +3262,16 @@ export class People {
       const j = Math.floor(this.rng() * (i + 1));
       [dirs[i], dirs[j]] = [dirs[j], dirs[i]];
     }
+    const targets: Array<{ x: number; y: number }> = [];
     for (const d of dirs) {
       const ax = dep.x + d.x;
       const ay = dep.y + d.y;
       if (!this.walkable(ax, ay)) continue;
-      const path = this.findPath({ x: p.x, y: p.y }, { x: ax, y: ay }, 20000, p);
-      if (!path) continue;
+      targets.push({ x: ax, y: ay });
+    }
+    const hit = this.findFirstApproach({ x: p.x, y: p.y }, targets, 20000, p, { seen: null });
+    if (hit) {
+      const path = hit.path;
       p.target = { x: dep.x, y: dep.y };
       p.path = path;
       p.pathI = 0;
@@ -3227,6 +3406,7 @@ export class People {
     p.stone -= FURNACE_STONE;
     p.carried -= FURNACE_WOOD;
     this.industry.addFurnace(p.site, spot.x, spot.y);
+    tileSetAdd(this.furnaceTiles, spot.x, spot.y);
     p.knowledge.practice('smelting', 5);
     this.version++;
   }
@@ -3240,12 +3420,16 @@ export class People {
       const j = Math.floor(this.rng() * (i + 1));
       [dirs[i], dirs[j]] = [dirs[j], dirs[i]];
     }
+    const targets: Array<{ x: number; y: number }> = [];
     for (const d of dirs) {
       const ax = f.x + d.x;
       const ay = f.y + d.y;
       if (!this.walkable(ax, ay)) continue;
-      const path = this.findPath({ x: p.x, y: p.y }, { x: ax, y: ay }, 20000, p);
-      if (!path) continue;
+      targets.push({ x: ax, y: ay });
+    }
+    const hit = this.findFirstApproach({ x: p.x, y: p.y }, targets, 20000, p, { seen: null });
+    if (hit) {
+      const path = hit.path;
       p.target = { x: f.x, y: f.y };
       p.path = path;
       p.pathI = 0;
@@ -3551,6 +3735,12 @@ export class People {
       const j = Math.floor(this.rng() * (i + 1));
       [near[i], near[j]] = [near[j], near[i]];
     }
+    // One shared BFS frontier for the whole pick (same
+    // start, same walker, world unchanged within the call):
+    // a fresh capped BFS per attempt re-explored the same
+    // region up to 32 times when the trees sat across a
+    // river. See findFirstApproachShared.
+    const bfs = this.newSharedBfs({ x: p.x, y: p.y }, p);
     for (const { x: tx, y: ty } of near) {
       // A walkable tile beside the tree to chop from, in a
       // shuffled order so two people at one tree approach
@@ -3560,31 +3750,33 @@ export class People {
         const j = Math.floor(this.rng() * (i + 1));
         [dirs[i], dirs[j]] = [dirs[j], dirs[i]];
       }
+      const targets: Array<{ x: number; y: number }> = [];
       for (const d of dirs) {
         const ax = tx + d.x;
         const ay = ty + d.y;
         if (!this.walkable(ax, ay)) continue;
-        const path = this.findPath({ x: p.x, y: p.y }, { x: ax, y: ay }, 20000, p);
-        if (!path) continue;
-        this.claimed.set(key(tx, ty), p.id);
-        p.target = { x: tx, y: ty };
-        p.path = path;
-        p.pathI = 0;
-        p.state = 'toTree';
-        if (path.length === 0) {
-          p.state = 'chop';
-          p.chopLeft = this.chopsFor(p);
-        }
-        return;
+        targets.push({ x: ax, y: ay });
       }
+      const hit = this.findFirstApproachShared(targets, bfs);
+      if (!hit) continue;
+      this.claimed.set(key(tx, ty), p.id);
+      p.target = { x: tx, y: ty };
+      p.path = hit.path;
+      p.pathI = 0;
+      p.state = 'toTree';
+      if (hit.path.length === 0) {
+        p.state = 'chop';
+        p.chopLeft = this.chopsFor(p);
+      }
+      return;
     }
     // No tree in reach — the patch is worked out (it regrows
     // through the sim). Wander nearby and try again later.
     const spot = this.nearWalkable(p.homeX + Math.floor(this.rng() * 11) - 5, p.homeY + Math.floor(this.rng() * 11) - 5, 4);
     if (spot) {
-      const path = this.findPath({ x: p.x, y: p.y }, spot, 20000, p);
-      if (path && path.length > 0) {
-        p.path = path;
+      const hit = this.findFirstApproachShared([spot], bfs);
+      if (hit && hit.path.length > 0) {
+        p.path = hit.path;
         p.pathI = 0;
         p.state = 'walk';
         p.wait = 6;
@@ -3639,12 +3831,16 @@ export class People {
       const j = Math.floor(this.rng() * (i + 1));
       [dirs[i], dirs[j]] = [dirs[j], dirs[i]];
     }
+    const targets: Array<{ x: number; y: number }> = [];
     for (const d of dirs) {
       const ax = found.x + d.x;
       const ay = found.y + d.y;
       if (!this.walkable(ax, ay)) continue;
-      const path = this.findPath({ x: p.x, y: p.y }, { x: ax, y: ay }, 20000, p);
-      if (!path) continue;
+      targets.push({ x: ax, y: ay });
+    }
+    const hit = this.findFirstApproach({ x: p.x, y: p.y }, targets, 20000, p, { seen: null });
+    if (hit) {
+      const path = hit.path;
       p.target = { x: found.x, y: found.y };
       p.path = path;
       p.pathI = 0;
@@ -3729,6 +3925,7 @@ export class People {
         // house instead of a log hut.
         sturdy: p.tool === 'bronze' || p.tool === 'iron',
       });
+      tileSetAdd(this.hutTiles, spot.x, spot.y);
       // The ground under the new building wears to dirt
       // (Valdrin V1 scars): the hut tile and its four
       // neighbours, worn in over the next two days. A hut
@@ -4417,7 +4614,7 @@ export class People {
     const set = new Set<string>();
     for (const t of ring) {
       set.add(key(t.x, t.y));
-      this.barrierTiles.add(key(t.x, t.y));
+      tileSetAdd(this.barrierTiles, t.x, t.y);
     }
     this.walls.set(siteIdx, set);
     return true;
@@ -4430,14 +4627,14 @@ export class People {
     if (this.castleAt(siteIdx)) {
       const c = this.castleAt(siteIdx)!;
       c.stone = CASTLE_STONE; c.wood = CASTLE_WOOD; c.builtDay = this.lastDay;
-      this.barrierTiles.add(key(c.x, c.y));
+      tileSetAdd(this.barrierTiles, c.x, c.y);
       return true;
     }
     const keep = this.keepTile(siteIdx);
     if (!keep) return false;
     const castle: Castle = { site: siteIdx, x: keep.x, y: keep.y, stone: CASTLE_STONE, wood: CASTLE_WOOD, builtDay: this.lastDay };
     this.castles.push(castle);
-    this.barrierTiles.add(key(keep.x, keep.y));
+    tileSetAdd(this.barrierTiles, keep.x, keep.y);
     return true;
   }
 
@@ -4493,7 +4690,7 @@ export class People {
     const set = this.walls.get(p.site) ?? new Set<string>();
     set.add(key(tile.x, tile.y));
     this.walls.set(p.site, set);
-    this.barrierTiles.add(key(tile.x, tile.y));
+    tileSetAdd(this.barrierTiles, tile.x, tile.y);
     p.carried -= 1;
   }
 
@@ -4539,7 +4736,7 @@ export class People {
     p.carried = 0;
     if (castle.stone >= CASTLE_STONE && castle.wood >= CASTLE_WOOD) {
       castle.builtDay = this.lastDay;
-      this.barrierTiles.add(key(castle.x, castle.y));
+      tileSetAdd(this.barrierTiles, castle.x, castle.y);
     }
   }
 
@@ -4875,6 +5072,7 @@ export class People {
     const i = this.huts.findIndex((h) => h.x === x && h.y === y);
     if (i < 0) return false;
     this.huts.splice(i, 1);
+    tileSetDelete(this.hutTiles, x, y);
     for (const [dx, dy] of [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
       const s = this.scars.get(`${x + dx},${y + dy}`);
       if (s && s.goneDay === null) s.goneDay = this.lastDay;

@@ -5271,6 +5271,82 @@ const URL = 'http://localhost:8903/';
     && rareBirth.born.every((b) => JSON.stringify(b.special) === JSON.stringify(b.lifeSpecial)),
     { rareBirth: rareBirth.pair ? { born: rareBirth.born.length, withTrait: rareBirth.withTrait, traits: rareBirth.born.filter((b) => b.special.length).map((b) => b.special) } : null });
 
+  // — Performance (lag pass): frame times in the standard
+  // scenes, live (people on, clock running). BEFORE baseline
+  // measured 2026-12-06 on the pre-fix build, fresh boot,
+  // seed 42, day 1, 12 people / 4 sites (perf-measure.mjs):
+  //   A ground idle 1x:  median 16.7, p95 19.2, max 47.4
+  //   B pan fresh:       median 16.7, p95 18.5, max 666.3, 10 frames >50ms, 5 >100ms
+  //   C globe idle:      median 16.7, p95 17.2, max 34
+  //   D globe spin:      median 16.8, p95 142.8, max 287.6, 70 frames >50ms, 27 >100ms
+  //   E ground 24x:      median 16.6, p95 576.2, max 1063.7, 14 frames >100ms
+  // Measured on a FRESH page, not this probe's page: the
+  // probe page has run 50+ minutes and its rAF scheduling
+  // goes unreliable (the first version of this section read
+  // 6–33 callbacks in 8s windows — irreconcilable with the
+  // window — while the game's own checks on the same page
+  // passed). A fresh boot is also what the BEFORE baseline
+  // measured, so the comparison is like-for-like.
+  const perfPage = await browser.newPage({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
+  await perfPage.goto(URL + '?seed=42', { waitUntil: 'domcontentloaded' });
+  await perfPage.waitForFunction(() => window.__lr, { timeout: 15000 });
+  await sleep(3000);
+  const perfStats = (deltas) => {
+    const s = [...deltas].sort((a, b) => a - b);
+    if (!s.length) return { n: 0 };
+    const q = (p) => s[Math.min(s.length - 1, Math.floor(p * s.length))];
+    return { n: s.length, median: +q(0.5).toFixed(1), p95: +q(0.95).toFixed(1), max: +s[s.length - 1].toFixed(1), over50ms: s.filter((d) => d > 50).length, over100ms: s.filter((d) => d > 100).length };
+  };
+  const perfStartRecorder = () => perfPage.evaluate(() => {
+    window.__perf = []; window.__perfLast = 0; window.__perfStop = false;
+    const tick = () => { const now = performance.now(); if (window.__perfLast) window.__perf.push(now - window.__perfLast); window.__perfLast = now; if (!window.__perfStop) requestAnimationFrame(tick); };
+    requestAnimationFrame(tick);
+  });
+  const perfStopRecorder = async () => perfStats(await perfPage.evaluate(() => { window.__perfStop = true; return window.__perf; }));
+  const recordPerf = async (ms) => { await perfStartRecorder(); await sleep(ms); return perfStopRecorder(); };
+  const perfDrag = async (x0, y0, x1, y1, steps = 24, stepMs = 20) => {
+    await perfPage.mouse.move(x0, y0);
+    await perfPage.mouse.down();
+    for (let i = 1; i <= steps; i++) {
+      await perfPage.mouse.move(x0 + (x1 - x0) * i / steps, y0 + (y1 - y0) * i / steps, { steps: 1 });
+      await sleep(stepMs);
+    }
+    await perfPage.mouse.up();
+  };
+  // Live: people on, clock running, over the first site.
+  const perfSite = await perfPage.evaluate(() => { const s = window.__lr.peopleSites()[0]; return s ? { x: s.x, y: s.y } : { x: 0, y: 0 }; });
+  await perfPage.evaluate(([x, y]) => { window.__lr.panTo(x, y); window.__lr.setZoom(1); window.__lr.setTimeScale(1); }, [perfSite.x, perfSite.y]);
+  await sleep(2000);
+  const perfA = await recordPerf(8000);
+  check('perf A: ground idle 1x stays smooth (median < 25ms, p95 < 40ms)', perfA.median < 25 && perfA.p95 < 40, { perfA, before: { median: 16.7, p95: 19.2, max: 47.4 } });
+  // B — pan across fresh territory.
+  await perfStartRecorder();
+  for (let i = 0; i < 8; i++) {
+    await perfDrag(300, 422, 90, 422);
+    await sleep(150);
+    await perfDrag(90, 422, 300, 422);
+    await sleep(150);
+  }
+  const perfB = await perfStopRecorder();
+  check('perf B: pan across fresh territory no longer hitches (max < 200ms, was 666.3)', perfB.max < 200, { perfB, before: { median: 16.7, p95: 18.5, max: 666.3, over50ms: 10, over100ms: 5 } });
+  // C — globe idle.
+  await perfPage.evaluate(() => { window.__lr.setZoom(0.005); });
+  await sleep(2000);
+  const perfC = await recordPerf(8000);
+  check('perf C: globe idle stays smooth (p95 < 40ms)', perfC.p95 < 40, { perfC, before: { median: 16.7, p95: 17.2, max: 34 } });
+  // D — globe spin.
+  await perfStartRecorder();
+  await perfDrag(300, 422, 90, 422, 12, 8);
+  await sleep(8000);
+  const perfD = await perfStopRecorder();
+  check('perf D: globe spin p95 beats the before baseline (p95 < 120ms, was 142.8; max < 200ms, was 287.6)', perfD.p95 < 120 && perfD.max < 200, { perfD, before: { median: 16.8, p95: 142.8, max: 287.6, over50ms: 70, over100ms: 27 } });
+  // E — back to ground at 24x.
+  await perfPage.evaluate(([x, y]) => { window.__lr.panTo(x, y); window.__lr.setZoom(1); window.__lr.setTimeScale(24); }, [perfSite.x, perfSite.y]);
+  await sleep(2000);
+  const perfE = await recordPerf(12000);
+  check('perf E: ground at 24x no longer hitches (p95 < 300ms, was 576.2; max < 600ms, was 1063.7)', perfE.p95 < 300 && perfE.max < 600, { perfE, before: { median: 16.6, p95: 576.2, max: 1063.7, over50ms: 14, over100ms: 14 } });
+  await perfPage.close();
+
   check('no page errors', errors.length === 0, { errors });
   const fails = results.filter((r) => !r.ok).length;
   console.log(`\n${results.length - fails}/${results.length} checks passed`);

@@ -115,8 +115,43 @@ export function plateSites(seed: number): PlateSite[] {
   return sites;
 }
 
-/** The plate id at a tile, years into the drift. */
+/** The plate id at a tile, years into the drift.
+ * Memoised: boundaryAt calls this up to 13x per tile and
+ * neighbouring tiles re-ask the same points, so the raw
+ * 10-site scan was ~24% of CPU during a globe spin. Pure
+ * function of (seed, years, x, y); one memo for the current
+ * seed + year, cleared on change (the game runs one seed at
+ * a time; tests interleaving seeds just re-fill it). Bounded
+ * — a full clear only costs recomputation. */
+let plateMemoSeed = 0;
+let plateMemoYears = -1;
+let plateMemoSize = 0;
+const plateMemo = new Map<number, Map<number, number>>();
+const PLATE_MEMO_MAX = 131072;
 export function plateAt(x: number, y: number, seed: number, years = 0): number {
+  if (seed !== plateMemoSeed || years !== plateMemoYears) {
+    plateMemoSeed = seed;
+    plateMemoYears = years;
+    plateMemo.clear();
+    plateMemoSize = 0;
+  }
+  let col = plateMemo.get(x);
+  let v = col?.get(y);
+  if (v === undefined) {
+    v = plateAtScan(x, y, seed, years);
+    if (!col) { col = new Map(); plateMemo.set(x, col); }
+    col.set(y, v);
+    if (++plateMemoSize > PLATE_MEMO_MAX) {
+      plateMemo.clear();
+      plateMemoSize = 0;
+      plateMemo.set(x, new Map([[y, v]]));
+      plateMemoSize = 1;
+    }
+  }
+  return v;
+}
+
+function plateAtScan(x: number, y: number, seed: number, years = 0): number {
   const sites = plateSites(seed);
   let best = 0;
   let bestD = Infinity;
@@ -139,6 +174,66 @@ export function plateVelocity(id: number, seed: number): { vx: number; vy: numbe
   return { vx: s.vx, vy: s.vy };
 }
 
+/** Per plate-pair boundary classification: the normal,
+ * closing/shear and type depend only on the two plates
+ * (seed + years), not on the tile — boundaryAt recomputed
+ * them, including a Math.hypot, for every tile it checked.
+ * Classified once per pair per seed + year (at most 100
+ * pairs); the ring multiplier is applied by the caller. */
+let pairMemoSeed = 0;
+let pairMemoYears = -1;
+const pairMemo = new Map<number, { type: BoundaryType; strength: number }>();
+function pairBoundary(here: number, other: number, seed: number, years: number): { type: BoundaryType; strength: number } {
+  if (seed !== pairMemoSeed || years !== pairMemoYears) {
+    pairMemoSeed = seed;
+    pairMemoYears = years;
+    pairMemo.clear();
+  }
+  const k = here * PLATE_COUNT + other;
+  const hit = pairMemo.get(k);
+  if (hit) return hit;
+  const sites = plateSites(seed);
+  const a = sites[here];
+  const b = sites[other];
+  const ax = a.x + a.vx * years;
+  const ay = a.y + a.vy * years;
+  const bx = b.x + b.vx * years;
+  const by = b.y + b.vy * years;
+  // Boundary normal: from plate A's centre toward B's.
+  let nx = bx - ax;
+  let ny = by - ay;
+  const nl = Math.hypot(nx, ny) || 1;
+  nx /= nl;
+  ny /= nl;
+  // Relative velocity of B with respect to A, along the
+  // normal (closing < 0) and across it (shear).
+  const rvx = b.vx - a.vx;
+  const rvy = b.vy - a.vy;
+  const closing = -(rvx * nx + rvy * ny); // > 0 = moving together
+  const shear = Math.abs(rvx * -ny + rvy * nx);
+  let type: BoundaryType;
+  let strength: number;
+  if (closing > 0.004) {
+    type = 'convergent';
+    strength = clamp01(closing / 0.02);
+  } else if (closing < -0.004) {
+    type = 'divergent';
+    strength = clamp01(-closing / 0.02);
+  } else {
+    type = 'transform';
+    strength = clamp01(shear / 0.02);
+  }
+  const v = { type, strength };
+  pairMemo.set(k, v);
+  return v;
+}
+
+const BOUNDARY_RINGS: Array<{ r: number; dist: number; mul: number }> = [
+  { r: 4, dist: 2, mul: 1 },
+  { r: 8, dist: 4, mul: 0.6 },
+  { r: 12, dist: 6, mul: 0.35 },
+];
+
 /** The boundary at a tile, if one is near. Rings at 4, 8 and
  * 12 tiles are checked: a boundary found at the inner ring is
  * on the tile's doorstep (dist 2, full strength), the outer
@@ -147,51 +242,16 @@ export function plateVelocity(id: number, seed: number): { vx: number; vy: numbe
  * closing = convergent, separating = divergent, sliding =
  * transform. */
 export function boundaryAt(x: number, y: number, seed: number, years = 0): Boundary | null {
-  const sites = plateSites(seed);
   const here = plateAt(x, y, seed, years);
-  const rings: Array<{ r: number; dist: number; mul: number }> = [
-    { r: 4, dist: 2, mul: 1 },
-    { r: 8, dist: 4, mul: 0.6 },
-    { r: 12, dist: 6, mul: 0.35 },
-  ];
   let best: Boundary | null = null;
-  for (const ring of rings) {
+  for (const ring of BOUNDARY_RINGS) {
     for (const [dx, dy] of [[ring.r, 0], [-ring.r, 0], [0, ring.r], [0, -ring.r]] as const) {
       const other = plateAt(x + dx, y + dy, seed, years);
       if (other === here) continue;
-      const a = sites[here];
-      const b = sites[other];
-      const ax = a.x + a.vx * years;
-      const ay = a.y + a.vy * years;
-      const bx = b.x + b.vx * years;
-      const by = b.y + b.vy * years;
-      // Boundary normal: from plate A's centre toward B's.
-      let nx = bx - ax;
-      let ny = by - ay;
-      const nl = Math.hypot(nx, ny) || 1;
-      nx /= nl;
-      ny /= nl;
-      // Relative velocity of B with respect to A, along the
-      // normal (closing < 0) and across it (shear).
-      const rvx = b.vx - a.vx;
-      const rvy = b.vy - a.vy;
-      const closing = -(rvx * nx + rvy * ny); // > 0 = moving together
-      const shear = Math.abs(rvx * -ny + rvy * nx);
-      let type: BoundaryType;
-      let strength: number;
-      if (closing > 0.004) {
-        type = 'convergent';
-        strength = clamp01(closing / 0.02);
-      } else if (closing < -0.004) {
-        type = 'divergent';
-        strength = clamp01(-closing / 0.02);
-      } else {
-        type = 'transform';
-        strength = clamp01(shear / 0.02);
-      }
-      strength *= ring.mul;
+      const pb = pairBoundary(here, other, seed, years);
+      const strength = pb.strength * ring.mul;
       if (!best || strength > best.strength) {
-        best = { type, strength, dist: ring.dist, plateA: here, plateB: other };
+        best = { type: pb.type, strength, dist: ring.dist, plateA: here, plateB: other };
       }
     }
     // An inner-ring boundary is the one that matters: don't
