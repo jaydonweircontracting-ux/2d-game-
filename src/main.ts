@@ -80,6 +80,7 @@ import type { Wind, SwayKind } from './wind';
 import { People } from './people';
 import type { PersonState } from './people';
 import { Civilization } from './civilization';
+import { SocialHistory } from './social';
 import { Disasters, scheduleForDay, disasterWindDir } from './disasters';
 import type { DisasterEnv, DisasterKind, StormCell } from './disasters';
 
@@ -156,6 +157,7 @@ let people = makePeople();
 // Settlement-scale census, civic milestones and chronological history.
 // People/Farm/Industry remain the authoritative simulation systems.
 const civilization = new Civilization();
+const socialHistory = new SocialHistory();
 let civilizationDay = -1;
 
 // — Disasters: rain, tornadoes, volcanoes, tsunamis, fires,
@@ -2723,10 +2725,20 @@ function frame(now: number): void {
   people.update(dt, TIME_SPEEDS[timeSpeedIdx], day, minutesOfDay);
   if (day !== civilizationDay) {
     civilizationDay = day;
-    civilization.update(day, people.peopleList().map((p) => {
+    const citizenList = people.peopleList().map((p) => {
       const detail = people.personDetail(p.id);
       return { ...p, skills: Object.fromEntries((detail?.skills ?? []).map((s) => [s.id, s.xp])), knowledge: (detail?.knowledge ?? []).map((k) => k.id) };
-    }), people.siteList());
+    });
+    civilization.update(day, citizenList, people.siteList());
+    socialHistory.update(day, people.peopleList().map((p) => {
+      const detail = people.personDetail(p.id);
+      return {
+        id: p.id, name: p.name, x: p.x, y: p.y, site: p.site, siteName: detail?.siteName,
+        state: p.state, needs: p.needs,
+        traits: detail?.traits ?? { curiosity:50, intelligence:50, creativity:50, memory:50, sociability:50, cooperation:50, caution:50, ambition:50 },
+        knowledge: detail?.knowledge ?? [],
+      };
+    }));
   }
   // Disasters tick on game time too — and stay paused in
   // testmode, so the probe's world stays still until it
@@ -3048,6 +3060,12 @@ function advanceDays(n: number): void {
   // world stays still until it turns them on; normal play has
   // them on from boot. —
   civilization: () => civilization.snapshot(),
+  // Emotional life, personal wants, cultural discoveries, oral rumours and books.
+  socialHistory: () => socialHistory.snapshot(),
+  personMind: (id: number) => socialHistory.person(id),
+  discoveryList: () => socialHistory.snapshot().discoveries,
+  rumours: () => socialHistory.snapshot().rumours,
+  historyBooks: () => socialHistory.snapshot().books,
   civilizationEras: () => civilization.eraDefinitions(),
   recordHistory: (kind: 'milestone' | 'population' | 'settlement' | 'crisis', title: string, detail: string) => civilization.recordEvent(day, kind, title, detail),
   peopleEnabled: (): boolean => people.enabled,
