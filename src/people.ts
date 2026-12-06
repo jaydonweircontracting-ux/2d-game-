@@ -729,7 +729,8 @@ export class People {
         p.ageDays += elapsed;
         if (p.ageDays >= p.lifespanDays) p.needs.health = 0;
         if (p.ageDays < 16 * 120) {
-          const caregiver = p.motherId !== null ? this.people.find(q => q.id === p.motherId) : null;
+          const caregiver = (p.motherId !== null ? this.people.find(q => q.id === p.motherId) : null)
+            ?? (p.fatherId !== null ? this.people.find(q => q.id === p.fatherId) : null);
           if (caregiver) {
             p.needs.hunger = Math.min(85, p.needs.hunger + 0.8 * elapsed);
             p.needs.thirst = Math.min(85, p.needs.thirst + 0.8 * elapsed);
