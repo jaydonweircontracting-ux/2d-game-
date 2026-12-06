@@ -5076,62 +5076,101 @@ const URL = 'http://localhost:8903/';
   // step timer, then watched live over a fast-forward
   // window against an identical twin.
   const ratSpeed = await page.evaluate((id) => {
-    const base = window.__lr.stepIntervalFor(id);
-    window.__lr.giveSpecial(id, 'rat');
-    const rat = window.__lr.stepIntervalFor(id);
-    window.__lr.removeSpecial(id, 'rat');
     const ps = window.__lr.people();
-    const mate = ps.find((p) => p.id !== id && p.site === window.__lr.personDetail(id).site);
-    let king = null;
-    if (mate) {
-      window.__lr.giveSpecial(mate.id, 'ratKing');
-      king = window.__lr.stepIntervalFor(id);
-      window.__lr.removeSpecial(mate.id, 'ratKing');
+    // Subject and mate must share a settlement — take the
+    // biggest settlement group, so a mate always exists.
+    const bySite = new Map();
+    for (const p of ps) {
+      if (!bySite.has(p.site)) bySite.set(p.site, []);
+      bySite.get(p.site).push(p.id);
     }
-    return { base, rat, king, mate: mate?.id ?? null };
+    let group = [];
+    for (const g of bySite.values()) if (g.length > group.length) group = g;
+    const subject = group[0] ?? id;
+    const mateId = group[1] ?? null;
+    const base = window.__lr.stepIntervalFor(subject);
+    window.__lr.giveSpecial(subject, 'rat');
+    const rat = window.__lr.stepIntervalFor(subject);
+    window.__lr.removeSpecial(subject, 'rat');
+    let king = null;
+    if (mateId !== null) {
+      window.__lr.giveSpecial(mateId, 'ratKing');
+      king = window.__lr.stepIntervalFor(subject);
+      window.__lr.removeSpecial(mateId, 'ratKing');
+    }
+    return { base, rat, king, mate: mateId, subject };
   }, traitId);
   check('a rat moves faster and a rat king speeds the settlement in the browser',
     ratSpeed.base !== null && ratSpeed.rat !== null && ratSpeed.rat < ratSpeed.base * 0.8
     && ratSpeed.king !== null && ratSpeed.king < ratSpeed.base * 0.85, { ratSpeed });
+  // Six twin pairs, averaged: the live sim advances only
+  // ~0.2 game-minutes per wall second in headless, so one
+  // pair's step-phase noise swamps the signal — the mean
+  // over six pairs does not.
   const ratTwin = await page.evaluate(() => {
-    const ps = window.__lr.people();
-    const a = ps[0], b = ps[1];
-    if (!a || !b) return null;
-    for (const p of [a, b]) window.__lr.setPersonNeeds(p.id, { hunger: 70, thirst: 70, energy: 90, warmth: 80, health: 100 });
-    window.__lr.giveSpecial(b.id, 'rat');
-    return { a: a.id, b: b.id };
+    const ps = window.__lr.people().slice(0, 12);
+    if (ps.length < 12) return null;
+    const pairs = [];
+    for (let i = 0; i < 12; i += 2) {
+      const a = ps[i], b = ps[i + 1];
+      for (const p of [a, b]) window.__lr.setPersonNeeds(p.id, { hunger: 70, thirst: 70, energy: 90, warmth: 80, health: 100 });
+      window.__lr.giveSpecial(b.id, 'rat');
+      pairs.push({ a: a.id, b: b.id });
+    }
+    return pairs;
   });
   await page.evaluate(() => { window.__lr.setTimeScale(24); });
-  await sleep(5000);
+  await sleep(30000);
   await page.evaluate(() => { window.__lr.setTimeScale(0); });
-  const ratTwinAfter = ratTwin ? await page.evaluate((t) => ({
-    a: window.__lr.personDetail(t.a)?.needs.hunger,
-    b: window.__lr.personDetail(t.b)?.needs.hunger,
-  }), ratTwin) : null;
-  await page.evaluate((t) => { if (t) window.__lr.removeSpecial(t.b, 'rat'); }, ratTwin);
+  const ratTwinAfter = ratTwin ? await page.evaluate((pairs) => {
+    const mean = (xs) => xs.length ? xs.reduce((s, v) => s + v, 0) / xs.length : null;
+    const aH = [], bH = [];
+    for (const t of pairs) {
+      const a = window.__lr.personDetail(t.a)?.needs.hunger;
+      const b = window.__lr.personDetail(t.b)?.needs.hunger;
+      if (a !== undefined) aH.push(a);
+      if (b !== undefined) bH.push(b);
+    }
+    return { meanControl: mean(aH), meanRat: mean(bH), n: aH.length };
+  }, ratTwin) : null;
+  await page.evaluate((pairs) => { if (pairs) for (const t of pairs) window.__lr.removeSpecial(t.b, 'rat'); }, ratTwin);
   check('a rat eats less than its twin over a fast-forward window in the browser',
-    !!ratTwinAfter && ratTwinAfter.a !== undefined && ratTwinAfter.b !== undefined && ratTwinAfter.b > ratTwinAfter.a, { ratTwinAfter });
+    !!ratTwinAfter && ratTwinAfter.meanControl !== null && ratTwinAfter.meanRat !== null
+    && ratTwinAfter.meanRat > ratTwinAfter.meanControl, { ratTwinAfter });
   // A zombie thirsts slower and loses health slower while
-  // starving, watched live against its twin.
+  // starving, watched live against its twin — six pairs
+  // averaged, same headless step-phase reason as the rat.
   const zombieTwin = await page.evaluate(() => {
-    const ps = window.__lr.people();
-    const a = ps[0], b = ps[1];
-    if (!a || !b) return null;
-    for (const p of [a, b]) window.__lr.setPersonNeeds(p.id, { hunger: 0, thirst: 70, energy: 90, warmth: 80, health: 100 });
-    window.__lr.giveSpecial(b.id, 'zombie');
-    return { a: a.id, b: b.id };
+    const ps = window.__lr.people().slice(0, 12);
+    if (ps.length < 12) return null;
+    const pairs = [];
+    for (let i = 0; i < 12; i += 2) {
+      const a = ps[i], b = ps[i + 1];
+      for (const p of [a, b]) window.__lr.setPersonNeeds(p.id, { hunger: 0, thirst: 70, energy: 90, warmth: 80, health: 100 });
+      window.__lr.giveSpecial(b.id, 'zombie');
+      pairs.push({ a: a.id, b: b.id });
+    }
+    return pairs;
   });
   await page.evaluate(() => { window.__lr.setTimeScale(24); });
-  await sleep(4000);
+  await sleep(30000);
   await page.evaluate(() => { window.__lr.setTimeScale(0); });
-  const zombieAfter = zombieTwin ? await page.evaluate((t) => ({
-    a: window.__lr.personDetail(t.a)?.needs,
-    b: window.__lr.personDetail(t.b)?.needs,
-  }), zombieTwin) : null;
-  await page.evaluate((t) => { if (t) window.__lr.removeSpecial(t.b, 'zombie'); }, zombieTwin);
+  const zombieAfter = zombieTwin ? await page.evaluate((pairs) => {
+    const mean = (xs) => xs.length ? xs.reduce((s, v) => s + v, 0) / xs.length : null;
+    const aT = [], bT = [], aH = [], bH = [];
+    for (const t of pairs) {
+      const a = window.__lr.personDetail(t.a)?.needs;
+      const b = window.__lr.personDetail(t.b)?.needs;
+      if (a) { aT.push(a.thirst); aH.push(a.health); }
+      if (b) { bT.push(b.thirst); bH.push(b.health); }
+    }
+    return { meanThirstControl: mean(aT), meanThirstZombie: mean(bT), meanHealthControl: mean(aH), meanHealthZombie: mean(bH), n: aT.length };
+  }, zombieTwin) : null;
+  await page.evaluate((pairs) => { if (pairs) for (const t of pairs) window.__lr.removeSpecial(t.b, 'zombie'); }, zombieTwin);
   check('a zombie thirsts slower and loses health slower than its twin in the browser',
-    !!zombieAfter && zombieAfter.a && zombieAfter.b
-    && zombieAfter.b.thirst > zombieAfter.a.thirst && zombieAfter.b.health >= zombieAfter.a.health,
+    !!zombieAfter && zombieAfter.meanThirstControl !== null && zombieAfter.meanThirstZombie !== null
+    && zombieAfter.meanThirstZombie > zombieAfter.meanThirstControl
+    && zombieAfter.meanHealthZombie >= zombieAfter.meanHealthControl,
     { zombieAfter });
   // A boat bearer crosses water other people cannot: walk
   // one straight over a river and watch their feet — they
@@ -5208,17 +5247,23 @@ const URL = 'http://localhost:8903/';
   // one shows; the seed test is the deterministic proof.
   const rareBirth = await page.evaluate(() => {
     const ps = window.__lr.people();
-    const mother = ps.find((p) => p.sex === 'female');
-    const father = mother ? ps.find((p) => p.sex === 'male' && p.site === mother.site) : null;
-    if (!mother || !father) return { pair: null };
+    // Any same-site mother/father pair works — scan every
+    // woman until one shares a settlement with a man.
+    let pair = null;
+    for (const m of ps) {
+      if (m.sex !== 'female') continue;
+      const f = ps.find((p) => p.sex === 'male' && p.site === m.site);
+      if (f) { pair = { mother: m.id, father: f.id }; break; }
+    }
+    if (!pair) return { pair: null };
     const born = [];
     for (let i = 0; i < 20; i++) {
-      const child = window.__lr.birthChild(mother.id, father.id);
+      const child = window.__lr.birthChild(pair.mother, pair.father);
       if (!child) break;
       const life = window.__lr.lifeRecord(child.id);
       born.push({ id: child.id, special: child.special ?? [], lifeSpecial: life?.special ?? null });
     }
-    return { pair: { mother: mother.id, father: father.id }, born, withTrait: born.filter((b) => b.special.length > 0).length };
+    return { pair, born, withTrait: born.filter((b) => b.special.length > 0).length };
   });
   check('a rare birth carries a special trait, recorded in the life record',
     !!rareBirth.pair && rareBirth.born.length >= 10
