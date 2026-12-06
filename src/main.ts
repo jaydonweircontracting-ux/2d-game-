@@ -156,6 +156,7 @@ let people = makePeople();
 // Settlement-scale census, civic milestones and chronological history.
 // People/Farm/Industry remain the authoritative simulation systems.
 const civilization = new Civilization();
+let civilizationDay = -1;
 
 // — Disasters: rain, tornadoes, volcanoes, tsunamis, fires,
 // mudslides and quakes, on a deterministic schedule from the
@@ -2720,10 +2721,13 @@ function frame(now: number): void {
   // People step on game time: the clock speed drives them,
   // and a paused clock pauses them.
   people.update(dt, TIME_SPEEDS[timeSpeedIdx], day, minutesOfDay);
-  civilization.update(day, people.peopleList().map((p) => {
-    const detail = people.personDetail(p.id);
-    return { ...p, skills: Object.fromEntries((detail?.skills ?? []).map((s) => [s.id, s.xp])), knowledge: (detail?.knowledge ?? []).map((k) => k.id) };
-  }), people.siteList());
+  if (day !== civilizationDay) {
+    civilizationDay = day;
+    civilization.update(day, people.peopleList().map((p) => {
+      const detail = people.personDetail(p.id);
+      return { ...p, skills: Object.fromEntries((detail?.skills ?? []).map((s) => [s.id, s.xp])), knowledge: (detail?.knowledge ?? []).map((k) => k.id) };
+    }), people.siteList());
+  }
   // Disasters tick on game time too — and stay paused in
   // testmode, so the probe's world stays still until it
   // forces an event through a hook.
