@@ -171,7 +171,7 @@ export class Society {
   snapshot():SocietySnapshot {
     return {day:this.lastDay<0?1:this.lastDay,families:[...this.families.values()].map(f=>({...f,parents:[...f.parents],members:f.members.map(m=>({...m}))})),
       kingdoms:[...this.kingdoms.values()].map(k=>({...k,sites:[...k.sites],relations:[...k.relations]})),events:this.events.slice(-120).map(e=>({...e})),
-      population:[...this.families.values()].reduce((n,f)=>n+f.members.filter(m=>m.alive).length,0),births:this.births,deaths:this.deaths};
+      population:new Set([...this.families.values()].flatMap(f=>f.members.filter(m=>m.alive).map(m=>m.id))).size,births:this.births,deaths:this.deaths};
   }
   familyOf(personId:number):FamilyRecord|null {const id=this.familyByPerson.get(personId);const f=id===undefined?null:this.families.get(id);return f?{...f,members:f.members.map(m=>({...m})),parents:[...f.parents]}:null;}
 }
