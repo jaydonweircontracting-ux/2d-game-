@@ -3195,8 +3195,8 @@ export class People {
   /** Render list: the gliding render positions (rx/ry) for
    * the live pass, y-sorted by the caller like the plants.
    * bob drives the continuous leg swing. */
-  renderList(): Array<{ x: number; y: number; facingX: number; tunic: string; name: string; state: PersonState; bob: number }> {
-    const out: Array<{ x: number; y: number; facingX: number; tunic: string; name: string; state: PersonState; bob: number }> = [];
+  renderList(): Array<{ x: number; y: number; facingX: number; tunic: string; name: string; state: PersonState; bob: number; ageDays: number; sex: 'female' | 'male' }> {
+    const out: Array<{ x: number; y: number; facingX: number; tunic: string; name: string; state: PersonState; bob: number; ageDays: number; sex: 'female' | 'male' }> = [];
     for (const p of this.people) {
       out.push({
         x: p.rx,
@@ -3206,6 +3206,8 @@ export class People {
         name: p.name,
         state: p.state,
         bob: p.bob,
+        ageDays: p.ageDays,
+        sex: p.sex,
       });
     }
     return out;
