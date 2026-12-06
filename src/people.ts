@@ -569,6 +569,8 @@ export class People {
       inheritedTraits[trait] = Math.max(0, Math.min(100, Math.round((mother.traits[trait] + father.traits[trait]) / 2 + mutation)));
     }
     child.traits = inheritedTraits;
+    const inheritanceRng = mulberry32(this.seed ^ (child.id * 32452843 + 97));
+    child.knowledge.inheritFrom([mother.knowledge, father.knowledge], child.traits.memory, inheritanceRng);
     child.motherId = motherId;
     child.fatherId = fatherId;
     child.x = mother.x + (child.id % 2 ? 1 : -1);
