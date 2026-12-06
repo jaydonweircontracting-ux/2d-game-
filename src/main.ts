@@ -251,11 +251,11 @@ function renderSocietyPanel(): void {
     '',
     `KINGDOMS (${snapshot.kingdoms.length})`,
     ...(snapshot.kingdoms.length ? snapshot.kingdoms.map(k =>
-      `• ${k.name} — ${k.population} people · ${k.government} · Leader: ${k.leaderName} · ${k.sites.length} settlements · stability ${k.stability}%\n  Culture: ${k.culture} · Territory: ${k.territorySites.length} sites · Citizen levy: ${k.army} · strength ${k.armyStrength.toFixed(1)} · wars won/lost ${k.warsWon}/${k.warsLost}\n  Levy members: ${people.peopleList().filter(p=>k.levyIds.includes(p.id)).map(p=>p.name).join(', ')||'none'}\n  Succession: ${k.succession.join(' → ')}`
+      `• ${k.name} — ${k.population} people · ${k.government} · Leader: ${k.leaderName} · ${k.sites.length} settlements · stability ${k.stability}%\n  Culture: ${k.culture} · Territory: ${k.territorySites.length} sites · Levy: ${k.army} · strength ${k.armyStrength.toFixed(1)}\n  Military: ${k.companies.length} companies · training ${k.training}% · readiness ${k.readiness}% · weapons ${k.weaponed}/${k.army} · armour ${k.armoured}/${k.army}\n  Levy members: ${people.peopleList().filter(p=>k.levyIds.includes(p.id)).map(p=>{const d=people.personDetail(p.id);return p.name+' ['+(d?.weapon??'none')+', '+(d?.armor??'none')+']';}).join(', ')||'none'}\n  Companies: ${k.companies.map(co=>co.name+' — '+co.memberIds.map(id=>people.peopleList().find(p=>p.id===id)?.name||id).join(', ')+' · '+co.training+'% trained · morale '+co.morale).join(' | ')||'not yet organised'}\n  Succession: ${k.succession.join(' → ')}`
       + (k.relations.length ? `\n  ${k.relations.map(r => `Realm ${r.kingdomId}: ${r.status} (${r.score})`).join(' · ')}` : '')
     ) : ['No kingdom has formed yet. Settlements need a stable population of at least 18.']),
     '',
-    'RECENT FAMILY & KINGDOM HISTORY',
+    'RECENT FAMILY, KINGDOM & MILITARY HISTORY',
     ...snapshot.events.slice(-6).reverse().map(e => `Day ${e.day}: ${e.title} — ${e.detail}`),
   ];
   societyReadout.textContent = lines.join('\n');
@@ -3320,13 +3320,15 @@ function showPersonCard(id: number): void {
   const toolName =
     d.tool === 'none' ? 'bare hands' : d.tool === 'stone' ? 'stone flakes' : d.tool === 'wood' ? 'wooden axe' : `${d.tool} axe`;
   const pickName = d.pick === 'none' ? 'no pick' : `${d.pick} pick`;
+  const weaponName = d.weapon === 'none' ? 'unarmed' : d.weapon;
+  const armourName = d.armor === 'none' ? 'no armour' : d.armor;
   const oreBits = [`Cu ${d.ore.copper}`, `Sn ${d.ore.tin}`, `Fe ${d.ore.iron}`, `C ${d.ore.coal}`].filter((b) => !b.endsWith(' 0')).join(' ');
   personNameEl.textContent = `${d.name} — ${d.state} · 👷 ${d.profession}`;
   const ageYears = Math.floor(d.ageDays / 120);
   const lifeStage = ageYears < 2 ? 'infant' : ageYears < 13 ? 'child' : ageYears < 18 ? 'teenager' : ageYears < 60 ? 'adult' : 'elder';
   const family = society.familyOf(id);
   const parentNames = people.peopleList().filter(p => p.id === d.motherId || p.id === d.fatherId).map(p => p.name);
-  personStateEl.textContent = `👤 ${ageYears}-year-old ${lifeStage} · ${d.sex} · 👪 ${family?.name ?? 'No family record'}${parentNames.length ? ` · Parents: ${parentNames.join(' & ')}` : ''} · 🏡 ${d.siteName ?? `Site ${d.site + 1}`} · 🪵 ${d.carried} wood · 🍎 ${d.food} food · 🌾 ${d.grain} grain · 🍞 ${d.bread} bread · 🌱 ${d.seeds.wheat + d.seeds.barley} seeds · 🔧 ${toolName} · ⛏️ ${pickName}${d.stone > 0 ? ` · 🪨 ${d.stone} stone` : ''}${oreBits ? ` · ⛏️ ${oreBits}` : ''}`;
+  personStateEl.textContent = `👤 ${ageYears}-year-old ${lifeStage} · ${d.sex} · 👪 ${family?.name ?? 'No family record'}${parentNames.length ? ` · Parents: ${parentNames.join(' & ')}` : ''} · 🏡 ${d.siteName ?? `Site ${d.site + 1}`} · 🪵 ${d.carried} wood · 🍎 ${d.food} food · 🌾 ${d.grain} grain · 🍞 ${d.bread} bread · 🌱 ${d.seeds.wheat + d.seeds.barley} seeds · 🔧 ${toolName} · ⛏️ ${pickName} · ⚔️ ${weaponName} · 🛡️ ${armourName}${d.stone > 0 ? ` · 🪨 ${d.stone} stone` : ''}${oreBits ? ` · ⛏️ ${oreBits}` : ''}`;
   const n = d.needs;
   personNeedsEl.textContent =
     `🍗 ${Math.round(n.hunger)} · 💧 ${Math.round(n.thirst)} · ⚡ ${Math.round(n.energy)} · 🌡️ ${Math.round(n.warmth)} · ❤️ ${Math.round(n.health)}`;
@@ -3552,6 +3554,7 @@ function frameBody(now: number): void {
       return { id:p.id,name:p.name,site:p.site,x:p.x,y:p.y,ageDays:p.ageDays,sex:p.sex,motherId:p.motherId,fatherId:p.fatherId,
         state:p.state,needs:p.needs,traits:{ambition:traits.ambition,cooperation:traits.cooperation,sociability:traits.sociability,intelligence:traits.intelligence,memory:traits.memory},
         knowledge:(detail?.knowledge??[]).map(k=>({id:k.id,level:k.level})),tool:detail?.tool,
+        weapon:detail?.weapon,armor:detail?.armor,
         skills:(detail?.skills??[]).map(s=>({id:s.id,level:s.level})) };
     });
     const societySites = people.siteList().map((site, index) => ({
@@ -3564,13 +3567,23 @@ function frameBody(now: number): void {
       const societyChild: SocietyCitizen = { id:child.id,name:child.name,site:child.site,x:child.x,y:child.y,ageDays:child.ageDays,sex:child.sex,
         motherId:child.motherId,fatherId:child.fatherId,state:child.state,needs:child.needs,
         traits:{ambition:child.traits.ambition,cooperation:child.traits.cooperation,sociability:child.traits.sociability,intelligence:child.traits.intelligence,memory:child.traits.memory},
-        knowledge:child.knowledge.summary().map(k=>({id:k.id,level:k.level})),tool:child.tool };
+        knowledge:child.knowledge.summary().map(k=>({id:k.id,level:k.level})),tool:child.tool,weapon:child.weapon,armor:child.armor,
+        skills:(Object.keys(child.skills) as Array<keyof typeof child.skills>).map(id=>({id,level:Math.floor(child.skills[id]/100)})) };
       societyCitizens.push(societyChild);
       return societyChild;
+    },(id,damage) => {
+      const citizen=people.peopleList().find(p=>p.id===id);
+      if(!citizen)return null;
+      const health=Math.max(0,citizen.needs.health-damage);
+      people.setPersonNeeds(id,{health});
+      return health<=0?'fallen':'wounded';
     });
+    // Equip only actual levy members, consuming carried materials or
+    // ingots from their settlement's metal store; no gear is spawned.
+    for(const kingdom of society.snapshot().kingdoms)for(const id of kingdom.levyIds)people.armCitizen(id);
     const newSocietyEvents = society.snapshot().events.slice(previousSocietyEventCount);
     for (const event of newSocietyEvents) {
-      const historyKind = event.kind === 'birth' ? 'population' : event.kind === 'death' ? 'crisis' : event.kind === 'kingdom' ? 'milestone' : 'settlement';
+      const historyKind = event.kind === 'birth' ? 'population' : event.kind === 'death' || event.kind === 'military' ? 'crisis' : event.kind === 'kingdom' ? 'milestone' : 'settlement';
       civilization.recordEvent(day,historyKind,event.title,event.detail);
       socialHistory.recordEvent(day,0,event.title,event.detail,people.peopleList().slice(0,5).map(p=>({id:p.id,name:p.name})));
     }
