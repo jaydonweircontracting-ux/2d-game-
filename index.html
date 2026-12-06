@@ -155,6 +155,12 @@
       #god-tool-list { display:grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap:6px; }
       #god-tool-list button { padding:9px 6px; border-radius:8px; color:#fff; background:#29364f; border:1px solid #718096; font-size:12px; }
       #god-tool-list button.active { background:#8b5a18; border-color:#ffd27a; }
+      #wildlife-tools { margin-top:12px; border-top:1px solid rgba(255,255,255,.2); padding-top:10px; }
+      #wildlife-tools h4 { margin:0 0 7px; font-size:12px; color:#cbd5e1; }
+      #animal-spawn-list { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:5px; }
+      #animal-spawn-list button { padding:7px 4px; border-radius:7px; color:#fff; background:#304b45; border:1px solid #78958b; font-size:11px; }
+      #animal-spawn-list button.active { background:#8b5a18; border-color:#ffd27a; }
+      #wildlife-counts { margin-top:8px; color:#dbeafe; font-size:11px; line-height:1.5; }
       #person-close {
         position: absolute; top: 6px; right: 8px; padding: 2px 8px;
         font-size: 14px; font-weight: 700; color: #1e40af;
@@ -181,6 +187,21 @@
         <button data-god-power="tsunami">🌊 Tsunami</button>
         <button data-god-power="quake">🌎 Earthquake</button>
         <button data-god-power="mudslide">⛰ Mudslide</button>
+      </div>
+      <div id="wildlife-tools">
+        <h4>Place living creatures</h4>
+        <div id="animal-spawn-list">
+          <button data-animal-spawn="rabbit">🐇 Rabbit</button>
+          <button data-animal-spawn="deer">🦌 Deer</button>
+          <button data-animal-spawn="boar">🐗 Boar</button>
+          <button data-animal-spawn="fox">🦊 Fox</button>
+          <button data-animal-spawn="wolf">🐺 Wolf</button>
+          <button data-animal-spawn="bear">🐻 Bear</button>
+          <button data-animal-spawn="bird">🐦 Bird</button>
+          <button data-animal-spawn="fish">🐟 Fish</button>
+          <button data-animal-spawn="insect">🐞 Insect</button>
+        </div>
+        <div id="wildlife-counts">Wildlife populations loading…</div>
       </div>
     </section>
     <button id="zoom-in" aria-label="Zoom in">＋</button>
