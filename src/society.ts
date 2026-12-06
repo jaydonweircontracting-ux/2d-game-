@@ -165,7 +165,8 @@ export class Society {
       const adults=realmCitizens.filter(p=>p.ageDays>=16*120);
       const equipped=adults.filter(p=>p.tool&&p.tool!=='none');
       const army=Math.min(Math.floor(adults.length*0.35),Math.floor(equipped.length*0.75));
-      const toolTier=(tool:string|undefined):number=>({none:0,wood:1,stone:1,copper:2,bronze:3,iron:4}[tool||'none']||0);
+      const toolTiers:Record<string,number>={none:0,wood:1,stone:1,copper:2,bronze:3,iron:4};
+      const toolTier=(tool:string|undefined):number=>toolTiers[tool||'none']??0;
       const avgTier=equipped.length?equipped.reduce((n,p)=>n+toolTier(p.tool),0)/equipped.length:0;
       const leaderCandidate=candidates[0];
       const culture=this.cultureOf(realmCitizens);
