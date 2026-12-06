@@ -11,9 +11,10 @@ function run(seed){
     traits:{...traits,ambition:traits.ambition+(i%5)},tool:i%3===0?'iron':i%2===0?'stone':'none',
     knowledge:i%4===0?[{id:'farming',level:3}]:[],
   }));
-  const settlements=[{x:0,y:0,name:'First Vale',population:18},{x:1000,y:0,name:'Far Meadow',population:18},{x:240,y:0,name:'New Outpost',population:4}];
+  const settlements=[{x:0,y:0,name:'First Vale',population:18},{x:1000,y:0,name:'Far Meadow',population:18},{x:3000,y:0,name:'New Outpost',population:4}];
   for(let day=1;day<=600;day++){
     for(const p of people)p.ageDays++;
+    if(day===200){settlements[2].x=240;for(const p of people.filter(p=>p.site===2)){p.x=240;}}
     society.update(day,people,settlements,(motherId,fatherId,birthDay)=>{
       const mother=people.find(p=>p.id===motherId),father=people.find(p=>p.id===fatherId);
       const child={id:nextId++,name:`Child${nextId}`,site:mother.site,x:mother.x,y:mother.y,ageDays:0,
@@ -28,6 +29,8 @@ function run(seed){
   if(snap.births<1)throw new Error('healthy families should produce children over a long run');
   if(!snap.kingdoms.every(k=>k.leaderId>=0&&k.population>=18))throw new Error('kingdom leadership/census incomplete');
   if(!snap.kingdoms.some(k=>k.sites.includes(2)&&k.territorySites.includes(2)))throw new Error('a growing realm should absorb a nearby populated outpost');
+  if(!snap.kingdoms.some(k=>k.culture==='Harvest tradition'))throw new Error('kingdom culture should reflect discoveries known by its people');
+  if(!snap.kingdoms.some(k=>k.territorySites.includes(2))||!snap.kingdoms.some(k=>k.sites.length>1))throw new Error('territory should include an outpost absorbed after the realm was founded');
   if(!snap.kingdoms.every(k=>k.army>0&&k.armyStrength>0))throw new Error('citizen levies should require and use existing tool holders');
   if(!snap.families.some(f=>f.members.some(m=>m.role==='child')))throw new Error('children must be recorded in family lineages');
   const formerLeader=snap.kingdoms[0].leaderId;
@@ -35,6 +38,7 @@ function run(seed){
   society.update(601,withoutLeader,settlements,()=>null);
   if(society.snapshot().deaths!==1)throw new Error('a deceased family member must be recorded exactly once');
   if(!society.snapshot().events.some(e=>e.kind==='succession'))throw new Error('a realm must record a succession when its leader dies');
+  if(!society.snapshot().kingdoms.some(k=>k.succession.length>1))throw new Error('succession history should retain the new ruler');
   return snap;
 }
 const a=run(7788),b=run(7788);
