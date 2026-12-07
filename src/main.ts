@@ -814,7 +814,10 @@ function windNow(): Wind {
 // override. The clock never touches world data.
 let day = 1;
 let minutesOfDay = 12 * 60;
-const TIME_SPEEDS = [1, 6, 24, 0]; // game-minutes per real second
+// One real hour is one in-game hour at 1×. Faster modes are
+// explicit 6× / 24× accelerators; pause remains a true pause.
+const TIME_MULTIPLIERS = [1, 6, 24, 0];
+const TIME_SPEEDS = TIME_MULTIPLIERS.map(multiplier => multiplier / 60); // game-minutes per real second
 let timeSpeedIdx = 0;
 let lastClockText = '';
 
@@ -882,8 +885,8 @@ const timeBtn = document.getElementById('time-btn') as HTMLButtonElement;
 
 function cycleTimeSpeed(): void {
   timeSpeedIdx = (timeSpeedIdx + 1) % TIME_SPEEDS.length;
-  const speed = TIME_SPEEDS[timeSpeedIdx];
-  timeBtn.textContent = speed === 0 ? '⏸ Paused' : `⏱ ${speed}×`;
+  const multiplier = TIME_MULTIPLIERS[timeSpeedIdx];
+  timeBtn.textContent = multiplier === 0 ? '⏸ Paused' : `⏱ ${multiplier}×`;
 }
 timeBtn?.addEventListener('click', cycleTimeSpeed);
 document.getElementById('zoom-in')?.addEventListener('click', () => setZoom(zoom * 1.25));
@@ -4730,8 +4733,8 @@ function advanceYears(years: number): void {
   timeBtn.textContent = '⏸ Paused';
   advanceDays(count * DAYS_PER_YEAR);
   timeSpeedIdx = previousSpeed;
-  const speed = TIME_SPEEDS[timeSpeedIdx];
-  timeBtn.textContent = speed === 0 ? '⏸ Paused' : `⏱ ${speed}×`;
+  const multiplier = TIME_MULTIPLIERS[timeSpeedIdx];
+  timeBtn.textContent = multiplier === 0 ? '⏸ Paused' : `⏱ ${multiplier}×`;
   showEventToast(`Advanced ${count.toLocaleString()} year${count === 1 ? '' : 's'} — Year ${yearOfDay(day).toLocaleString()}`);
 }
 
@@ -4890,9 +4893,9 @@ function societySitesNow(): SocietySettlement[] {
     disasters.update(day, minutesOfDay);
     updateClockText();
   },
-  timeScale: (): number => TIME_SPEEDS[timeSpeedIdx],
+  timeScale: (): number => TIME_MULTIPLIERS[timeSpeedIdx],
   setTimeScale: (n: number) => {
-    const idx = TIME_SPEEDS.indexOf(n);
+    const idx = TIME_MULTIPLIERS.indexOf(n);
     if (idx >= 0) {
       timeSpeedIdx = idx;
       timeBtn.textContent = n === 0 ? '⏸ Paused' : `⏱ ${n}×`;
