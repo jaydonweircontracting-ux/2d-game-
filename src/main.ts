@@ -1097,7 +1097,7 @@ interface DrawFigure {
   granary: boolean;
   /** Drawn mirrored when true (hut sprite is asymmetric). */
   flip: boolean;
-  person: { facingX: number; tunic: string; bob: number; ageDays: number; race: Race; sex: 'female' | 'male'; pregnant: boolean } | null;
+  person: { facingX: number; tunic: string; bob: number; ageDays: number; race: Race; sex: 'female' | 'male'; pregnant: boolean; state: PersonState; carried: number } | null;
   /** Visible work-in-progress house frame, placed at the chosen site. */
   construction?: number;
   /** A campfire: drawn procedurally (stone ring, logs, a
@@ -1150,7 +1150,7 @@ interface DrawFigure {
 /** One person, drawn as a ~10px blocky figure (single-colour
  * tunic, like the video's people), feet at (baseX, baseY).
  * Elves (Valdrin V2) read taller and slimmer, with paler skin. */
-function drawPersonFigure(baseX: number, baseY: number, person: { facingX: number; tunic: string; bob: number; ageDays: number; race: Race; sex: 'female' | 'male'; pregnant: boolean }, zoom: number): void {
+function drawPersonFigure(baseX: number, baseY: number, person: { facingX: number; tunic: string; bob: number; ageDays: number; race: Race; sex: 'female' | 'male'; pregnant: boolean; state: PersonState; carried: number }, zoom: number): void {
   // Babies start small and grow smoothly to adult size
   // (Breeding: lifeScaleFor, one source of truth).
   const lifeScale = lifeScaleFor(person.ageDays);
@@ -1185,6 +1185,27 @@ function drawPersonFigure(baseX: number, baseY: number, person: { facingX: numbe
     gameCtx.fillRect(baseX - 3.5 * z * w, baseY - 10 * z, 7 * z * w, 6 * z);
     gameCtx.fillRect(baseX - 4.2 * z * w, baseY - 9 * z, z * w, 4 * z);
     gameCtx.fillRect(baseX + 3.2 * z * w, baseY - 9 * z, z * w, 4 * z);
+  }
+  // Visible work: a moving axe/hammer gives harvesting and
+  // construction a readable action instead of a static pose.
+  if (person.state === 'chop' || person.state === 'build') {
+    const phase = Math.sin(animTime * 9 + person.bob * 2) * 0.55;
+    gameCtx.save();
+    gameCtx.translate(baseX + person.facingX * 4 * z, baseY - 8 * z);
+    gameCtx.rotate(phase - 0.45);
+    gameCtx.fillStyle = '#70451f';
+    gameCtx.fillRect(-0.7 * z, -1 * z, 1.4 * z, 7 * z);
+    gameCtx.fillStyle = '#b9bfc5';
+    if (person.state === 'chop') gameCtx.fillRect(-2.5 * z, -2 * z, 5 * z, 2.5 * z);
+    else gameCtx.fillRect(-2 * z, -2.5 * z, 4 * z, 2 * z);
+    gameCtx.restore();
+  }
+  // Carried timber is visible on the return trip to the settlement.
+  if (person.carried > 0) {
+    gameCtx.fillStyle = '#76502e';
+    gameCtx.fillRect(baseX - 5 * z * w, baseY - 8 * z, 4 * z * w, 1.5 * z);
+    gameCtx.fillRect(baseX - 5 * z * w, baseY - 6 * z, 4 * z * w, 1.5 * z);
+    if (person.carried >= 10) gameCtx.fillRect(baseX - 5 * z * w, baseY - 10 * z, 4 * z * w, 1.5 * z);
   }
   // Pregnancy (Breeding): a rounder midsection on the
   // facing side, so a pregnant mother reads as pregnant.
@@ -1993,7 +2014,7 @@ function drawMain(): void {
         const progress = Math.max(0, Math.min(1, 1 - r.buildLeft / total));
         figures.push({ baseX: ox + (r.target.x + 0.5) * s, baseY: oy + (r.target.y + 1) * s, hut: false, granary: false, flip: false, person: null, fire: null, furnace: null, sturdy: false, construction: progress, shadowRx: 8 });
       }
-      figures.push({ baseX: ox + (r.x + 0.5) * s, baseY: oy + (r.y + 1) * s, hut: false, granary: false, flip: false, person: { facingX: r.facingX, tunic: r.tunic, bob: r.bob, ageDays: r.ageDays, race: r.race, sex: r.sex, pregnant: r.pregnant }, fire: null, furnace: null, sturdy: false, shadowRx: 4 });
+      figures.push({ baseX: ox + (r.x + 0.5) * s, baseY: oy + (r.y + 1) * s, hut: false, granary: false, flip: false, person: { facingX: r.facingX, tunic: r.tunic, bob: r.bob, ageDays: r.ageDays, race: r.race, sex: r.sex, pregnant: r.pregnant, state: r.state, carried: r.carried }, fire: null, furnace: null, sturdy: false, shadowRx: 4 });
     }
   }
 
