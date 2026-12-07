@@ -524,7 +524,7 @@ export const HUT_WOOD = 5;
 export const HOME_RADIUS = 12;
 export const MAX_CARRY = 20;
 /** Game-minutes per step (one tile) at speed 1. */
-export const STEP_MINUTES = 2;
+export const STEP_MINUTES = 1;
 const BUILD_STEPS = 3;
 const TRAIL_GAIN = 0.05;
 const TRAIL_SHOW = 0.3;
