@@ -9,7 +9,7 @@
     "build": "tsc --noEmit && vite build",
     "dev": "vite",
     "preview": "vite preview",
-    "test": "node test/seed-test.mjs && node test/animal-test.mjs && node test/society-test.mjs && node test/knowledge-inheritance-test.mjs && node test/military-equipment-test.mjs && node test/library-test.mjs && node test/book-learning-test.mjs && node test/kingdom-test.mjs"
+    "test": "node test/seed-test.mjs && node test/animal-test.mjs && node test/society-test.mjs && node test/knowledge-inheritance-test.mjs && node test/military-equipment-test.mjs && node test/library-test.mjs && node test/book-learning-test.mjs && node test/kingdom-test.mjs && node test/civic-project-test.mjs"
   },
   "type": "module",
   "version": "0.1.0"
