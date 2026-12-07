@@ -191,3 +191,8 @@ sun, moon, dark and light, shadows and time build is in; the
 ecosystem mechanics (light competition, water height ceiling,
 seed bank, pollinator speciation, fire succession, grazers,
 pests) implant on top of this sim, then the character.
+
+
+## Hollowvale adventure mode
+
+The original Hollowvale character/adventure game is being consolidated into this repository as a second entry point. Open **Adventure** from the world HUD or visit `hollowvale.html`. The default `index.html` remains The Long Run world simulation. See [the migration notes](docs/HOLLOWVALE_MIGRATION.md) for the source inventory and shared-world integration stage.
