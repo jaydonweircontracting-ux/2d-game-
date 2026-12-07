@@ -1425,10 +1425,17 @@ export class People {
     for (const p of this.people) {
       if (p.ageDays < 16 * 120) continue;
       p.timer += dt * gameMinutesPerSecond;
-      const interval = this.stepInterval(p);
-      if (p.timer >= interval) {
+      // At high clock speeds a frame can contain several game
+      // minutes. Process every due step (with a small frame cap)
+      // so 6x/24x really accelerate NPC work instead of silently
+      // throttling everyone to one tile per rendered frame.
+      let catchUpSteps = 0;
+      while (catchUpSteps < 4 && this.people.includes(p)) {
+        const interval = this.stepInterval(p);
+        if (p.timer < interval) break;
         p.timer -= interval;
         this.step(p, interval);
+        catchUpSteps++;
       }
     }
   }
