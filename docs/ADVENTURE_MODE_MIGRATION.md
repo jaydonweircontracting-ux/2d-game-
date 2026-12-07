@@ -70,8 +70,11 @@ The mode selector must change the renderer/camera and input presentation while r
 
 ## Current status
 
-- Hollowvale source/assets import: completed by the existing import workflow.
-- Hollowvale + Long Run shared-world integration: pending.
+- Hollowvale source/assets import: completed and published as a separate route.
+- Hollowvale seed handoff: implemented from The Long Run simulation into Hollowvale's character creator; this passes the simulation seed, not yet a shared terrain-state object.
+- Hollowvale + Long Run shared terrain/ecology/clock integration: pending; current modes still own separate world implementations.
 - Adventure source audit: initial repository and architecture inventory completed.
-- Adventure application consolidation and three-mode selector: not yet implemented.
-- No Adventure migration or deployment success is claimed by this document.
+- Consolidated Adventure build: CI now checks out the Adventure source, type-checks it, stages the existing 3D character animations and house models, builds it with the `/2d-game-/adventure/` base path, and assembles its output under `dist/adventure/`.
+- Main menu entry: a separate Adventure Engine link now targets `/adventure/`; Hollowvale remains separately accessible.
+- Three-mode selector: preserved from Adventure's existing `GraphicsModeHost` (2D, 2.5D Isometric, 3D World); no duplicate selector is being created.
+- Release remains pending until the new CI workflow passes and the published `/adventure/` route and asset loading are verified.
