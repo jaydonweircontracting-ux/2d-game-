@@ -389,7 +389,7 @@ export interface Person {
   path: Array<{ x: number; y: number }>;
   pathI: number;
   /** Tree tile being chopped, or the walk destination. */
-  target: { x: number; y: number; flip?: boolean } | null;
+  target: { x: number; y: number; flip?: boolean; tent?: boolean } | null;
   chopLeft: number;
   gatherLeft: number;
   buildLeft: number;
@@ -500,19 +500,8 @@ export interface Bones {
   day: number;
 }
 
-export interface Hut {
-  id: number;
-  x: number;
-  y: number;
-  site: number;
-  /** Drawn mirrored when true: the hut sprite is
-   * asymmetric (chimney right, lit window left), so a flip
-   * visibly varies the hut's orientation. */
-  flip: boolean;
-  /** A stone-and-timber house (Milestone 6): built by
-   * someone carrying a bronze or iron tool. */
-  sturdy?: boolean;
-}
+export interface Hut { id: number; x: number; y: number; site: number; flip: boolean; sturdy?: boolean; }
+export interface Tent { id: number; x: number; y: number; site: number; flip: boolean; }
 
 /** Short first names, picked by hash — the video's people are
  * named individuals, not "Settler 3". */
@@ -530,12 +519,18 @@ const TUNICS = ['#b8442e', '#2e5fb8', '#3f7d2c', '#c79a2e', '#7a4a21', '#6b3fa0'
 export const PEOPLE_START = 12;
 export const PEOPLE_MAX = 120;
 export const HUTS_PER_SITE = 4;
-export const HUT_WOOD = 5;
+export const HUT_WOOD = 20;
+export const HUT_STONE = 8;
+export const TENT_WOOD = 8;
+export const TENTS_PER_SITE = 4;
+export const HOUSE_BUILD_MINUTES = 2880;
+export const TENT_BUILD_MINUTES = 720;
 export const HOME_RADIUS = 12;
 export const MAX_CARRY = 20;
 /** Game-minutes per step (one tile) at speed 1. */
 export const STEP_MINUTES = 1;
-const BUILD_STEPS = 3;
+const BUILD_STEPS = HOUSE_BUILD_MINUTES;
+const TENT_BUILD_STEPS = TENT_BUILD_MINUTES;
 const TRAIL_GAIN = 0.05;
 const TRAIL_SHOW = 0.3;
 const TRAIL_DECAY = 0.95;
@@ -702,6 +697,7 @@ export class People {
   version = 0;
   people: Person[] = [];
   huts: Hut[] = [];
+  tents: Tent[] = [];
   fires: Fire[] = [];
   bones: Bones[] = [];
   /** Life records (Valdrin V2): one per person, kept
@@ -768,6 +764,7 @@ export class People {
   private sites: Array<{ x: number; y: number; foundedDay: number }> = [];
   private nextPerson = 0;
   private nextHut = 0;
+  private nextTent = 0;
   private nextFire = 0;
   private lastDay = 1;
   /** Game-minutes accumulated toward the next fire-fuel burn. */
@@ -795,6 +792,7 @@ export class People {
    * incrementally at the (few) places huts/fires/furnaces
    * are added or removed, so the BFS never scans the lists. */
   private hutTiles: TileSet = new Map();
+  private tentTiles: TileSet = new Map();
   private fireTiles: TileSet = new Map();
   private furnaceTiles: TileSet = new Map();
   private castles: Castle[] = [];
@@ -1156,6 +1154,7 @@ export class People {
     if (t === 'water' || t === 'shallow') return this.projects.some(q=>q.phase==='completed'&&q.kind==='bridge'&&q.x===x&&q.y===y);
     if (t === 'tree') return false;
     if (tileSetHas(this.hutTiles, x, y)) return false;
+    if (tileSetHas(this.tentTiles, x, y)) return false;
     if (tileSetHas(this.fireTiles, x, y)) return false;
     if (tileSetHas(this.furnaceTiles, x, y)) return false;
     // Palisade walls and castle keeps are real barriers:
@@ -1851,7 +1850,7 @@ export class People {
       // cold stones does almost nothing.
       const f = this.fireAt(p.x, p.y, 2);
       warmRate = f && f.lit ? FIRE_WARM_PER_HOUR : 2;
-    } else if (p.state === 'rest') warmRate = this.sheltered(p) ? HUT_WARM_PER_HOUR : OPEN_REST_WARM_PER_HOUR;
+    } else if (p.state === 'rest') warmRate = this.shelterWarmRate(p);
     else if (this.isNight()) warmRate = -(this.w.terrainAt(p.x, p.y) === 'snow' ? WARMTH_SNOW_NIGHT_PER_HOUR : WARMTH_NIGHT_PER_HOUR);
     else warmRate = WARMTH_DAY_PER_HOUR;
     n.warmth = this.clampNeed(n.warmth + warmRate * h);
@@ -1870,7 +1869,13 @@ export class People {
 
   /** A hut within 2 tiles: sheltered rest, warmer than the open. */
   private sheltered(p: Person): boolean {
-    return this.huts.some((ht) => Math.max(Math.abs(ht.x - p.x), Math.abs(ht.y - p.y)) <= 2);
+    return this.huts.some((ht) => Math.max(Math.abs(ht.x - p.x), Math.abs(ht.y - p.y)) <= 2)
+      || this.tents.some((t) => Math.max(Math.abs(t.x - p.x), Math.abs(t.y - p.y)) <= 2);
+  }
+  private shelterWarmRate(p: Person): number {
+    if (this.huts.some((h) => Math.max(Math.abs(h.x - p.x), Math.abs(h.y - p.y)) <= 2)) return HUT_WARM_PER_HOUR;
+    if (this.tents.some((t) => Math.max(Math.abs(t.x - p.x), Math.abs(t.y - p.y)) <= 2)) return 12;
+    return OPEN_REST_WARM_PER_HOUR;
   }
 
   /** The most urgent unmet need, or null. Thirst first —
@@ -2162,10 +2167,10 @@ export class People {
    * the fire — chop when any of those is open. */
   private doWoodWork(p: Person): boolean {
     const fire = this.fireAtSite(p.site);
-    if (this.hutsAt(p.site) < HUTS_PER_SITE || this.needsWood(p) || (fire && fire.lit && fire.fuel < 12) || this.wallNeeded(p.site)) {
-      this.pickTree(p);
-      return true;
-    }
+    const needsTent = p.knowledge.levelOf('tent-making') >= 3 && this.tentsAt(p.site) < TENTS_PER_SITE && p.carried < TENT_WOOD;
+    const needsHouseWood = this.canBuildPermanentHouse(p) && this.hutsAt(p.site) < HUTS_PER_SITE && p.carried < HUT_WOOD;
+    if (needsTent || needsHouseWood || this.needsWood(p) || (fire && fire.lit && fire.fuel < 12) || this.wallNeeded(p.site)) { this.pickTree(p); return true; }
+    if (this.canBuildPermanentHouse(p) && this.hutsAt(p.site) < HUTS_PER_SITE && p.carried >= HUT_WOOD && p.stone < HUT_STONE) return this.goGatherStone(p);
     return false;
   }
 
@@ -2179,6 +2184,11 @@ export class People {
     const fr = p.knowledge.levelOf('fire');
     if (fr >= 1 && fr <= 2 && p.carried < FIRE_WOOD) return true;
     if (wt >= 1 && wt <= 2 && p.carried < 2) return true;
+    const tent = p.knowledge.levelOf('tent-making');
+    if (fr >= 3 && tent >= 1 && tent <= 2 && p.carried < TENT_WOOD) return true;
+    if (fr >= 3 && tent === 0 && this.fireAtSite(p.site) && p.carried < TENT_WOOD) return true;
+    if (tent >= 3 && this.tentsAt(p.site) < TENTS_PER_SITE && p.carried < TENT_WOOD) return true;
+    if (this.canBuildPermanentHouse(p) && this.hutsAt(p.site) < HUTS_PER_SITE && p.carried < HUT_WOOD) return true;
     if (sc >= 4 && fr === 0 && p.carried < FIRE_WOOD) return true;
     if (sc >= 3 && wt === 0 && p.carried < 2) return true;
     // A furnace takes 5 wood: chop for it while the stone
@@ -2948,9 +2958,17 @@ export class People {
     }
     if (p.carried >= FIRE_WOOD && fr >= 1 && fr <= 2) {
       if (this.rng() < this.experimentRate(p)) this.runExperiment(p, 'fire');
-      p.state = 'idle';
-      p.wait = 1;
-      return true;
+      p.state = 'idle'; p.wait = 1; return true;
+    }
+    const tm = p.knowledge.levelOf('tent-making');
+    if (fr >= 3 && this.fireAtSite(p.site) && p.carried >= TENT_WOOD && tm === 0) {
+      p.observeProg++;
+      if (p.observeProg >= this.observeThreshold(p)) { p.knowledge.observe('tent-making'); p.observeProg = 0; }
+      p.state = 'idle'; p.wait = 1; return true;
+    }
+    if (fr >= 3 && p.carried >= TENT_WOOD && tm >= 1 && tm <= 2) {
+      if (this.rng() < this.experimentRate(p)) this.runExperiment(p, 'tent-making');
+      p.state = 'idle'; p.wait = 1; return true;
     }
     // Mining: a deposit underfoot is worth noticing, then
     // trying — but only once stone tools are known.
@@ -3117,6 +3135,8 @@ export class People {
     } else if (disc === 'fire') {
       this.buildFire(p);
       p.knowledge.practice('fire', prac);
+    } else if (disc === 'tent-making') {
+      p.carried = Math.max(0, p.carried - 1); p.knowledge.practice('tent-making', prac);
     } else if (disc === 'farming') {
       this.startField(p);
       p.knowledge.practice('farming', prac);
@@ -3766,27 +3786,19 @@ export class People {
       if (!this.farm.granarySpot(p.site)) this.findGranarySpot(p.site);
       this.version++;
     }
-    if (p.carried >= HUT_WOOD && this.hutsAt(p.site) < HUTS_PER_SITE) {
-      // A house is a real trip: choose one site, walk to its
-      // nearest approach tile, then spend time building there.
-      // Nothing appears until the builder completes the work.
+    const tentReady = p.knowledge.levelOf('tent-making') >= 3 && this.tentsAt(p.site) < TENTS_PER_SITE && p.carried >= TENT_WOOD;
+    const houseReady = this.canBuildPermanentHouse(p) && this.hutsAt(p.site) < HUTS_PER_SITE && p.carried >= HUT_WOOD && p.stone >= HUT_STONE;
+    if (tentReady || houseReady) {
+      const tent = tentReady;
       const spot = this.findHutSpot(p.homeX, p.homeY, p.site);
       const approach = spot ? this.adjacentWalkable(spot.x, spot.y) : null;
-      const path = spot && approach
-        ? this.findPath({ x: p.x, y: p.y }, approach, 20000, p)
-        : null;
+      const path = spot && approach ? this.findPath({ x: p.x, y: p.y }, approach, 20000, p) : null;
       if (spot && approach && path) {
-        p.target = { x: spot.x, y: spot.y, flip: spot.flip };
-        p.path = path;
-        p.pathI = 0;
-        p.state = path.length > 0 ? 'toBuild' : 'build';
+        p.target = { x: spot.x, y: spot.y, flip: spot.flip, ...(tent ? { tent: true } : {}) };
+        p.path = path; p.pathI = 0; p.state = path.length > 0 ? 'toBuild' : 'build';
         p.buildLeft = path.length > 0 ? 0 : this.buildStepsFor(p);
         if (path.length === 0) p.wait = 0;
-      } else {
-        p.target = null;
-        p.state = 'idle';
-        p.wait = 8;
-      }
+      } else { p.target = null; p.state = 'idle'; p.wait = 8; }
     } else if (p.carried >= this.carryCap(p)) {
       // Hands full and nowhere to build: rest at home until
       // the site grows (or a new site opens).
@@ -3994,17 +4006,25 @@ export class People {
 
   /** Build steps for a hut: metal tools raise a house
    * faster — copper or bronze in two steps, iron in one. */
-  private buildStepsFor(p: Person): number {
-    if (p.tool === 'iron') return 1;
-    if (p.tool === 'copper' || p.tool === 'bronze') return 2;
-    return BUILD_STEPS;
-  }
+  private buildStepsFor(p: Person): number { return p.target?.tent ? TENT_BUILD_STEPS : BUILD_STEPS; }
 
   private finishBuild(p: Person): void {
     let filled = false;
+    const isTent = !!p.target?.tent;
     const spot = p.target && this.walkable(p.target.x, p.target.y)
       ? { x: p.target.x, y: p.target.y, flip: !!p.target.flip }
       : null;
+    if (spot && isTent && (p.knowledge.levelOf('tent-making') < 3 || p.carried < TENT_WOOD || this.tentsAt(p.site) >= TENTS_PER_SITE)) {
+      p.target = null; p.state = 'idle'; p.wait = 8; return;
+    }
+    if (spot && !isTent && (!this.canBuildPermanentHouse(p) || p.carried < HUT_WOOD || p.stone < HUT_STONE || this.hutsAt(p.site) >= HUTS_PER_SITE)) {
+      p.target = null; p.state = 'idle'; p.wait = 8; return;
+    }
+    if (spot && isTent) {
+      this.tents.push({ id: this.nextTent++, x: spot.x, y: spot.y, site: p.site, flip: spot.flip });
+      tileSetAdd(this.tentTiles, spot.x, spot.y); this.version++;
+      p.carried = Math.max(0, p.carried - TENT_WOOD); p.target = null; this.decide(p); return;
+    }
     if (spot) {
       // A town clears the ground it builds on: a bush or
       // flower under the hut is harvested away.
@@ -4033,6 +4053,7 @@ export class People {
       }
       this.version++;
       p.carried = Math.max(0, p.carried - HUT_WOOD);
+      p.stone = Math.max(0, p.stone - HUT_STONE);
       p.target = null;
       // A full site moves the tribe on (siteFull walks them
       // to the new site) — do not decide over that move. But
@@ -4111,9 +4132,13 @@ export class People {
   }
 
   private hutsAt(site: number): number {
-    let n = 0;
-    for (const h of this.huts) if (h.site === site) n++;
-    return n;
+    let n = 0; for (const h of this.huts) if (h.site === site) n++; return n;
+  }
+  private tentsAt(site: number): number { let n = 0; for (const t of this.tents) if (t.site === site) n++; return n; }
+  private canBuildPermanentHouse(p: Person): boolean {
+    const metalTool = p.tool === 'copper' || p.tool === 'bronze' || p.tool === 'iron';
+    const metalKnowledge = p.knowledge.levelOf('smelting') >= 3 || p.knowledge.levelOf('bronze') >= 3 || p.knowledge.levelOf('iron-smelting') >= 3;
+    return metalTool && metalKnowledge;
   }
 
   /** Settlements are named by the people living in them:
@@ -4598,8 +4623,12 @@ export class People {
     switch (g.kind) {
       case 'build-house':
       case 'found-settlement': {
-        if (this.hutsAt(p.site) < HUTS_PER_SITE) {
-          if (p.carried >= HUT_WOOD) { this.goHome(p); return true; }
+        if (this.hutsAt(p.site) < HUTS_PER_SITE && this.canBuildPermanentHouse(p)) {
+          if (p.carried >= HUT_WOOD && p.stone >= HUT_STONE) { this.goHome(p); return true; }
+          return this.doWoodWork(p);
+        }
+        if (this.tentsAt(p.site) < TENTS_PER_SITE && p.knowledge.levelOf('tent-making') >= 3) {
+          if (p.carried >= TENT_WOOD) { this.goHome(p); return true; }
           return this.doWoodWork(p);
         }
         return false;
@@ -5127,8 +5156,8 @@ export class People {
   /** Render list: the gliding render positions (rx/ry) for
    * the live pass, y-sorted by the caller like the plants.
    * bob drives the continuous leg swing. */
-  renderList(): Array<{ id: number; x: number; y: number; facingX: number; tunic: string; name: string; state: PersonState; bob: number; ageDays: number; sex: 'female' | 'male'; race: Race; pregnant: boolean; target: {x:number;y:number;flip?:boolean}|null; buildLeft: number; carried: number }> {
-    const out: Array<{ id: number; x: number; y: number; facingX: number; tunic: string; name: string; state: PersonState; bob: number; ageDays: number; sex: 'female' | 'male'; race: Race; pregnant: boolean; target: {x:number;y:number;flip?:boolean}|null; buildLeft: number; carried: number }> = [];
+  renderList(): Array<{ id: number; x: number; y: number; facingX: number; tunic: string; name: string; state: PersonState; bob: number; ageDays: number; sex: 'female' | 'male'; race: Race; pregnant: boolean; target: {x:number;y:number;flip?:boolean;tent?:boolean}|null; buildLeft: number; carried: number }> {
+    const out: Array<{ id: number; x: number; y: number; facingX: number; tunic: string; name: string; state: PersonState; bob: number; ageDays: number; sex: 'female' | 'male'; race: Race; pregnant: boolean; target: {x:number;y:number;flip?:boolean;tent?:boolean}|null; buildLeft: number; carried: number }> = [];
     for (const p of this.people) {
       out.push({
         id: p.id,
@@ -5246,6 +5275,7 @@ export class People {
   hutsList(): Array<Hut & { tier: number }> {
     return this.huts.map((h) => ({ ...h, tier: this.siteTier(h.site, this.lastDay) }));
   }
+  tentsList(): Tent[] { return this.tents.map((t) => ({ ...t })); }
 
   /** Destroy the hut on a tile (disaster: a tornado tears it
    * down). Returns true when a hut stood there. The site
