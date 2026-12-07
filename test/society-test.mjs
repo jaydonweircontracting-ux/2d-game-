@@ -27,6 +27,12 @@ function run(seed){
   if(snap.families.length<10)throw new Error('adult pairs should form family records');
   if(snap.kingdoms.length!==2)throw new Error('two populous distant settlements should form two kingdoms');
   if(snap.births<1)throw new Error('healthy families should produce children over a long run');
+  if(!snap.relationships.some(r=>r.status==='married'))throw new Error('courtships should become recorded marriages');
+  if(!snap.relationships.every(r=>r.affection>=0&&r.affection<=100&&r.trust>=0&&r.trust<=100))throw new Error('relationship affection and trust must remain bounded');
+  const saved=society.serialize();
+  const restored=new Society(seed);
+  restored.restore(saved,new Set(people.map(p=>p.id)),600);
+  if(JSON.stringify(restored.snapshot().relationships)!==JSON.stringify(snap.relationships))throw new Error('relationship histories must survive save and restore');
   if(!snap.kingdoms.every(k=>k.leaderId>=0&&k.population>=18))throw new Error('kingdom leadership/census incomplete');
   if(!snap.kingdoms.some(k=>k.sites.includes(2)&&k.territorySites.includes(2)))throw new Error('a growing realm should absorb a nearby populated outpost');
   const outpostRealm=snap.kingdoms.find(k=>k.sites.includes(2));
