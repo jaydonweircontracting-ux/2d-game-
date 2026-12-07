@@ -94,6 +94,7 @@ export type PersonState =
   | 'toTree'
   | 'chop'
   | 'toHome'
+  | 'toBuild'
   | 'build'
   | 'idle'
   | 'walk'
@@ -3130,6 +3131,11 @@ export class People {
         this.arriveHome(p);
         break;
       }
+      case 'toBuild': {
+        p.state = 'build';
+        p.buildLeft = this.buildStepsFor(p);
+        break;
+      }
       case 'toFood': {
         p.state = 'gather';
         p.gatherLeft = GATHER_STEPS_BY_TOOL[p.tool];
@@ -3711,8 +3717,8 @@ export class People {
         p.target = { x: spot.x, y: spot.y, flip: spot.flip };
         p.path = path;
         p.pathI = 0;
-        p.state = 'build';
-        p.buildLeft = this.buildStepsFor(p);
+        p.state = path.length > 0 ? 'toBuild' : 'build';
+        p.buildLeft = path.length > 0 ? 0 : this.buildStepsFor(p);
         if (path.length === 0) p.wait = 0;
       } else {
         p.target = null;
