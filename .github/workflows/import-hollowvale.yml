@@ -1,21 +1,22 @@
-name: Import Hollowvale into The Long Run
+name: Merge Hollowvale systems into The Long Run
 
 on:
   push:
     branches: [main]
     paths:
       - ".github/workflows/import-hollowvale.yml"
+      - "scripts/import-hollowvale.sh"
   workflow_dispatch:
 
 permissions:
   contents: write
 
 concurrency:
-  group: hollowvale-import
+  group: hollowvale-source-merge
   cancel-in-progress: true
 
 jobs:
-  import-build-deploy:
+  merge-build-deploy:
     runs-on: ubuntu-latest
     steps:
       - name: Check out The Long Run
@@ -23,28 +24,28 @@ jobs:
         with:
           ref: main
           fetch-depth: 0
-      - name: Check out Hollowvale source
+      - name: Check out original Hollowvale source
         uses: actions/checkout@v4
         with:
           repository: jaydonweircontracting-ux/New-2d-game-
           ref: main
           path: hollowvale-source
-      - name: Vendor Hollowvale source and assets
+      - name: Merge Hollowvale source and assets without a second game
         run: bash scripts/import-hollowvale.sh "$GITHUB_WORKSPACE/hollowvale-source"
       - name: Install dependencies
         run: npm ci
-      - name: Type-check and build both game modes
+      - name: Type-check and build the single game
         run: npm run build
-      - name: Commit the vendored source
+      - name: Commit preserved source library and assets
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add src/hollowvale public hollowvale.html
+          git add -A vendor/hollowvale public src/hollowvale hollowvale.html
           if ! git diff --cached --quiet; then
-            git commit -m "Import Hollowvale adventure mode and assets"
+            git commit -m "Merge Hollowvale systems into The Long Run; remove standalone game"
             git push origin main
           fi
-      - name: Publish both game modes to GitHub Pages
+      - name: Publish The Long Run to GitHub Pages
         uses: peaceiris/actions-gh-pages@v4
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
