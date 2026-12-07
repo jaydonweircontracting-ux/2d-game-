@@ -10,13 +10,17 @@ export interface SocialCitizen {
   id:number; name:string; x:number; y:number; site:number; siteName?:string|null;
   state:string; needs:MindNeeds; traits:MindTraits; race:Race;
   knowledge:Array<{id:string;name:string;level:number;levelName:string}>;
+  tool?:string;
 }
 export interface EmotionValue { name:EmotionName; strength:number }
 export interface WantValue { name:WantName; urgency:number; reason:string }
 export interface PersonMind {
   id:number; name:string; mood:EmotionName; emotions:EmotionValue[];
   wants:WantValue[]; knownStories:number; knownDiscoveries:string[];
+  thought:string; nextStep:string; blockedReason:string|null; friends:string[];
 }
+export interface FriendshipRecord { a:number; b:number; affection:number; trust:number; sinceDay:number; lastInteractionDay:number; interactions:number }
+export interface DevelopmentStep { id:string; label:string; status:'complete'|'ready'|'blocked'; level:number; knownBy:number; detail:string }
 export interface DiscoveryRecord { id:string; name:string; firstKnownDay:number; firstKnownBy:string; populationKnowing:number; stage:'observed'|'discovered'|'practiced'|'mastered' }
 export interface Rumour {
   id:number; day:number; site:number; subject:string; story:string; originator:string;
@@ -26,7 +30,8 @@ export interface BookRecord { id:number; title:string; author:string; day:number
 export interface SocialSnapshot {
   day:number; culture:'gesture'|'language'|'storytelling'|'writing'|'bookmaking';
   discoveries:DiscoveryRecord[]; rumours:Rumour[]; books:BookRecord[];
-  minds:PersonMind[]; chronicle:Array<{day:number;title:string;detail:string}>;
+  minds:PersonMind[]; friendships:FriendshipRecord[]; roadmap:DevelopmentStep[];
+  chronicle:Array<{day:number;title:string;detail:string}>;
 }
 const clamp=(v:number)=>Math.max(0,Math.min(100,v));
 const mix=(a:number,b:number,t:number)=>a+(b-a)*t;
@@ -35,6 +40,13 @@ const DISCOVERY_NAMES:Record<string,string>={
   'stone-cutting':'Stone cutting','wooden-tools':'Wooden tools',fire:'Fire',cooking:'Cooking',
   farming:'Farming',mining:'Mining',smelting:'Smelting',bronze:'Bronze','iron-smelting':'Iron smelting',
 };
+const DEVELOPMENT_PLAN=[
+  {id:'stone-cutting',label:'Primitive stone knowledge',knowledge:'stone-cutting',prereq:null,detail:'Observe useful stones, experiment with shaping and practise the result.'},
+  {id:'fire',label:'Discover and control fire',knowledge:'fire',prereq:{id:'stone-cutting',level:4},detail:'Someone must master stone cutting before fire-making experiments can succeed.'},
+  {id:'campsites',label:'Campsites and tents',knowledge:'tent-making',prereq:{id:'fire',level:3},detail:'Learn tent-making, gather fibre and timber, then build a temporary campsite.'},
+  {id:'primitive-tools',label:'Primitive tools',knowledge:'wooden-tools',prereq:{id:'stone-cutting',level:3},detail:'Combine shaped stone and wood through experimentation to make useful tools.'},
+  {id:'metalworking',label:'Metalworking',knowledge:'smelting',prereq:{id:'mining',level:3},detail:'Discover mining, gather ore and fuel, then experiment with smelting.'},
+];
 export class SocialHistory {
   private lastDay=-1;
   private nextRumour=1;
@@ -45,10 +57,31 @@ export class SocialHistory {
   private books:BookRecord[]=[];
   private chronicle:Array<{day:number;title:string;detail:string}>=[];
   private minds:PersonMind[]=[];
+  private friendships=new Map<string,FriendshipRecord>();
+  private roadmap:DevelopmentStep[]=[];
   private culture:SocialSnapshot['culture']='gesture';
   update(day:number,citizens:SocialCitizen[],extraEvents:Array<{title:string;detail:string}> = []):SocialSnapshot {
     if(day===this.lastDay) return this.snapshot();
     this.lastDay=day;
+    // Friendships emerge from repeated, face-to-face time. Teenagers
+    // can form friendships long before they are old enough to court.
+    const present=citizens.filter(p=>p.state!=='dead');
+    for(let i=0;i<present.length;i++)for(let j=i+1;j<present.length;j++){
+      const a=present[i],b=present[j];
+      if(a.site!==b.site||Math.hypot(a.x-b.x,a.y-b.y)>4)continue;
+      if(Math.min(a.needs.hunger,a.needs.thirst,b.needs.hunger,b.needs.thirst)<18)continue;
+      const key=a.id<b.id?`${a.id}:${b.id}`:`${b.id}:${a.id}`;
+      const social=(a.traits.sociability+b.traits.sociability)/2;
+      const cooperative=(a.traits.cooperation+b.traits.cooperation)/2;
+      const chance=0.04+social*0.0012+cooperative*0.0008;
+      const roll=(((day*73856093)^(a.id*19349663)^(b.id*83492791))>>>0)/4294967296;
+      if(roll>=chance)continue;
+      let bond=this.friendships.get(key);
+      if(!bond){bond={a:Math.min(a.id,b.id),b:Math.max(a.id,b.id),affection:20,trust:20,sinceDay:day,lastInteractionDay:day,interactions:0};this.friendships.set(key,bond);}
+      bond.interactions++;bond.lastInteractionDay=day;
+      bond.affection=clamp(bond.affection+5+social*0.025);
+      bond.trust=clamp(bond.trust+4+cooperative*0.025);
+    }
     const mindById=new Map<number,PersonMind>();
     for(const p of citizens) {
       const n=p.needs, t=p.traits;
@@ -74,7 +107,34 @@ export class SocialHistory {
         {name:'comfort',urgency:clamp((100-n.energy)*0.35+(100-n.warmth)*0.35+(100-n.health)*0.3),reason:'Wants a safer, more comfortable life'},
       ] as WantValue[]).sort((a,b)=>b.urgency-a.urgency);
       const knownDiscoveries=p.knowledge.filter(k=>k.level>=3).map(k=>k.name);
-      const mind:PersonMind={id:p.id,name:p.name,mood:emotions[0].name,emotions,wants,knownStories:this.rumours.filter(r=>r.knownBy.includes(p.id)).length,knownDiscoveries};
+      const level=(id:string)=>p.knowledge.find(k=>k.id===id)?.level??0;
+      const stateThought:Record<string,string>={
+        idle:'I am looking around and deciding what would help us survive next.',toTree:'I am looking for useful wood.',chop:'I am learning how wood can be gathered and shaped.',
+        toFood:'I need to find something edible.',gather:'I am gathering food for myself and the group.',toWater:'I am looking for fresh water.',drink:'I am drinking and recovering.',
+        toRest:'I need a safe place to rest.',rest:'I am resting so I can keep going.',toFire:'I am looking for warmth and a safe fire.',warm:'I am keeping warm by the fire.',
+        toBuild:'I am taking materials to a building site.',build:'I am working on a shelter; it will take time.',toDeposit:'I am searching for useful minerals.',mine:'I am trying to obtain ore.',
+      };
+      let thought=stateThought[p.state]??`I am ${p.state.replace(/([A-Z])/g,' $1').toLowerCase()} and learning from what happens around me.`;
+      let immediate='Continue what I am doing and watch for useful things to learn.';
+      if(n.thirst<35){thought='I am thirsty. Finding safe water matters more than other work.';immediate='Find fresh water and drink.';}
+      else if(n.hunger<35){thought='I am hungry. I need food before I can do much else.';immediate='Find edible plants, fruit or other food.';}
+      else if(n.energy<25){thought='I am exhausted. I need to rest before taking on another task.';immediate='Find a safe place to sleep and recover.';}
+      else if(n.warmth<35){thought='I am cold. I need shelter or a source of warmth.';immediate='Find protection from the weather or a known fire.';}
+      const plan=DEVELOPMENT_PLAN.find(step=>level(step.knowledge)<3);
+      let blockedReason:string|null=null;
+      let nextStep=immediate;
+      if(plan){
+        if(plan.prereq&&level(plan.prereq.id)<plan.prereq.level){
+          blockedReason=`${plan.label} is blocked: ${DISCOVERY_NAMES[plan.prereq.id]??plan.prereq.id} must reach level ${plan.prereq.level}; this person has level ${level(plan.prereq.id)}.`;
+          nextStep=`Learn ${DISCOVERY_NAMES[plan.prereq.id]??plan.prereq.id} first, through observation, experiments and practice.`;
+        }else if(immediate==='Continue what I am doing and watch for useful things to learn.'){
+          nextStep=plan.detail;
+          thought=level(plan.knowledge)>0?`I have begun learning ${plan.label.toLowerCase()}, but I have not mastered it yet.`:`I wonder how ${plan.label.toLowerCase()} could help us. I need to observe and experiment.`;
+        }
+      }
+      const friends=[...this.friendships.values()].filter(f=>(f.a===p.id||f.b===p.id)&&f.interactions>=2)
+        .map(f=>citizens.find(other=>other.id===(f.a===p.id?f.b:f.a))?.name).filter((name):name is string=>!!name);
+      const mind:PersonMind={id:p.id,name:p.name,mood:emotions[0].name,emotions,wants,knownStories:this.rumours.filter(r=>r.knownBy.includes(p.id)).length,knownDiscoveries,thought,nextStep,blockedReason,friends};
       mindById.set(p.id,mind);
       for(const k of p.knowledge) {
         if(k.level<=0) continue;
@@ -91,6 +151,20 @@ export class SocialHistory {
       }
     }
     this.minds=[...mindById.values()];
+    const communityLevel=(id:string)=>Math.max(0,...citizens.map(p=>p.knowledge.find(k=>k.id===id)?.level??0));
+    this.roadmap=DEVELOPMENT_PLAN.map(step=>{
+      const level=communityLevel(step.knowledge);
+      const prerequisiteLevel=step.prereq?communityLevel(step.prereq.id):Infinity;
+      const blocked=!!step.prereq&&prerequisiteLevel<step.prereq.level;
+      return {id:step.id,label:step.label,level,knownBy:citizens.filter(p=>(p.knowledge.find(k=>k.id===step.knowledge)?.level??0)>=3).length,
+        status:level>=3?'complete':blocked?'blocked':'ready',
+        detail:level>=3?'Discovered by the community.':blocked?`Needs ${DISCOVERY_NAMES[step.prereq!.id]??step.prereq!.id} at level ${step.prereq!.level}; community is at ${prerequisiteLevel}.`:step.detail};
+    });
+    const metalTool=citizens.some(p=>p.tool==='copper'||p.tool==='bronze'||p.tool==='iron');
+    const smelting=communityLevel('smelting');
+    this.roadmap.push({id:'permanent-buildings',label:'Permanent buildings',level:metalTool?3:smelting,knownBy:citizens.filter(p=>p.tool==='copper'||p.tool==='bronze'||p.tool==='iron').length,
+      status:metalTool?'complete':smelting<3?'blocked':'ready',
+      detail:metalTool?'A person has made and carries a metal tool.':smelting<3?'Needs discovered metalworking and a crafted copper, bronze or iron tool.':'Metalworking is known; someone still needs to craft a metal tool.'});
     for(const e of extraEvents) {
       if(e.title && !this.chronicle.some(c=>c.day===day&&c.title===e.title)) {
         this.chronicle.push({day,title:e.title,detail:e.detail});
@@ -174,7 +248,8 @@ export class SocialHistory {
   snapshot():SocialSnapshot {
     return {day:this.lastDay,culture:this.culture,discoveries:this.discoveries.map(d=>({...d})),
       rumours:this.rumours.map(r=>({...r,knownBy:[...r.knownBy]})),books:this.books.map(b=>({...b,pages:[...b.pages],sourceRumours:[...b.sourceRumours],knowledgeIds:[...b.knowledgeIds]})),
-      minds:this.minds.map(m=>({...m,emotions:m.emotions.map(e=>({...e})),wants:m.wants.map(w=>({...w})),knownDiscoveries:[...m.knownDiscoveries]})),
+      minds:this.minds.map(m=>({...m,emotions:m.emotions.map(e=>({...e})),wants:m.wants.map(w=>({...w})),knownDiscoveries:[...m.knownDiscoveries],friends:[...m.friends]})),
+      friendships:[...this.friendships.values()].filter(f=>f.interactions>=2).map(f=>({...f})),roadmap:this.roadmap.map(step=>({...step})),
       chronicle:this.chronicle.map(c=>({...c}))};
   }
 }
