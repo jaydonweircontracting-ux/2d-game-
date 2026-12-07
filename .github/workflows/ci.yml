@@ -21,6 +21,33 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run build
+      - name: Check out Adventure game source (2D / 2.5D / 3D)
+        uses: actions/checkout@v4
+        with:
+          repository: jaydonweircontracting-ux/Adventure-game-
+          ref: main
+          path: adventure-source
+      - name: Install Adventure dependencies
+        run: npm ci --prefix adventure-source
+      - name: Type-check Adventure source
+        run: npm run typecheck --prefix adventure-source
+      - name: Stage Adventure 3D character animations and model textures
+        working-directory: adventure-source
+        run: |
+          mkdir -p public/game-sprites/baseHumanMale public/3d-houses
+          for cam in 0 1 2 3 4 5 6 7; do
+            cp "game sprites/baseHumanMale/1_Idle_CAM${cam}_25.png" "public/game-sprites/baseHumanMale/idle-${cam}.png"
+            cp "game sprites/baseHumanMale/5_Walk_CAM${cam}_190.png" "public/game-sprites/baseHumanMale/walk-${cam}.png"
+          done
+          cp House_01_full.fbx House_02_full.fbx House_03_full.fbx House_04_full.fbx House_09_full.fbx House_10_full.fbx House_12_full.fbx House_13_full.fbx House_16_full.fbx House_17_full.fbx House_18_Full.fbx House_19_full.fbx public/3d-houses/
+          cp house_05_full.fbx house_06_full.fbx house_07_full.fbx house_08_full.fbx house_11_full.fbx house_14_full.fbx house_15_full.fbx house_20_full.fbx public/3d-houses/
+          cp "game sprites/starting house/House_texture_atlas.png" public/3d-houses/
+      - name: Build Adventure at the consolidated /adventure/ route
+        run: BASE_PATH=/2d-game-/adventure/ npm run build --prefix adventure-source
+      - name: Assemble Adventure bundle beside The Long Run and Hollowvale
+        run: |
+          mkdir -p dist/adventure
+          cp -a adventure-source/dist/public/. dist/adventure/
       - name: Publish production build to GitHub Pages
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: peaceiris/actions-gh-pages@v4
