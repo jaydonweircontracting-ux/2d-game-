@@ -379,7 +379,7 @@ export interface Person {
   path: Array<{ x: number; y: number }>;
   pathI: number;
   /** Tree tile being chopped, or the walk destination. */
-  target: { x: number; y: number } | null;
+  target: { x: number; y: number; flip?: boolean } | null;
   chopLeft: number;
   gatherLeft: number;
   buildLeft: number;
@@ -3692,8 +3692,26 @@ export class People {
       this.version++;
     }
     if (p.carried >= HUT_WOOD && this.hutsAt(p.site) < HUTS_PER_SITE) {
-      p.state = 'build';
-      p.buildLeft = this.buildStepsFor(p);
+      // A house is a real trip: choose one site, walk to its
+      // nearest approach tile, then spend time building there.
+      // Nothing appears until the builder completes the work.
+      const spot = this.findHutSpot(p.homeX, p.homeY, p.site);
+      const approach = spot ? this.adjacentWalkable(spot.x, spot.y) : null;
+      const path = spot && approach
+        ? this.findPath({ x: p.x, y: p.y }, approach, 20000, p)
+        : null;
+      if (spot && approach && path) {
+        p.target = { x: spot.x, y: spot.y, flip: spot.flip };
+        p.path = path;
+        p.pathI = 0;
+        p.state = 'build';
+        p.buildLeft = this.buildStepsFor(p);
+        if (path.length === 0) p.wait = 0;
+      } else {
+        p.target = null;
+        p.state = 'idle';
+        p.wait = 8;
+      }
     } else if (p.carried >= this.carryCap(p)) {
       // Hands full and nowhere to build: rest at home until
       // the site grows (or a new site opens).
@@ -3909,7 +3927,9 @@ export class People {
 
   private finishBuild(p: Person): void {
     let filled = false;
-    const spot = this.findHutSpot(p.homeX, p.homeY, p.site);
+    const spot = p.target && this.walkable(p.target.x, p.target.y)
+      ? { x: p.target.x, y: p.target.y, flip: !!p.target.flip }
+      : null;
     if (spot) {
       // A town clears the ground it builds on: a bush or
       // flower under the hut is harvested away.
@@ -3938,6 +3958,7 @@ export class People {
       }
       this.version++;
       p.carried = Math.max(0, p.carried - HUT_WOOD);
+      p.target = null;
       // A full site moves the tribe on (siteFull walks them
       // to the new site) — do not decide over that move. But
       // if no new site could be found, the tribe stays: the
@@ -3951,7 +3972,8 @@ export class People {
         return;
       }
     } else {
-      // Nowhere to build after all — keep the wood, try later.
+      // The chosen site became invalid: keep the wood for another attempt.
+      p.target = null;
       p.state = 'idle';
       p.wait = 10;
       return;
@@ -4946,8 +4968,8 @@ export class People {
   /** Render list: the gliding render positions (rx/ry) for
    * the live pass, y-sorted by the caller like the plants.
    * bob drives the continuous leg swing. */
-  renderList(): Array<{ id: number; x: number; y: number; facingX: number; tunic: string; name: string; state: PersonState; bob: number; ageDays: number; sex: 'female' | 'male'; race: Race; pregnant: boolean }> {
-    const out: Array<{ id: number; x: number; y: number; facingX: number; tunic: string; name: string; state: PersonState; bob: number; ageDays: number; sex: 'female' | 'male'; race: Race; pregnant: boolean }> = [];
+  renderList(): Array<{ id: number; x: number; y: number; facingX: number; tunic: string; name: string; state: PersonState; bob: number; ageDays: number; sex: 'female' | 'male'; race: Race; pregnant: boolean; target: {x:number;y:number;flip?:boolean}|null; buildLeft: number; carried: number }> {
+    const out: Array<{ id: number; x: number; y: number; facingX: number; tunic: string; name: string; state: PersonState; bob: number; ageDays: number; sex: 'female' | 'male'; race: Race; pregnant: boolean; target: {x:number;y:number;flip?:boolean}|null; buildLeft: number; carried: number }> = [];
     for (const p of this.people) {
       out.push({
         id: p.id,
@@ -4962,6 +4984,9 @@ export class People {
         sex: p.sex,
         race: p.race,
         pregnant: p.pregnant !== null,
+        target: p.target ? { ...p.target } : null,
+        buildLeft: p.buildLeft,
+        carried: p.carried,
       });
     }
     return out;
