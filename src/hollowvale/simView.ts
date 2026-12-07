@@ -703,6 +703,12 @@ function renderEvent(): void {
 
 export function setupSimView(): void {
   el('start-sim')?.addEventListener('click', openSimView);
+  el('sim-explore')?.addEventListener('click', () => {
+    if (!sim) return;
+    // Handoff the exact simulation seed so the playable adventure starts
+    // from a reproducible seed selected by the world simulation.
+    window.location.href = `./hollowvale.html?seed=${encodeURIComponent(String(sim.seed))}`;
+  });
   el('sim-close')?.addEventListener('click', closeSimView);
   el('sim-new')?.addEventListener('click', () => {
     if (!simIsOpen()) return;
