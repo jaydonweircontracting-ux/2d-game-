@@ -1098,6 +1098,8 @@ interface DrawFigure {
   /** Drawn mirrored when true (hut sprite is asymmetric). */
   flip: boolean;
   person: { facingX: number; tunic: string; bob: number; ageDays: number; race: Race; sex: 'female' | 'male'; pregnant: boolean } | null;
+  /** Visible work-in-progress house frame, placed at the chosen site. */
+  construction?: number;
   /** A campfire: drawn procedurally (stone ring, logs, a
    * flickering flame) so it can animate with the clock. */
   fire: { id: number; lit: boolean; fuel: number } | null;
@@ -1986,6 +1988,11 @@ function drawMain(): void {
     }
     for (const r of people.renderList()) {
       if (r.x < x0 - 1 || r.x > x1 + 1 || r.y < y0 - 1 || r.y > y1 + 1) continue;
+      if (r.state === 'build' && r.target && r.target.x >= x0 && r.target.x <= x1 && r.target.y >= y0 && r.target.y <= y1) {
+        const total = 3;
+        const progress = Math.max(0, Math.min(1, 1 - r.buildLeft / total));
+        figures.push({ baseX: ox + (r.target.x + 0.5) * s, baseY: oy + (r.target.y + 1) * s, hut: false, granary: false, flip: false, person: null, fire: null, furnace: null, sturdy: false, construction: progress, shadowRx: 8 });
+      }
       figures.push({ baseX: ox + (r.x + 0.5) * s, baseY: oy + (r.y + 1) * s, hut: false, granary: false, flip: false, person: { facingX: r.facingX, tunic: r.tunic, bob: r.bob, ageDays: r.ageDays, race: r.race, sex: r.sex, pregnant: r.pregnant }, fire: null, furnace: null, sturdy: false, shadowRx: 4 });
     }
   }
@@ -2135,6 +2142,33 @@ function drawMain(): void {
           gameCtx.arc(f.baseX + (i - 1) * 4 * zoom + Math.sin(animTime + i) * 2 * zoom, f.baseY - h - rise, (5 + i * 2) * zoom, 0, Math.PI * 2);
           gameCtx.fill();
         }
+      }
+      return;
+    }
+    if (f.construction !== undefined) {
+      // A rough timber frame grows at the chosen house site while
+      // the builder works; the finished sprite is added only when
+      // the NPC completes the construction countdown.
+      const progress = f.construction;
+      const half = 0.38 * s;
+      gameCtx.fillStyle = '#76502e';
+      gameCtx.fillRect(f.baseX - half, f.baseY - 2 * zoom, half * 2, 3 * zoom);
+      gameCtx.strokeStyle = '#9a7447';
+      gameCtx.lineWidth = Math.max(1.5, 2.2 * zoom);
+      gameCtx.beginPath();
+      gameCtx.moveTo(f.baseX - half, f.baseY - 2 * zoom);
+      gameCtx.lineTo(f.baseX - half, f.baseY - (0.45 + progress * 0.9) * s);
+      gameCtx.moveTo(f.baseX + half, f.baseY - 2 * zoom);
+      gameCtx.lineTo(f.baseX + half, f.baseY - (0.45 + progress * 0.9) * s);
+      gameCtx.moveTo(f.baseX - half, f.baseY - (0.45 + progress * 0.9) * s);
+      gameCtx.lineTo(f.baseX, f.baseY - (0.9 + progress * 0.9) * s);
+      gameCtx.lineTo(f.baseX + half, f.baseY - (0.45 + progress * 0.9) * s);
+      gameCtx.stroke();
+      if (progress > 0.35) {
+        gameCtx.beginPath();
+        gameCtx.moveTo(f.baseX - half * 0.7, f.baseY - 0.38 * s);
+        gameCtx.lineTo(f.baseX + half * 0.7, f.baseY - 0.38 * s);
+        gameCtx.stroke();
       }
       return;
     }
