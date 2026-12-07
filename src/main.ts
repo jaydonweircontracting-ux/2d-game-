@@ -4048,7 +4048,7 @@ function renderPeoplePanel(): void {
     const age = Math.floor(citizen.ageDays / 120);
     const site = people.siteList()[citizen.site]?.name ?? `Settlement ${citizen.site + 1}`;
     const actionLabels: Record<string,string> = {
-      toTree:'walking to trees',chop:'harvesting wood',toHome:'carrying resources home',build:'building a house',
+      toTree:'walking to trees',chop:'harvesting wood',toHome:'carrying resources home',toBuild:'walking to the house site',build:'building a house',
       toFood:'walking to food',gather:'gathering food',toWater:'walking to water',drink:'drinking',
       toRest:'going to rest',rest:'resting',toFire:'going to the fire',warm:'warming up',
       toField:'walking to a field',sow:'planting crops',toCrop:'walking to crops',toFruit:'walking to fruit',
@@ -4159,7 +4159,7 @@ function showPersonCard(id: number): void {
   const mind = socialHistory.person(id);
   const focusLabels: Record<string, string> = {
     toTree:'walking to harvest a tree', chop:'harvesting wood', toHome:'carrying resources home',
-    build:'building a house', toFood:'walking to gather food', gather:'gathering food',
+    toBuild:'walking to the house site', build:'building a house', toFood:'walking to gather food', gather:'gathering food',
     toWater:'walking to water', drink:'drinking', toRest:'going home to rest', rest:'resting',
     toFire:'going to the fire', warm:'warming by the fire', toField:'going to a field',
     sow:'planting crops', toCrop:'walking to harvest crops', toFruit:'walking to fruit',
