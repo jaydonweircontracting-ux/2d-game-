@@ -1446,11 +1446,10 @@ function sturdyHuts(tool, metalKnowledge) {
   pp.setPersonStone(p.id, 8);
   p.target = { x: p.homeX + 4, y: p.homeY + 4, flip: false };
   p.state = 'build';
-  p.buildLeft = 2880;
-  for (let f = 0; f < 720; f++) {
-    p.needs = { hunger: 100, thirst: 100, energy: 100, warmth: 100, health: 100 };
-    pp.update(1, 1, 12 * 60, 4);
-  }
+  if (P.HOUSE_BUILD_MINUTES <= 1440) throw new Error('permanent houses must take longer than one in-game day');
+  p.buildLeft = 1;
+  p.needs = { hunger: 100, thirst: 100, energy: 100, warmth: 100, health: 100 };
+  pp.update(1, 1, 12 * 60, 1);
   return pp.hutsList();
 }
 const ironHuts = sturdyHuts('iron', true);
