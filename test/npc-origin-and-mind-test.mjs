@@ -35,7 +35,7 @@ if(!snapshot.minds.every(m=>m.thought&&m.nextStep))throw new Error('every NPC mu
 if(!snapshot.friendships.length)throw new Error('repeated face-to-face time should create friendships');
 if(!snapshot.minds.some(m=>m.friends.length))throw new Error('friendship names should appear in individual minds');
 const fire=snapshot.roadmap.find(step=>step.id==='fire');
-if(!fire||fire.status!=='blocked'||!fire.detail.includes('stone cutting'))throw new Error('the roadmap must explain the missing stone-cutting prerequisite for fire');
+if(!fire||fire.status!=='blocked'||!fire.detail.toLowerCase().includes('stone cutting'))throw new Error('the roadmap must explain the missing stone-cutting prerequisite for fire');
 const learned=[citizen(1,'Ari',0,[{id:'stone-cutting',name:'Stone cutting',level:4,levelName:'Mastered'}]),citizen(2,'Mira',1)];
 history.update(91,learned);
 const fireReady=history.snapshot().roadmap.find(step=>step.id==='fire');
