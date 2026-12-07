@@ -1152,7 +1152,8 @@ export class People {
 
   walkable(x: number, y: number): boolean {
     const t = this.w.terrainAt(x, y);
-    if (t === 'water' || t === 'shallow' || t === 'tree') return false;
+    if (t === 'water' || t === 'shallow') return this.projects.some(q=>q.phase==='completed'&&q.kind==='bridge'&&q.x===x&&q.y===y);
+    if (t === 'tree') return false;
     if (tileSetHas(this.hutTiles, x, y)) return false;
     if (tileSetHas(this.fireTiles, x, y)) return false;
     if (tileSetHas(this.furnaceTiles, x, y)) return false;
@@ -4242,7 +4243,7 @@ export class People {
         const priority=100-r*3+(other<45?35:other<80?12:0);
         if(!bridge||priority>bridge.priority)bridge={kind:'bridge',site,x,y,dx:h?1:0,dy:v&&!h?1:0,len:1,woodRequired:12,stoneRequired:4,workRequired:50,priority,reason:other<80?'A river interrupts a route toward another settlement; a crossing would reconnect travel and trade.':'Residents reach this riverbank often; a permanent crossing would make travel safer.'};
       }
-      if(bridge)options.push(bridge);
+      if(bridge&&!this.projects.some(q=>q.site===site&&q.kind==='bridge'))options.push(bridge);
       if(residents.length>=8){
         let dock:any=null;
         for(let r=2;r<=10;r++)for(let dy=-r;dy<=r;dy++)for(let dx=-r;dx<=r;dx++){
@@ -4252,7 +4253,7 @@ export class People {
           if(!d)continue;const priority=75-r*4+(this.sites.length>1?20:0);
           if(!dock||priority>dock.priority)dock={kind:'dock',site,x,y,dx:d.x,dy:d.y,len:3,woodRequired:14,stoneRequired:0,workRequired:45,priority,reason:this.sites.length>1?'A navigable shore could support trade and sea travel between communities.':'A usable shoreline could support fishing, landing and future sea travel.'};
         }
-        if(dock)options.push(dock);
+        if(dock&&!this.projects.some(q=>q.site===site&&q.kind==='dock'))options.push(dock);
       }
       options.sort((a,b)=>b.priority-a.priority||a.kind.localeCompare(b.kind));const choice=options[0];if(!choice)continue;
       const meeting=[...residents].sort((a,b)=>(b.traits.cooperation+b.traits.intelligence+b.traits.ambition)-(a.traits.cooperation+a.traits.intelligence+a.traits.ambition)).slice(0,Math.min(8,residents.length));
