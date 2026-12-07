@@ -31,3 +31,14 @@ The browser probe API exposes:
 - `window.__lr.recordStory(title, detail, site?)` — record a witnessed event and let nearby people pass it on
 
 The social layer updates once per game day, not every animation frame.
+
+
+## Real-time human origins and readable decisions
+
+At the default 1× speed, one real minute advances one in-game minute: a full in-game day takes 24 real hours. The 6× and 24× controls are optional accelerators. The clock stores its date, time, last timestamp and selected speed per world seed; on return, elapsed real time is applied to the world clock.
+
+A new world begins with twelve teenage founders aged 13–17, divided into separate female and male groups at distinct resource-rich sites. They begin idle and must mature before adult courtship or parenthood is possible. Children remain dependent until age 13; teenagers can explore, learn, work and form friendships.
+
+Friendships form from repeated proximity and shared time, with affection and trust increasing gradually. They are separate from adult courtship and family records.
+
+Each daily mind record now includes a current thought, immediate next step, friend names and any unmet knowledge prerequisite. The Society panel displays a community development roadmap for stone knowledge, fire, tents, primitive tools, metalworking and permanent buildings, including why a stage is blocked and what the community must learn next. These are guidance and inspection records; the existing People decision engine and per-person Knowledge levels remain authoritative.
