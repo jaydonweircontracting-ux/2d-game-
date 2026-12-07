@@ -48,6 +48,7 @@ export const DISCOVERIES: DiscoveryDef[] = [
   { id: 'stone-cutting', name: 'Stone cutting', teachMin: 4, teachGives: 3, prereq: null },
   { id: 'wooden-tools', name: 'Wooden tools', teachMin: 4, teachGives: 3, prereq: { id: 'stone-cutting', level: 3 } },
   { id: 'fire', name: 'Fire', teachMin: 4, teachGives: 3, prereq: { id: 'stone-cutting', level: 4 } },
+  { id: 'tent-making', name: 'Tent making', teachMin: 4, teachGives: 3, prereq: { id: 'fire', level: 3 } },
   { id: 'cooking', name: 'Cooking', teachMin: 4, teachGives: 3, prereq: { id: 'fire', level: 3 } },
   // Farming (Milestone 5): observed at wild grain, then tried
   // with seeds in hand near home. No stone prerequisite —
