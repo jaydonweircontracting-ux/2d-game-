@@ -43,7 +43,19 @@ jobs:
           git add -A vendor/hollowvale public src/hollowvale hollowvale.html
           if ! git diff --cached --quiet; then
             git commit -m "Merge Hollowvale systems into The Long Run; remove standalone game"
-            git push origin main
+            # Other CI jobs may vendor Adventure source at the same time.
+            # Rebase our source/assets-only commit before pushing so neither
+            # import overwrites the other's work.
+            for attempt in 1 2 3; do
+              git fetch origin main
+              if git rebase origin/main && git push origin HEAD:main; then
+                exit 0
+              fi
+              git rebase --abort || true
+              sleep 3
+            done
+            echo "Could not push merged Hollowvale source after three rebase attempts" >&2
+            exit 1
           fi
       - name: Publish The Long Run to GitHub Pages
         uses: peaceiris/actions-gh-pages@v4
