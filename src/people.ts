@@ -134,7 +134,9 @@ export type PersonState =
   | 'visit'
   | 'sail'
   | 'buildWall'
-  | 'buildCastle';
+  | 'buildCastle'
+  | 'toProject'
+  | 'buildProject';
 
 /** A person's needs, 0–100. Hunger and thirst fall over
  * game time; energy falls while active and restores while
@@ -239,6 +241,12 @@ export interface Castle {
   stone: number;
   wood: number;
   builtDay: number | null;
+}
+export interface InfrastructureProject {
+  id:number; kind:'bridge'|'dock'; site:number; x:number; y:number; dx:number; dy:number; len:number;
+  phase:'collecting'|'building'|'completed'; createdDay:number; approvedDay:number; completedDay:number|null;
+  woodRequired:number; stoneRequired:number; woodDelivered:number; stoneDelivered:number; workRequired:number; workDone:number;
+  priority:number; votesFor:number; votesAgainst:number; discussedBy:string[]; workerIds:number[]; builderIds:number[]; reason:string;
 }
 
 /** Skill XP multipliers by race (Valdrin V2 trade
@@ -789,6 +797,9 @@ export class People {
   private fireTiles: TileSet = new Map();
   private furnaceTiles: TileSet = new Map();
   private castles: Castle[] = [];
+  private projects: InfrastructureProject[] = [];
+  private nextProject = 1;
+  private constructionEvents: Array<{project:InfrastructureProject;event:'approved'|'completed'}> = [];
   private roads = new Set<string>();
   private goalEvents: Array<{ id: number; name: string; kind: GoalKind; day: number }> = [];
   private shipRoutes: ShipRouteIn[] = [];
@@ -1151,6 +1162,7 @@ export class People {
     // that just became a wall is still allowed to leave it —
     // callers that path FROM a barrier tile pass through.
     if (tileSetHas(this.barrierTiles, x, y)) return false;
+    if (this.projects.some(q=>q.phase==='completed'&&q.kind==='bridge'&&q.x===x&&q.y===y)) return true;
     return true;
   }
 
@@ -1330,6 +1342,7 @@ export class People {
       const elapsed = Math.max(1, day - this.lastDay);
       this.lastDay = day;
       this.decayTrails();
+      this.planInfrastructure(day);
       for (const p of this.people) {
         p.ageDays += elapsed;
         if (p.ageDays >= p.lifespanDays) p.needs.health = 0;
@@ -1571,6 +1584,7 @@ export class People {
         if (p.buildLeft <= 0) this.finishBuildCastle(p);
         break;
       }
+      case 'buildProject': { p.buildLeft--; if(p.buildLeft<=0)this.finishProjectWork(p); break; }
       case 'travel': {
         // No path left (arrive() normally handles arrival):
         // the destination is unreachable — end the leg.
@@ -1990,6 +2004,7 @@ export class People {
     // A journey interrupted (hunger, a site-full move)
     // resumes its leg before anything else is chosen.
     if (this.resumeJourney(p)) return;
+    if (this.doCivicWork(p)) return;
     // A life goal steers the day (Empty Island): the person
     // chooses work and journeys that serve it — build a
     // house, learn a craft, raise a family, see the far
@@ -3136,6 +3151,7 @@ export class People {
         p.buildLeft = this.buildStepsFor(p);
         break;
       }
+      case 'toProject': { p.state='buildProject'; p.buildLeft=10; break; }
       case 'toFood': {
         p.state = 'gather';
         p.gatherLeft = GATHER_STEPS_BY_TOOL[p.tool];
@@ -3360,6 +3376,7 @@ export class People {
   /** Stone comes off the rock: 2 per gather, cap 10. */
   private finishGatherStone(p: Person): void {
     p.stone = Math.min(STONE_CAP, p.stone + STONE_PER_GATHER);
+    if(this.assignedProject(p)&&p.stone>=STONE_PER_GATHER){this.goHome(p);return;}
     if (p.stone >= STONE_CAP) {
       this.decide(p);
       return;
@@ -3684,6 +3701,7 @@ export class People {
   }
 
   private arriveHome(p: Person): void {
+    if (this.deliverProjectMaterials(p)) { p.state='idle'; p.wait=1; return; }
     // Ore goes into the site metal store — the furnace
     // draws on it, and the map overlay reads it.
     let storedOre = 0;
@@ -3835,7 +3853,7 @@ export class People {
       }
       p.target = null;
     }
-    p.state = p.carried >= HUT_WOOD ? 'toHome' : 'toTree';
+    p.state = (this.assignedProject(p) ? p.carried >= 5 : p.carried >= HUT_WOOD) ? 'toHome' : 'toTree';
     if (p.state === 'toHome') {
       // Walk home to this person's own doorstep, not the
       // site centre — that is what bunched everyone onto
@@ -4206,6 +4224,72 @@ export class People {
   // — Empty Island: life goals, walls, castles, roads,
   // journeys. Everything here extends the existing brain
   // and the existing world data — no parallel registry. —
+  // NPC-led civic projects: residents deliberate, vote, gather and haul
+  // materials, then build at the site. Completed projects are permanent.
+  private assignedProject(p:Person):InfrastructureProject|null {
+    return this.projects.find(q=>q.site===p.site&&q.phase!=='completed'&&q.workerIds.includes(p.id))??null;
+  }
+  private planInfrastructure(day:number):void {
+    for(let site=0;site<this.sites.length;site++){
+      const home=this.sites[site],residents=this.people.filter(p=>p.site===site&&p.ageDays>=16*120);
+      if(!home||residents.length<6||this.hutsAt(site)<2||this.projects.some(q=>q.site===site&&q.phase!=='completed'))continue;
+      const options:any[]=[];let bridge:any=null;
+      for(let r=5;r<=16;r++)for(let dy=-r;dy<=r;dy++)for(let dx=-r;dx<=r;dx++){
+        if(Math.max(Math.abs(dx),Math.abs(dy))!==r)continue;
+        const x=home.x+dx,y=home.y+dy,t=this.w.terrainAt(x,y);if(t!=='water'&&t!=='shallow')continue;
+        const h=this.walkable(x-1,y)&&this.walkable(x+1,y),v=this.walkable(x,y-1)&&this.walkable(x,y+1);if(!h&&!v)continue;
+        const other=this.sites.filter((_,i)=>i!==site).reduce((m,s)=>Math.min(m,Math.hypot(s.x-x,s.y-y)),Infinity);
+        const priority=100-r*3+(other<45?35:other<80?12:0);
+        if(!bridge||priority>bridge.priority)bridge={kind:'bridge',site,x,y,dx:h?1:0,dy:v&&!h?1:0,len:1,woodRequired:12,stoneRequired:4,workRequired:50,priority,reason:other<80?'A river interrupts a route toward another settlement; a crossing would reconnect travel and trade.':'Residents reach this riverbank often; a permanent crossing would make travel safer.'};
+      }
+      if(bridge)options.push(bridge);
+      if(residents.length>=8){
+        let dock:any=null;
+        for(let r=2;r<=10;r++)for(let dy=-r;dy<=r;dy++)for(let dx=-r;dx<=r;dx++){
+          if(Math.max(Math.abs(dx),Math.abs(dy))!==r)continue;
+          const x=home.x+dx,y=home.y+dy;if(!this.walkable(x,y))continue;
+          const d=[{x:1,y:0},{x:-1,y:0},{x:0,y:1},{x:0,y:-1}].find(v=>{const t=this.w.terrainAt(x+v.x,y+v.y);return t==='water'||t==='shallow';});
+          if(!d)continue;const priority=75-r*4+(this.sites.length>1?20:0);
+          if(!dock||priority>dock.priority)dock={kind:'dock',site,x,y,dx:d.x,dy:d.y,len:3,woodRequired:14,stoneRequired:0,workRequired:45,priority,reason:this.sites.length>1?'A navigable shore could support trade and sea travel between communities.':'A usable shoreline could support fishing, landing and future sea travel.'};
+        }
+        if(dock)options.push(dock);
+      }
+      options.sort((a,b)=>b.priority-a.priority||a.kind.localeCompare(b.kind));const choice=options[0];if(!choice)continue;
+      const meeting=[...residents].sort((a,b)=>(b.traits.cooperation+b.traits.intelligence+b.traits.ambition)-(a.traits.cooperation+a.traits.intelligence+a.traits.ambition)).slice(0,Math.min(8,residents.length));
+      const votesFor=meeting.filter(p=>p.traits.cooperation+p.traits.intelligence+p.traits.ambition+p.traits.curiosity>175).length;
+      const votesAgainst=meeting.length-votesFor;if(votesFor<Math.max(3,Math.ceil(meeting.length*.5)))continue;
+      const workers=[...residents].filter(p=>!p.militaryPost&&!p.journey&&p.pregnant===null)
+        .sort((a,b)=>(b.traits.strength+b.traits.cooperation+b.traits.intelligence)-(a.traits.strength+a.traits.cooperation+a.traits.intelligence))
+        .slice(0,Math.min(3,residents.length)).map(p=>p.id);if(!workers.length)continue;
+      const q:InfrastructureProject={...choice,id:this.nextProject++,phase:'collecting',createdDay:day,approvedDay:day,completedDay:null,woodDelivered:0,stoneDelivered:0,workDone:0,votesFor,votesAgainst,discussedBy:meeting.map(p=>p.name),workerIds:workers,builderIds:[]};
+      this.projects.push(q);this.constructionEvents.push({project:{...q},event:'approved'});this.version++;
+    }
+  }
+  private deliverProjectMaterials(p:Person):boolean {
+    const q=this.assignedProject(p);if(!q)return false;
+    const wood=Math.min(p.carried,Math.max(0,q.woodRequired-q.woodDelivered));
+    const stone=Math.min(p.stone,Math.max(0,q.stoneRequired-q.stoneDelivered));if(wood+stone===0)return false;
+    q.woodDelivered+=wood;q.stoneDelivered+=stone;p.carried-=wood;p.stone-=stone;this.version++;return true;
+  }
+  private doCivicWork(p:Person):boolean {
+    const q=this.assignedProject(p);if(!q)return false;
+    if(q.woodDelivered<q.woodRequired){if(p.carried>0){this.goHome(p);return true;}this.pickTree(p);return true;}
+    if(q.stoneDelivered<q.stoneRequired){if(p.stone>0){this.goHome(p);return true;}if(!this.goGatherStone(p)){p.state='idle';p.wait=12;}return true;}
+    const a=this.adjacentWalkable(q.x,q.y);if(!a){p.state='idle';p.wait=12;return true;}
+    if(p.x===a.x&&p.y===a.y){q.phase='building';if(!q.builderIds.includes(p.id))q.builderIds.push(p.id);p.target={x:q.x,y:q.y};p.state='buildProject';p.buildLeft=10;return true;}
+    const path=this.findPath({x:p.x,y:p.y},a,30000,p);if(!path){p.state='idle';p.wait=12;return true;}
+    p.target={x:q.x,y:q.y};p.path=path;p.pathI=0;p.state='toProject';if(!path.length){p.state='buildProject';p.buildLeft=10;}return true;
+  }
+  private finishProjectWork(p:Person):void {
+    const q=this.assignedProject(p);if(!q){p.state='idle';p.target=null;return;}
+    q.workDone=Math.min(q.workRequired,q.workDone+10);p.state='idle';p.target=null;p.wait=1;
+    if(q.workDone>=q.workRequired){q.phase='completed';q.completedDay=this.lastDay;this.constructionEvents.push({project:{...q,workerIds:[...q.workerIds],builderIds:[...q.builderIds],discussedBy:[...q.discussedBy]},event:'completed'});this.version++;}
+  }
+  infrastructureProjects():InfrastructureProject[]{return this.projects.map(q=>({...q,workerIds:[...q.workerIds],builderIds:[...q.builderIds],discussedBy:[...q.discussedBy]}));}
+  serializeConstruction():InfrastructureProject[]{return this.infrastructureProjects();}
+  restoreConstruction(items:InfrastructureProject[]):void {this.projects=items.map(q=>({...q,workerIds:[...(q.workerIds??[])],builderIds:[...(q.builderIds??[])],discussedBy:[...(q.discussedBy??[])]}));this.nextProject=Math.max(1,...this.projects.map(q=>q.id+1));}
+  drainConstructionEvents():Array<{project:InfrastructureProject;event:'approved'|'completed'}>{const out=this.constructionEvents;this.constructionEvents=[];return out;}
+
 
   /** Ship routes as main.ts computes them (valdrin.ts):
    * set once a day so journeys can ride a ship. */
