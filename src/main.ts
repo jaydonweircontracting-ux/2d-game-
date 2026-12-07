@@ -43,6 +43,7 @@ import type { MaterialDef } from './materials';
 import {
   MINUTES_PER_DAY,
   DAYS_PER_SEASON,
+  DAYS_PER_YEAR,
   yearOfDay,
   dayOfYear,
   seasonDay,
