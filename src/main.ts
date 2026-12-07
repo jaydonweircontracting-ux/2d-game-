@@ -396,6 +396,16 @@ function renderSocietyPanel(): void {
       return `• ${f.name} — ${living.length} living, ${children.length} children · Site ${f.site + 1}`;
     }),
     '',
+    `RELATIONSHIPS (${snapshot.relationships.length})`,
+    ...(snapshot.relationships.length ? snapshot.relationships.slice(-24).reverse().map(rel => {
+      const a = people.peopleList().find(p => p.id === rel.a);
+      const b = people.peopleList().find(p => p.id === rel.b);
+      const nameA = a ? `${a.name} ${a.surname}` : `Person ${rel.a}`;
+      const nameB = b ? `${b.name} ${b.surname}` : `Person ${rel.b}`;
+      const status = rel.status === 'married' ? '💍 Married' : rel.status === 'courting' ? '💕 Courting' : rel.status === 'widowed' ? '🕯 Widowed' : 'Separated';
+      return `• ${nameA} + ${nameB} — ${status} · affection ${Math.round(rel.affection)} · trust ${Math.round(rel.trust)}`;
+    }) : ['No relationships recorded yet. Adults may form courtships and families as the settlement grows.']),
+    '',
     `KINGDOMS (${snapshot.kingdoms.length})`,
     ...(snapshot.kingdoms.length ? snapshot.kingdoms.map(k =>
       `• ${k.name} — ${k.population} people · ${k.government} · Leader: ${k.leaderName} · ${k.sites.length} settlements · stability ${k.stability}%\n  Culture: ${k.culture} · Territory: ${k.territorySites.length} sites · Levy: ${k.army} · strength ${k.armyStrength.toFixed(1)}\n  Military: ${k.companies.length} companies · training ${k.training}% · readiness ${k.readiness}% · weapons ${k.weaponed}/${k.army} · armour ${k.armoured}/${k.army} · rations ${k.rations} · supply ${k.supply}%\n  Levy members: ${people.peopleList().filter(p=>k.levyIds.includes(p.id)).map(p=>{const d=people.personDetail(p.id);return p.name+' ['+(d?.weapon??'none')+', '+(d?.armor??'none')+']';}).join(', ')||'none'}\n  Companies: ${k.companies.map(co=>co.name+' — '+co.memberIds.map(id=>people.peopleList().find(p=>p.id===id)?.name||id).join(', ')+' · '+co.training+'% trained · morale '+co.morale+' · rations '+co.rations+' · supply '+co.supply+'% · '+co.status+(co.target?' → '+co.target.x+','+co.target.y:'')).join(' | ')||'not yet organised'}\n  Succession: ${k.succession.join(' → ')}`
@@ -1088,7 +1098,7 @@ interface DrawFigure {
   granary: boolean;
   /** Drawn mirrored when true (hut sprite is asymmetric). */
   flip: boolean;
-  person: { facingX: number; tunic: string; bob: number; ageDays: number; race: Race; pregnant: boolean } | null;
+  person: { facingX: number; tunic: string; bob: number; ageDays: number; race: Race; sex: 'female' | 'male'; pregnant: boolean } | null;
   /** A campfire: drawn procedurally (stone ring, logs, a
    * flickering flame) so it can animate with the clock. */
   fire: { id: number; lit: boolean; fuel: number } | null;
@@ -1139,7 +1149,7 @@ interface DrawFigure {
 /** One person, drawn as a ~10px blocky figure (single-colour
  * tunic, like the video's people), feet at (baseX, baseY).
  * Elves (Valdrin V2) read taller and slimmer, with paler skin. */
-function drawPersonFigure(baseX: number, baseY: number, person: { facingX: number; tunic: string; bob: number; ageDays: number; race: Race; pregnant: boolean }, zoom: number): void {
+function drawPersonFigure(baseX: number, baseY: number, person: { facingX: number; tunic: string; bob: number; ageDays: number; race: Race; sex: 'female' | 'male'; pregnant: boolean }, zoom: number): void {
   // Babies start small and grow smoothly to adult size
   // (Breeding: lifeScaleFor, one source of truth).
   const lifeScale = lifeScaleFor(person.ageDays);
@@ -1154,11 +1164,27 @@ function drawPersonFigure(baseX: number, baseY: number, person: { facingX: numbe
   gameCtx.fillStyle = '#3a2a18';
   gameCtx.fillRect(baseX - 3 * z * w + step, baseY - 4 * z, 2 * z * w, 4 * z);
   gameCtx.fillRect(baseX + z * w - step, baseY - 4 * z, 2 * z * w, 4 * z);
-  // Tunic: one flat colour. Arms at the sides, same colour.
+  // Sex-specific silhouettes are deliberately readable at the game's small scale.
+  // Women wear a flared tunic/skirt and longer hair; men have a broader shoulder line
+  // and close-cut hair. Clothing colours remain individually seeded.
+  const female = person.sex === 'female';
   gameCtx.fillStyle = person.tunic;
-  gameCtx.fillRect(baseX - 3 * z * w, baseY - 10 * z, 6 * z * w, 6 * z);
-  gameCtx.fillRect(baseX - 4 * z * w, baseY - 9 * z, z * w, 4 * z);
-  gameCtx.fillRect(baseX + 3 * z * w, baseY - 9 * z, z * w, 4 * z);
+  if (female) {
+    gameCtx.fillRect(baseX - 2.6 * z * w, baseY - 10 * z, 5.2 * z * w, 3.5 * z);
+    gameCtx.beginPath();
+    gameCtx.moveTo(baseX - 2.6 * z * w, baseY - 7 * z);
+    gameCtx.lineTo(baseX + 2.6 * z * w, baseY - 7 * z);
+    gameCtx.lineTo(baseX + 3.8 * z * w, baseY - 4 * z);
+    gameCtx.lineTo(baseX - 3.8 * z * w, baseY - 4 * z);
+    gameCtx.closePath();
+    gameCtx.fill();
+    gameCtx.fillRect(baseX - 3.4 * z * w, baseY - 9 * z, z * w, 4 * z);
+    gameCtx.fillRect(baseX + 2.4 * z * w, baseY - 9 * z, z * w, 4 * z);
+  } else {
+    gameCtx.fillRect(baseX - 3.5 * z * w, baseY - 10 * z, 7 * z * w, 6 * z);
+    gameCtx.fillRect(baseX - 4.2 * z * w, baseY - 9 * z, z * w, 4 * z);
+    gameCtx.fillRect(baseX + 3.2 * z * w, baseY - 9 * z, z * w, 4 * z);
+  }
   // Pregnancy (Breeding): a rounder midsection on the
   // facing side, so a pregnant mother reads as pregnant.
   if (person.pregnant) {
@@ -1171,7 +1197,13 @@ function drawPersonFigure(baseX: number, baseY: number, person: { facingX: numbe
   gameCtx.fillStyle = elf ? '#f2cba6' : '#e8b88a';
   gameCtx.fillRect(hx - 2 * z * w, baseY - 14 * z, 4 * z * w, 4 * z);
   gameCtx.fillStyle = '#3a2a18';
-  gameCtx.fillRect(hx - 2 * z * w, baseY - 14 * z, 4 * z * w, 2 * z);
+  if (female) {
+    gameCtx.fillRect(hx - 2.5 * z * w, baseY - 14 * z, 5 * z * w, 2.5 * z);
+    gameCtx.fillRect(hx - 2.5 * z * w, baseY - 12 * z, 1.2 * z * w, 3 * z);
+    gameCtx.fillRect(hx + 1.3 * z * w, baseY - 12 * z, 1.2 * z * w, 3 * z);
+  } else {
+    gameCtx.fillRect(hx - 2 * z * w, baseY - 14 * z, 4 * z * w, 2 * z);
+  }
 }
 
 /** One campfire, drawn procedurally (stone ring, crossed
@@ -1955,7 +1987,7 @@ function drawMain(): void {
     }
     for (const r of people.renderList()) {
       if (r.x < x0 - 1 || r.x > x1 + 1 || r.y < y0 - 1 || r.y > y1 + 1) continue;
-      figures.push({ baseX: ox + (r.x + 0.5) * s, baseY: oy + (r.y + 1) * s, hut: false, granary: false, flip: false, person: { facingX: r.facingX, tunic: r.tunic, bob: r.bob, ageDays: r.ageDays, race: r.race, pregnant: r.pregnant }, fire: null, furnace: null, sturdy: false, shadowRx: 4 });
+      figures.push({ baseX: ox + (r.x + 0.5) * s, baseY: oy + (r.y + 1) * s, hut: false, granary: false, flip: false, person: { facingX: r.facingX, tunic: r.tunic, bob: r.bob, ageDays: r.ageDays, race: r.race, sex: r.sex, pregnant: r.pregnant }, fire: null, furnace: null, sturdy: false, shadowRx: 4 });
     }
   }
 
@@ -4199,6 +4231,9 @@ mapCanvas.addEventListener('click', (e) => {
   }
 });
 
+document.getElementById('skip-1y')?.addEventListener('click', () => advanceYears(1));
+document.getElementById('skip-100y')?.addEventListener('click', () => advanceYears(100));
+document.getElementById('skip-1000y')?.addEventListener('click', () => advanceYears(1000));
 document.getElementById('map-btn')?.addEventListener('click', openMap);
 document.getElementById('map-close')?.addEventListener('click', closeMap);
 document.getElementById('globe-btn')?.addEventListener('click', () => setGlobeMode(!showGlobe));
@@ -4527,7 +4562,31 @@ function advanceDays(n: number): void {
   people.update(0, 0, day, minutesOfDay);
   wildlife.advanceToDay(day);
   disasters.update(day, minutesOfDay);
+  // Catch up the family/relationship ledger once after a large jump.
+  // People remains the sole owner of citizens; Society only records links.
+  society.update(day, societyCitizensNow(), societySitesNow(), (motherId, fatherId, birthDay) => {
+    const child = people.birthChild(motherId, fatherId, birthDay);
+    if (!child) return null;
+    return { id:child.id, name:child.name, site:child.site, x:child.x, y:child.y, ageDays:child.ageDays, sex:child.sex,
+      motherId:child.motherId, fatherId:child.fatherId, state:child.state, needs:child.needs, race:child.race, surname:child.surname,
+      traits:{ambition:child.traits.ambition,cooperation:child.traits.cooperation,sociability:child.traits.sociability,intelligence:child.traits.intelligence,memory:child.traits.memory},
+      knowledge:child.knowledge.summary().map(k=>({id:k.id,level:k.level})), tool:child.tool, weapon:child.weapon, armor:child.armor,
+      rations:child.food+child.bread, skills:(Object.keys(child.skills) as Array<keyof typeof child.skills>).map(id=>({id,level:Math.floor(child.skills[id]/100)})) };
+  }, undefined, societyNotify, lastKingdomUnrest);
   updateClockText();
+  if (societyPanel && !societyPanel.hidden) renderSocietyPanel();
+}
+
+function advanceYears(years: number): void {
+  const count = Math.max(1, Math.floor(years));
+  const previousSpeed = timeSpeedIdx;
+  timeSpeedIdx = TIME_SPEEDS.indexOf(0);
+  timeBtn.textContent = '⏸ Paused';
+  advanceDays(count * DAYS_PER_YEAR);
+  timeSpeedIdx = previousSpeed;
+  const speed = TIME_SPEEDS[timeSpeedIdx];
+  timeBtn.textContent = speed === 0 ? '⏸ Paused' : `⏱ ${speed}×`;
+  showEventToast(`Advanced ${count.toLocaleString()} year${count === 1 ? '' : 's'} — Year ${yearOfDay(day).toLocaleString()}`);
 }
 
 /** The live citizens in Society's shape (Breeding hooks):
