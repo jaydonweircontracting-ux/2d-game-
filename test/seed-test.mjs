@@ -1435,23 +1435,27 @@ const ironChar = ppF.smeltPerson(pf.id, 'iron');
 ppF.advanceFurnaceHours(10);
 const stock2 = ppF.industrySummary().stores.find((s) => s.site === pf.site)?.stock;
 check('iron smelts only with charcoal (seed)', ironWood?.ok === false && ironChar?.ok === true && (stock2?.iron ?? 0) >= 1, { ironWood, ironChar, stock2 });
-// Sturdy huts: a bronze or iron tool builds a stone-and-
-// timber house; a wooden axe builds a log hut.
-function sturdyHuts(tool) {
+// Permanent houses need discovered metalworking, a crafted metal
+// tool, gathered timber and stone, and more than one day of work.
+function sturdyHuts(tool, metalKnowledge) {
   const pp = new P.People(42, stubWorld(42), 0, 0, true);
   const p = pp.people[0];
-  pp.setPersonKnowledge(p.id, 'stone-cutting', 3);
-  pp.setPersonKnowledge(p.id, 'fire', 1);
+  if (metalKnowledge) pp.setPersonKnowledge(p.id, 'smelting', 3);
   pp.setPersonTool(p.id, tool);
-  pp.setPersonCarried(p.id, 0, 0);
-  pp.setPersonNeeds(p.id, { hunger: 90, thirst: 90, energy: 90, warmth: 80, health: 100 });
-  for (let f = 0; f < 1200; f++) pp.update(1 / 60, 6, 1, 12 * 60);
+  pp.setPersonCarried(p.id, 20, 0);
+  pp.setPersonStone(p.id, 8);
+  p.target = { x: p.homeX + 4, y: p.homeY + 4, flip: false };
+  p.state = 'build';
+  p.buildLeft = 2880;
+  for (let f = 0; f < 720; f++) {
+    p.needs = { hunger: 100, thirst: 100, energy: 100, warmth: 100, health: 100 };
+    pp.update(1, 1, 12 * 60, 4);
+  }
   return pp.hutsList();
 }
-const ironHuts = sturdyHuts('iron');
-const woodHuts = sturdyHuts('wood');
-check('an iron tool builds a sturdy stone-and-timber house, a wooden axe does not', ironHuts.length >= 1 && ironHuts.some((h) => h.sturdy === true) && woodHuts.length >= 1 && woodHuts.every((h) => !h.sturdy), { ironHuts: ironHuts.length, ironSturdy: ironHuts.filter((h) => h.sturdy).length, woodHuts: woodHuts.length });
-
+const ironHuts = sturdyHuts('iron', true);
+const woodHuts = sturdyHuts('wood', false);
+check('a metalworking discovery plus a metal tool, wood and stone are required for a permanent house', ironHuts.length === 1 && ironHuts[0].sturdy === true && woodHuts.length === 0, { ironHuts: ironHuts.length, ironSturdy: ironHuts.filter((h) => h.sturdy).length, woodHuts: woodHuts.length });
 // — Calendar (time.ts): 30-day seasons, 120-day years,
 // day 1 is Summer, day 1 of Year 1. —
 const { build: buildTime } = require('esbuild');
