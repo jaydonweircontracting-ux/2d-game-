@@ -177,7 +177,7 @@ function makePeople(): People {
     },
     mineAt: (x: number, y: number, amount: number) => sim.extractAt(x, y, amount),
     temperatureAt: (x: number, y: number) => temperatureAt(x, y, world.seed),
-  }, start.x, start.y, !testMode);
+  }, start.x, start.y, !testMode, true);
   // People create the place-names (settling, travelling,
   // gossip) — the registry belongs to this seed's Names.
   pp.setNames(names);
