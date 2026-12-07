@@ -4026,13 +4026,25 @@ function renderPeoplePanel(): void {
     const mood = mind?.mood ?? 'forming';
     const age = Math.floor(citizen.ageDays / 120);
     const site = people.siteList()[citizen.site]?.name ?? `Settlement ${citizen.site + 1}`;
+    const actionLabels: Record<string,string> = {
+      toTree:'walking to trees',chop:'harvesting wood',toHome:'carrying resources home',build:'building a house',
+      toFood:'walking to food',gather:'gathering food',toWater:'walking to water',drink:'drinking',
+      toRest:'going to rest',rest:'resting',toFire:'going to the fire',warm:'warming up',
+      toField:'walking to a field',sow:'planting crops',toCrop:'walking to crops',toFruit:'walking to fruit',
+      pickFruit:'picking fruit',mine:'mining',toDeposit:'walking to a mine',toRock:'walking to stone',
+      gatherStone:'gathering stone',travel:'travelling',visit:'visiting',sail:'sailing',
+      buildWall:'building a wall',buildCastle:'building a keep',idle:'idle / choosing a task',
+      walk:'walking',guard:'on guard',eat:'eating',mill:'milling grain',bake:'baking bread',
+      smelt:'smelting',makeTool:'making a tool',buildFurnace:'building a furnace',plantTree:'planting a tree',
+      toOrchard:'walking to plant a tree'
+    };
     row.innerHTML = '';
     const identity = document.createElement('span');
     identity.className = 'people-row-name';
     identity.textContent = `${citizen.sex === 'female' ? '♀' : '♂'} ${citizen.name} ${citizen.surname}`;
     const detail = document.createElement('span');
     detail.className = 'people-row-detail';
-    detail.textContent = `${age}y · ${citizen.profession} · ${citizen.state} · ${mood} · ${site}`;
+    detail.textContent = `${age}y · ${citizen.profession} · ${actionLabels[citizen.state] ?? citizen.state} · ${mood} · ${site}`;
     row.append(identity, detail);
     peopleListEl.appendChild(row);
   }
@@ -4052,6 +4064,7 @@ peopleListEl?.addEventListener('click', (event) => {
   if (Number.isFinite(id)) {
     const citizen = people.peopleList().find(p => p.id === id);
     if (citizen) camera = { x: citizen.x, y: citizen.y };
+    if (peoplePanel) peoplePanel.hidden = true;
     showPersonCard(id);
   }
 });
