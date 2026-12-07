@@ -2010,6 +2010,10 @@ function drawMain(): void {
       if (f.x < x0 || f.x > x1 || f.y < y0 || f.y > y1) continue;
       figures.push({ baseX: ox + (f.x + 0.5) * s, baseY: oy + (f.y + 1) * s, hut: false, granary: false, flip: false, person: null, fire: null, furnace: { id: f.id, lit: f.lit }, sturdy: false, shadowRx: 14 });
     }
+    for (const q of people.infrastructureProjects()) {
+      if(q.phase==='completed'||q.x<x0-2||q.x>x1+2||q.y<y0-2||q.y>y1+2)continue;
+      figures.push({baseX:ox+(q.x+0.5)*s,baseY:oy+(q.y+1)*s,hut:false,granary:false,flip:false,person:null,fire:null,furnace:null,sturdy:false,projectScaffold:{kind:q.kind,dx:q.dx,dy:q.dy,len:q.len,progress:Math.max(0,Math.min(1,q.workDone/q.workRequired))},shadowRx:8});
+    }
     for (const r of people.renderList()) {
       if (r.x < x0 - 1 || r.x > x1 + 1 || r.y < y0 - 1 || r.y > y1 + 1) continue;
       if (r.state === 'build' && r.target && r.target.x >= x0 && r.target.x <= x1 && r.target.y >= y0 && r.target.y <= y1) {
@@ -3242,10 +3246,6 @@ function drawMinimap(): void {
       if (hx < 0 || hx >= S || hy < 0 || hy >= S) continue;
       miniCtx.fillStyle = '#6b4a2b';
       miniCtx.fillRect(hx - 1, hy - 1, 2, 2);
-    }
-    for (const q of people.infrastructureProjects()) {
-      if(q.phase==='completed'||q.x<x0-2||q.x>x1+2||q.y<y0-2||q.y>y1+2)continue;
-      figures.push({baseX:ox+(q.x+0.5)*s,baseY:oy+(q.y+1)*s,hut:false,granary:false,flip:false,person:null,fire:null,furnace:null,sturdy:false,projectScaffold:{kind:q.kind,dx:q.dx,dy:q.dy,len:q.len,progress:Math.max(0,Math.min(1,q.workDone/q.workRequired))},shadowRx:8});
     }
     for (const r of people.renderList()) {
       const px = Math.round(r.x) - (cx - MINI_R);
