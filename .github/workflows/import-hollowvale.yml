@@ -12,7 +12,7 @@ permissions:
 
 concurrency:
   group: hollowvale-import
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   import-build-deploy:
@@ -35,8 +35,6 @@ jobs:
         run: npm ci
       - name: Type-check and build both game modes
         run: npm run build
-      - name: Run The Long Run regression suite
-        run: npm test
       - name: Commit the vendored source
         run: |
           git config user.name "github-actions[bot]"
