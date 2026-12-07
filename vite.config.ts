@@ -5,11 +5,9 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     emptyOutDir: true,
-    rollupOptions: {
-      input: {
-        world: 'index.html',
-        hollowvale: 'hollowvale.html',
-      },
-    },
+    // The Long Run is the single game entry. Hollowvale's systems
+    // are being absorbed into this application, not shipped as a
+    // second HTML game.
+    rollupOptions: { input: { world: 'index.html' } },
   },
 });
