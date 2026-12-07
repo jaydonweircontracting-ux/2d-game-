@@ -815,7 +815,7 @@ export class People {
     return this.governance.get(site) ?? null;
   }
 
-  constructor(seed: number, world: PeopleWorld, startX: number, startY: number, enabled: boolean) {
+  constructor(seed: number, world: PeopleWorld, startX: number, startY: number, enabled: boolean, teenageFounders = false) {
     this.seed = seed;
     this.w = world;
     this.rng = mulberry32(seed ^ 0x9e3779b9);
@@ -841,7 +841,7 @@ export class People {
       // female groups and two male groups are placed at distinct
       // resource-rich sites; people meet other groups through travel.
       const sex: 'female' | 'male' = siteIdx < Math.ceil(this.sites.length / 2) ? 'female' : 'male';
-      this.spawnPerson(site, siteIdx, sex);
+      this.spawnPerson(site, siteIdx, teenageFounders ? sex : undefined);
     }
   }
 
@@ -891,7 +891,7 @@ export class People {
       doorX: door.x,
       doorY: door.y,
       site: siteIdx,
-      state: 'idle',
+      state: sexOverride ? 'idle' : 'toTree',
       militaryPost: null,
       path: [],
       pathI: 0,
@@ -1400,7 +1400,7 @@ export class People {
       // settlement (more when they are curious), carrying
       // goods when their granary has a surplus.
       for (const p of this.people) {
-        if (p.ageDays < 16 * 120) continue;
+        if (p.ageDays < 18 * 120) continue;
         if (p.goal) this.checkGoal(p);
         if (!p.goal && !p.journey) this.pickGoal(p);
         if (!p.journey && p.jailedUntil < day && !p.militaryPost && p.pregnant === null && p.courting === null && this.sites.length > 1) {
@@ -1448,7 +1448,7 @@ export class People {
     this.nameSettlements(day);
     if (gameMinutesPerSecond <= 0) return;
     for (const p of this.people) {
-      if (p.ageDays < 16 * 120) continue;
+      if (p.ageDays < 13 * 120) continue;
       p.timer += dt * gameMinutesPerSecond;
       // At high clock speeds a frame can contain several game
       // minutes. Process every due step (with a small frame cap)
