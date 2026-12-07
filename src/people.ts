@@ -64,6 +64,7 @@ import {
 } from './specialTraits';
 import type { SpecialTraitId } from './specialTraits';
 import { Names } from './names';
+import { advanceCivicDeliberation } from './civic';
 
 /** What people.ts needs from the world — a narrow interface
  * so the module never imports main.ts (which would be a
@@ -244,7 +245,7 @@ export interface Castle {
 }
 export interface InfrastructureProject {
   id:number; kind:'bridge'|'dock'; site:number; x:number; y:number; dx:number; dy:number; len:number;
-  phase:'collecting'|'building'|'completed'; createdDay:number; approvedDay:number; completedDay:number|null;
+  phase:'proposed'|'collecting'|'building'|'completed'|'rejected'; createdDay:number; approvedDay:number; completedDay:number|null; deliberationDays:number; lastDeliberationDay:number; meetingIds:number[];
   woodRequired:number; stoneRequired:number; woodDelivered:number; stoneDelivered:number; workRequired:number; workDone:number;
   priority:number; votesFor:number; votesAgainst:number; discussedBy:string[]; workerIds:number[]; builderIds:number[]; reason:string;
 }
@@ -4228,12 +4229,27 @@ export class People {
   // NPC-led civic projects: residents deliberate, vote, gather and haul
   // materials, then build at the site. Completed projects are permanent.
   private assignedProject(p:Person):InfrastructureProject|null {
-    return this.projects.find(q=>q.site===p.site&&q.phase!=='completed'&&q.workerIds.includes(p.id))??null;
+    return this.projects.find(q=>q.site===p.site&&q.phase!=='completed'&&q.phase!=='rejected'&&q.workerIds.includes(p.id))??null;
   }
   private planInfrastructure(day:number):void {
+    // Existing proposals continue their discussion on separate game-days.
+    for(const q of this.projects.filter(project=>project.phase==='proposed')){
+      const residents=this.people.filter(p=>p.site===q.site&&p.ageDays>=16*120);
+      const result=advanceCivicDeliberation(q,day,residents);
+      if(result==='approved'){
+        const workers=[...residents].filter(p=>!p.militaryPost&&!p.journey&&p.pregnant===null)
+          .sort((a,b)=>(b.traits.strength+b.traits.cooperation+b.traits.intelligence)-(a.traits.strength+a.traits.cooperation+a.traits.intelligence))
+          .slice(0,Math.min(3,residents.length)).map(p=>p.id);
+        if(workers.length){
+          q.phase='collecting';q.approvedDay=day;q.workerIds=workers;
+          this.constructionEvents.push({project:{...q,workerIds:[...q.workerIds],builderIds:[],discussedBy:[...q.discussedBy]},event:'approved'});
+          this.version++;
+        } else { q.phase='rejected'; this.version++; }
+      } else if(result==='rejected'){q.phase='rejected';this.version++;}
+    }
     for(let site=0;site<this.sites.length;site++){
       const home=this.sites[site],residents=this.people.filter(p=>p.site===site&&p.ageDays>=16*120);
-      if(!home||residents.length<6||this.hutsAt(site)<2||this.projects.some(q=>q.site===site&&q.phase!=='completed'))continue;
+      if(!home||residents.length<6||this.hutsAt(site)<2||this.projects.some(q=>q.site===site&&q.phase!=='completed'&&q.phase!=='rejected'))continue;
       const options:any[]=[];let bridge:any=null;
       for(let r=5;r<=16;r++)for(let dy=-r;dy<=r;dy++)for(let dx=-r;dx<=r;dx++){
         if(Math.max(Math.abs(dx),Math.abs(dy))!==r)continue;
@@ -4243,7 +4259,7 @@ export class People {
         const priority=100-r*3+(other<45?35:other<80?12:0);
         if(!bridge||priority>bridge.priority)bridge={kind:'bridge',site,x,y,dx:h?1:0,dy:v&&!h?1:0,len:1,woodRequired:12,stoneRequired:4,workRequired:50,priority,reason:other<80?'A river interrupts a route toward another settlement; a crossing would reconnect travel and trade.':'Residents reach this riverbank often; a permanent crossing would make travel safer.'};
       }
-      if(bridge&&!this.projects.some(q=>q.site===site&&q.kind==='bridge'))options.push(bridge);
+      if(bridge&&!this.projects.some(q=>q.site===site&&q.kind==='bridge'&&q.phase!=='rejected'))options.push(bridge);
       if(residents.length>=8){
         let dock:any=null;
         for(let r=2;r<=10;r++)for(let dy=-r;dy<=r;dy++)for(let dx=-r;dx<=r;dx++){
@@ -4253,17 +4269,12 @@ export class People {
           if(!d)continue;const priority=75-r*4+(this.sites.length>1?20:0);
           if(!dock||priority>dock.priority)dock={kind:'dock',site,x,y,dx:d.x,dy:d.y,len:3,woodRequired:14,stoneRequired:0,workRequired:45,priority,reason:this.sites.length>1?'A navigable shore could support trade and sea travel between communities.':'A usable shoreline could support fishing, landing and future sea travel.'};
         }
-        if(dock&&!this.projects.some(q=>q.site===site&&q.kind==='dock'))options.push(dock);
+        if(dock&&!this.projects.some(q=>q.site===site&&q.kind==='dock'&&q.phase!=='rejected'))options.push(dock);
       }
       options.sort((a,b)=>b.priority-a.priority||a.kind.localeCompare(b.kind));const choice=options[0];if(!choice)continue;
       const meeting=[...residents].sort((a,b)=>(b.traits.cooperation+b.traits.intelligence+b.traits.ambition)-(a.traits.cooperation+a.traits.intelligence+a.traits.ambition)).slice(0,Math.min(8,residents.length));
-      const votesFor=meeting.filter(p=>p.traits.cooperation+p.traits.intelligence+p.traits.ambition+p.traits.curiosity>175).length;
-      const votesAgainst=meeting.length-votesFor;if(votesFor<Math.max(3,Math.ceil(meeting.length*.5)))continue;
-      const workers=[...residents].filter(p=>!p.militaryPost&&!p.journey&&p.pregnant===null)
-        .sort((a,b)=>(b.traits.strength+b.traits.cooperation+b.traits.intelligence)-(a.traits.strength+a.traits.cooperation+a.traits.intelligence))
-        .slice(0,Math.min(3,residents.length)).map(p=>p.id);if(!workers.length)continue;
-      const q:InfrastructureProject={...choice,id:this.nextProject++,phase:'collecting',createdDay:day,approvedDay:day,completedDay:null,woodDelivered:0,stoneDelivered:0,workDone:0,votesFor,votesAgainst,discussedBy:meeting.map(p=>p.name),workerIds:workers,builderIds:[]};
-      this.projects.push(q);this.constructionEvents.push({project:{...q},event:'approved'});this.version++;
+      const q:InfrastructureProject={...choice,id:this.nextProject++,phase:'proposed',createdDay:day,approvedDay:0,completedDay:null,deliberationDays:0,lastDeliberationDay:0,meetingIds:meeting.map(p=>p.id),woodDelivered:0,stoneDelivered:0,workDone:0,votesFor:0,votesAgainst:0,discussedBy:meeting.map(p=>p.name),workerIds:[],builderIds:[]};
+      this.projects.push(q);this.version++;
     }
   }
   private deliverProjectMaterials(p:Person):boolean {

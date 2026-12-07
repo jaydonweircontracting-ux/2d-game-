@@ -2011,7 +2011,7 @@ function drawMain(): void {
       figures.push({ baseX: ox + (f.x + 0.5) * s, baseY: oy + (f.y + 1) * s, hut: false, granary: false, flip: false, person: null, fire: null, furnace: { id: f.id, lit: f.lit }, sturdy: false, shadowRx: 14 });
     }
     for (const q of people.infrastructureProjects()) {
-      if(q.phase==='completed'||q.x<x0-2||q.x>x1+2||q.y<y0-2||q.y>y1+2)continue;
+      if(q.phase==='completed'||q.phase==='rejected'||q.phase==='proposed'||q.x<x0-2||q.x>x1+2||q.y<y0-2||q.y>y1+2)continue;
       figures.push({baseX:ox+(q.x+0.5)*s,baseY:oy+(q.y+1)*s,hut:false,granary:false,flip:false,person:null,fire:null,furnace:null,sturdy:false,projectScaffold:{kind:q.kind,dx:q.dx,dy:q.dy,len:q.len,progress:Math.max(0,Math.min(1,q.workDone/q.workRequired))},shadowRx:8});
     }
     for (const r of people.renderList()) {
