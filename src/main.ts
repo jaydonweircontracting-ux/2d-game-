@@ -2144,19 +2144,10 @@ function drawMain(): void {
       return;
     }
     if (f.hut) {
-      // Settlement growth in looks (Valdrin V1): a hut grows
-      // into a timber house when its settlement is
-      // established, and into a half-timbered town house when
-      // it is a town. The roof colour is fixed per hut by
-      // hash, so a town reads as varied roofs.
-      let sp = f.sturdy ? sprites.stoneHouse : sprites.hut;
-      if (f.tier === 2) {
-        const tx = Math.round((f.baseX - ox) / s - 0.5);
-        const ty = Math.round((f.baseY - oy) / s - 1);
-        sp = sprites.townHouse[Math.floor(hash2(tx, ty, world.seed ^ 0x70) * 4) % 4];
-      } else if (f.tier === 1) {
-        sp = sprites.timberHouse;
-      }
+      // A house keeps the appearance it was actually built with.
+      // Population and settlement age must never upgrade its sprite
+      // for free; better materials/tools create better houses later.
+      const sp = f.sturdy ? sprites.stoneHouse : sprites.hut;
       if (f.flip) {
         // Mirror around the hut's centre: the chimney and
         // lit window swap sides, so flipped huts read as
@@ -3984,6 +3975,56 @@ const personMindEl = document.getElementById('person-mind') as HTMLDivElement;
 const personKnowEl = document.getElementById('person-know') as HTMLDivElement;
 const personLifeEl = document.getElementById('person-life') as HTMLDivElement;
 const personSpecialEl = document.getElementById('person-special') as HTMLDivElement;
+const peoplePanel = document.getElementById('people-panel') as HTMLElement | null;
+const peopleListEl = document.getElementById('people-list') as HTMLDivElement | null;
+const peopleCountEl = document.getElementById('people-count') as HTMLDivElement | null;
+function renderPeoplePanel(): void {
+  if (!peopleListEl || !peopleCountEl) return;
+  const citizens = people.peopleList().slice().sort((a,b) => a.id-b.id);
+  peopleCountEl.textContent = `${citizens.length} living people · Select anyone to inspect their life`;
+  peopleListEl.innerHTML = '';
+  for (const citizen of citizens) {
+    const mind = socialHistory.person(citizen.id);
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.className = 'people-row';
+    row.dataset.personId = String(citizen.id);
+    const mood = mind?.mood ?? 'forming';
+    const age = Math.floor(citizen.ageDays / 120);
+    const site = people.siteList()[citizen.site]?.name ?? `Settlement ${citizen.site + 1}`;
+    row.innerHTML = '';
+    const identity = document.createElement('span');
+    identity.className = 'people-row-name';
+    identity.textContent = `${citizen.sex === 'female' ? '♀' : '♂'} ${citizen.name} ${citizen.surname}`;
+    const detail = document.createElement('span');
+    detail.className = 'people-row-detail';
+    detail.textContent = `${age}y · ${citizen.profession} · ${citizen.state} · ${mood} · ${site}`;
+    row.append(identity, detail);
+    row.addEventListener('click', () => {
+      camera = { x: citizen.x, y: citizen.y };
+      showPersonCard(citizen.id);
+    });
+    peopleListEl.appendChild(row);
+  }
+}
+document.getElementById('people-btn')?.addEventListener('click', () => {
+  if (peoplePanel) peoplePanel.hidden = !peoplePanel.hidden;
+  renderPeoplePanel();
+});
+document.getElementById('people-close')?.addEventListener('click', () => {
+  if (peoplePanel) peoplePanel.hidden = true;
+});
+peopleListEl?.addEventListener('click', (event) => {
+  const target = event.target as HTMLElement;
+  const row = target.closest<HTMLButtonElement>('[data-person-id]');
+  if (!row) return;
+  const id = Number(row.dataset.personId);
+  if (Number.isFinite(id)) {
+    const citizen = people.peopleList().find(p => p.id === id);
+    if (citizen) camera = { x: citizen.x, y: citizen.y };
+    showPersonCard(id);
+  }
+});
 /** The person the card is showing — the trait buttons act
  * on this id (WorldBox traits: give / remove from the card). */
 let cardPersonId: number | null = null;
@@ -4052,9 +4093,24 @@ function showPersonCard(id: number): void {
   const know = d.knowledge.map((k) => `${k.name}: ${k.levelName}`).join(' · ') || 'Knows nothing yet.';
   const skills = d.skills.map((s) => `${s.id} Lv${s.level}`).join(' · ');
   const mind = socialHistory.person(id);
+  const focusLabels: Record<string, string> = {
+    toTree:'walking to harvest a tree', chop:'harvesting wood', toHome:'carrying resources home',
+    build:'building a house', toFood:'walking to gather food', gather:'gathering food',
+    toWater:'walking to water', drink:'drinking', toRest:'going home to rest', rest:'resting',
+    toFire:'going to the fire', warm:'warming by the fire', toField:'going to a field',
+    sow:'planting crops', toCrop:'walking to harvest crops', toFruit:'walking to fruit',
+    pickFruit:'picking fruit', mine:'mining ore', toDeposit:'walking to a mine',
+    toRock:'walking to gather stone', gatherStone:'gathering stone', travel:'travelling',
+    visit:'visiting another settlement', sail:'sailing', buildWall:'building a wall',
+    buildCastle:'building a keep', idle:'resting or deciding what to do next', walk:'walking',
+    guard:'standing guard', eat:'eating', mill:'milling grain', bake:'baking bread',
+    smelt:'smelting metal', makeTool:'making a tool', buildFurnace:'building a furnace',
+    plantTree:'planting a tree', toOrchard:'walking to plant an orchard',
+  };
+  const strongestWant = mind?.wants[0];
   personMindEl.textContent = mind
-    ? `🧠 ${mind.mood} · ${mind.emotions.slice(0, 3).map(e => `${e.name} ${e.strength}`).join(' · ')} | Wants: ${mind.wants.slice(0, 3).map(w => `${w.name} ${Math.round(w.urgency)}`).join(' · ')} | Stories heard: ${mind.knownStories}`
-    : '🧠 Mind forming…';
+    ? `🧠 Mood: ${mind.mood}. Current focus: ${focusLabels[d.state] ?? d.state}. ${d.goal ? `Long-term goal: ${d.goal.label} — ${d.goal.detail}. ` : ''}${strongestWant ? `Strongest want: ${strongestWant.reason} (${Math.round(strongestWant.urgency)}%). ` : ''}Feelings: ${mind.emotions.slice(0, 4).map(e => `${e.name} ${e.strength}%`).join(' · ')}. Stories heard: ${mind.knownStories}.`
+    : `Current focus: ${focusLabels[d.state] ?? d.state}. Their emotional profile is forming.`;
   personKnowEl.textContent = `${know} — ${skills}`;
   // Life summary (Valdrin V2): born, jobs, discoveries,
   // partner and children, death — the record the chronicle
@@ -4292,6 +4348,8 @@ function frameBody(now: number): void {
     wildlifeCountsEl.textContent = `Alive: ${w.total} · Rabbits ${w.bySpecies.rabbit} · Deer ${w.bySpecies.deer} · Predators ${w.bySpecies.fox + w.bySpecies.wolf + w.bySpecies.bear}`;
   }
   if (societyPanel && !societyPanel.hidden && frameCount % 30 === 0) renderSocietyPanel();
+  if (peoplePanel && !peoplePanel.hidden && frameCount % 30 === 0) renderPeoplePanel();
+  if (!personCard.hidden && cardPersonId !== null && frameCount % 30 === 0) showPersonCard(cardPersonId);
   if (chroniclePanel && !chroniclePanel.hidden && frameCount % 30 === 0) renderChroniclePanel();
   // People step on game time: the clock speed drives them,
   // and a paused clock pauses them.
