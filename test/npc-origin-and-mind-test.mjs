@@ -10,7 +10,7 @@ const world={
   plantAt:()=>({kind:'tree',stage:'mature'}),
   harvestAt:()=>null,
 };
-const people=new People(5581,world,0,0,false);
+const people=new People(5581,world,0,0,false,true);
 const founders=people.peopleList();
 if(founders.length!==12)throw new Error('expected 12 founding teenagers, got '+founders.length);
 if(founders.some(p=>p.ageDays<13*120||p.ageDays>=18*120))throw new Error('all first-generation NPCs must start as teenagers aged 13–17');
