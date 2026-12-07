@@ -4617,8 +4617,12 @@ export class People {
     switch (g.kind) {
       case 'build-house':
       case 'found-settlement': {
-        if (this.hutsAt(p.site) < HUTS_PER_SITE) {
-          if (p.carried >= HUT_WOOD) { this.goHome(p); return true; }
+        if (this.hutsAt(p.site) < HUTS_PER_SITE && this.canBuildPermanentHouse(p)) {
+          if (p.carried >= HUT_WOOD && p.stone >= HUT_STONE) { this.goHome(p); return true; }
+          return this.doWoodWork(p);
+        }
+        if (this.tentsAt(p.site) < TENTS_PER_SITE && p.knowledge.levelOf('tent-making') >= 3) {
+          if (p.carried >= TENT_WOOD) { this.goHome(p); return true; }
           return this.doWoodWork(p);
         }
         return false;
@@ -5146,7 +5150,7 @@ export class People {
   /** Render list: the gliding render positions (rx/ry) for
    * the live pass, y-sorted by the caller like the plants.
    * bob drives the continuous leg swing. */
-  renderList(): Array<{ id: number; x: number; y: number; facingX: number; tunic: string; name: string; state: PersonState; bob: number; ageDays: number; sex: 'female' | 'male'; race: Race; pregnant: boolean; target: {x:number;y:number;flip?:boolean}|null; buildLeft: number; carried: number }> {
+  renderList(): Array<{ id: number; x: number; y: number; facingX: number; tunic: string; name: string; state: PersonState; bob: number; ageDays: number; sex: 'female' | 'male'; race: Race; pregnant: boolean; target: {x:number;y:number;flip?:boolean;tent?:boolean}|null; buildLeft: number; carried: number }> {
     const out: Array<{ id: number; x: number; y: number; facingX: number; tunic: string; name: string; state: PersonState; bob: number; ageDays: number; sex: 'female' | 'male'; race: Race; pregnant: boolean; target: {x:number;y:number;flip?:boolean}|null; buildLeft: number; carried: number }> = [];
     for (const p of this.people) {
       out.push({
