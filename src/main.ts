@@ -75,7 +75,7 @@ import { windAt, swayAt } from './wind';
 import { Names } from './names';
 import type { Wind, SwayKind } from './wind';
 import { People, lifeScaleFor } from './people';
-import type { PersonState, Race, LifeRecord, DecreeKind, Trade } from './people';
+import type { PersonState, Race, LifeRecord, DecreeKind, Trade, InfrastructureProject } from './people';
 import {
   shipRoutes,
   shipAt,
@@ -620,14 +620,14 @@ function renderChroniclePanel(): void {
 // Disabled in testmode so probes stay deterministic;
 // the hooks below let the probe drive a round-trip explicitly.
 const SOCIETY_SAVE_KEY = (seed: number) => `longrun-society-v1:${seed}`;
-function societySavePayload(): { seed: number; day: number; society: SocietySave; lives: LifeRecord[]; kingdom?: KingdomSave } {
+function societySavePayload(): { seed: number; day: number; society: SocietySave; lives: LifeRecord[]; construction?: InfrastructureProject[]; kingdom?: KingdomSave } {
   const perPerson = {
     faith: people.peopleList().filter((p) => p.faith !== null).map((p) => [p.id, p.faith!] as [number, NonNullable<typeof p.faith>]),
     coin: people.peopleList().filter((p) => p.coin > 0).map((p) => [p.id, p.coin] as [number, number]),
     jailed: people.peopleList().filter((p) => p.jailedUntil > 0).map((p) => [p.id, p.jailedUntil] as [number, number]),
     special: people.peopleList().filter((p) => p.special.length).map((p) => [p.id, [...p.special]] as [number, string[]]),
   };
-  return { seed: world.seed, day, society: society.serialize(), lives: people.serializeLives(), kingdom: kingdom.serialize(perPerson) };
+  return { seed: world.seed, day, society: society.serialize(), lives: people.serializeLives(), construction: people.serializeConstruction(), kingdom: kingdom.serialize(perPerson) };
 }
 function saveSocietyState(): void {
   if (testMode) return;
@@ -635,9 +635,10 @@ function saveSocietyState(): void {
     localStorage.setItem(SOCIETY_SAVE_KEY(world.seed), JSON.stringify(societySavePayload()));
   } catch { /* storage unavailable — play continues without persistence */ }
 }
-function restoreSocietyState(data: { seed: number; day: number; society: SocietySave; lives: LifeRecord[]; kingdom?: KingdomSave }): boolean {
+function restoreSocietyState(data: { seed: number; day: number; society: SocietySave; lives: LifeRecord[]; construction?: InfrastructureProject[]; kingdom?: KingdomSave }): boolean {
   if (!data || data.seed !== world.seed || !data.society || !Array.isArray(data.lives)) return false;
   people.restoreLives(data.lives);
+  if (Array.isArray(data.construction)) people.restoreConstruction(data.construction);
   society.restore(data.society, new Set(people.peopleList().map((p) => p.id)), day, societyNotify);
   // Kingdom state (Valdrin V3): treasuries, laws, plague,
   // raids, rot and the per-person faith/coin/jail state.
@@ -751,12 +752,13 @@ function valdrinPlacements(): ValdrinPlacements {
     sites.map((s) => `${s.x},${s.y}`).join(';'),
     hutCounts.join(','),
     fields.map((f) => `${f.site}:${f.tiles.length}`).join(';'),
+    people.infrastructureProjects().map(q=>`${q.id}:${q.phase}:${q.workDone}:${q.woodDelivered}:${q.stoneDelivered}`).join(';'),
   ].join('|');
   if (valdrinCache && valdrinCache.key === key) return valdrinCache.placements;
   const placements: ValdrinPlacements = {
     routes: shipRoutes(world, sites),
-    bridges: bridgeSites(world, sites),
-    piers: pierSites(world, sites),
+    bridges: [...bridgeSites(world, sites), ...people.infrastructureProjects().filter(q=>q.kind==='bridge'&&q.phase==='completed').map(q=>({x:q.x,y:q.y,dx:q.dx,dy:q.dy,kind:'wood' as const,site:q.site}))],
+    piers: [...pierSites(world, sites), ...people.infrastructureProjects().filter(q=>q.kind==='dock'&&q.phase==='completed').map(q=>({x:q.x,y:q.y,dx:q.dx,dy:q.dy,len:q.len,site:q.site}))],
     windmills: windmillSites(world, sites, fields),
     stalls: stallSites(sites, hutCounts),
     torches: torchSites(sites),
@@ -1100,6 +1102,7 @@ interface DrawFigure {
   person: { facingX: number; tunic: string; bob: number; ageDays: number; race: Race; sex: 'female' | 'male'; pregnant: boolean; state: PersonState; carried: number } | null;
   /** Visible work-in-progress house frame, placed at the chosen site. */
   construction?: number;
+  projectScaffold?: {kind:'bridge'|'dock';dx:number;dy:number;len:number;progress:number};
   /** A campfire: drawn procedurally (stone ring, logs, a
    * flickering flame) so it can animate with the clock. */
   fire: { id: number; lit: boolean; fuel: number } | null;
@@ -2165,6 +2168,13 @@ function drawMain(): void {
         }
       }
       return;
+    }
+    if (f.projectScaffold) {
+      const q=f.projectScaffold,angle=Math.atan2(q.dy,q.dx),progress=Math.max(0.08,q.progress);
+      gameCtx.save();gameCtx.translate(f.baseX,f.baseY);gameCtx.rotate(angle);gameCtx.fillStyle='#76502e';gameCtx.strokeStyle='#9a7447';gameCtx.lineWidth=Math.max(1.5,2*zoom);
+      const length=(q.kind==='dock'?q.len:2.2)*s*progress;gameCtx.fillRect(0,-0.2*s,length,0.4*s);
+      for(let i=0;i<=Math.max(1,Math.floor((q.kind==='dock'?q.len:2)*progress));i++)gameCtx.fillRect(i*s-1.5*zoom,-0.32*s,3*zoom,0.64*s);
+      gameCtx.beginPath();gameCtx.moveTo(0,-0.34*s);gameCtx.lineTo(length,-0.34*s);gameCtx.moveTo(0,0.34*s);gameCtx.lineTo(length,0.34*s);gameCtx.stroke();gameCtx.restore();return;
     }
     if (f.construction !== undefined) {
       // A rough timber frame grows at the chosen house site while
@@ -3233,6 +3243,10 @@ function drawMinimap(): void {
       miniCtx.fillStyle = '#6b4a2b';
       miniCtx.fillRect(hx - 1, hy - 1, 2, 2);
     }
+    for (const q of people.infrastructureProjects()) {
+      if(q.phase==='completed'||q.x<x0-2||q.x>x1+2||q.y<y0-2||q.y>y1+2)continue;
+      figures.push({baseX:ox+(q.x+0.5)*s,baseY:oy+(q.y+1)*s,hut:false,granary:false,flip:false,person:null,fire:null,furnace:null,sturdy:false,projectScaffold:{kind:q.kind,dx:q.dx,dy:q.dy,len:q.len,progress:Math.max(0,Math.min(1,q.workDone/q.workRequired))},shadowRx:8});
+    }
     for (const r of people.renderList()) {
       const px = Math.round(r.x) - (cx - MINI_R);
       const py = Math.round(r.y) - (cy - MINI_R);
@@ -4054,7 +4068,7 @@ function renderPeoplePanel(): void {
       toField:'walking to a field',sow:'planting crops',toCrop:'walking to crops',toFruit:'walking to fruit',
       pickFruit:'picking fruit',mine:'mining',toDeposit:'walking to a mine',toRock:'walking to stone',
       gatherStone:'gathering stone',travel:'travelling',visit:'visiting',sail:'sailing',
-      buildWall:'building a wall',buildCastle:'building a keep',idle:'idle / choosing a task',
+      buildWall:'building a wall',buildCastle:'building a keep',toProject:'walking to a civic work site',buildProject:'constructing a bridge or dock',idle:'idle / choosing a task',
       walk:'walking',guard:'on guard',eat:'eating',mill:'milling grain',bake:'baking bread',
       smelt:'smelting',makeTool:'making a tool',buildFurnace:'building a furnace',plantTree:'planting a tree',
       toOrchard:'walking to plant a tree'
@@ -4467,6 +4481,11 @@ function frameBody(now: number): void {
       societyCitizens.push(societyChild);
       return societyChild;
     },damageCitizenCb, societyNotify, lastKingdomUnrest);
+    for(const item of people.drainConstructionEvents()){
+      const q=item.project,siteName=societySites[q.site]?.name??`Settlement ${q.site+1}`;
+      if(item.event==='approved') society.recordKingdomEvent(day,'kingdom',`${siteName} approves a ${q.kind}`,`Residents discussed the proposal: ${q.votesFor} votes for, ${q.votesAgainst} against. Reason: ${q.reason} Meeting participants: ${q.discussedBy.join(', ')}. Materials required: ${q.woodRequired} wood and ${q.stoneRequired} stone.`);
+      else society.recordKingdomEvent(day,'kingdom',`${siteName} completes its ${q.kind}`,`Built by ${q.builderIds.map(id=>people.peopleList().find(p=>p.id===id)?.name??`Citizen ${id}`).join(', ')} on Day ${q.completedDay}. Materials consumed: ${q.woodRequired} wood and ${q.stoneRequired} stone. Reason: ${q.reason}`);
+    }
     // Valdrin V3 kingdom systems: governance, markets,
     // coin, faith, raids/plague/rot, burial, justice and
     // conquest run once a day, after Society has formed
@@ -5117,6 +5136,7 @@ function societySitesNow(): SocietySettlement[] {
   setGoal: (id: number, kind: string): boolean => people.setGoal(id, kind as import('./people').GoalKind),
   goalsDone: (id: number) => people.personDetail(id)?.goalsDone ?? [],
   wallAt: (site: number) => people.wallAt(site),
+  infrastructureProjects: () => people.infrastructureProjects(),
   wallTiles: (site: number) => people.wallTilesList(site),
   wallGates: (site: number) => people.wallGates(site),
   forceWall: (site: number): boolean => people.forceWall(site),
