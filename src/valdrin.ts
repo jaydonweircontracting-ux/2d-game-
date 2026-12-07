@@ -219,153 +219,26 @@ export function beachedBoat(
   return { x: best.x, y: best.y, dirX: Math.sign(water.x - best.x), dirY: Math.sign(water.y - best.y) };
 }
 
-/** Bridges: where a trail would cross a river near a site.
- * A river tile whose two opposite neighbours are land is a
- * crossing: the bridge spans land-to-land across the channel.
- * Main rivers (flow >= 2) get a stone drawbridge, streams a
- * wooden bridge. One per site, nearest first. */
-export function bridgeSites(
-  w: World,
-  sites: Array<{ x: number; y: number }>,
-): Bridge[] {
-  const out: Bridge[] = [];
-  for (let si = 0; si < sites.length; si++) {
-    const site = sites[si];
-    const rivers = w.riverTilesIn(site.x - 16, site.y - 16, site.x + 16, site.y + 16);
-    let best: Bridge | null = null;
-    let bestD = Infinity;
-    for (const [k, flow] of rivers) {
-      const [x, y] = k.split(',').map(Number);
-      const d = Math.max(Math.abs(x - site.x), Math.abs(y - site.y));
-      if (d >= bestD) continue;
-      // Crossing: opposite neighbours land, the other pair water.
-      for (const [dx, dy] of [[1, 0], [0, 1]] as const) {
-        const landA = isLand(w, x + dx, y + dy);
-        const landB = isLand(w, x - dx, y - dy);
-        const waterA = isWater(w, x - dy, y + dx);
-        const waterB = isWater(w, x + dy, y - dx);
-        if (landA && landB && (waterA || waterB)) {
-          best = { x, y, dx, dy, kind: flow >= 2 ? 'drawbridge' : 'wood', site: si };
-          bestD = d;
-          break;
-        }
-      }
-    }
-    if (best) out.push(best);
-  }
-  return out;
-}
+/** Bridges are built by NPC work orders, never inferred from terrain.
+ * Empty until a completed construction is recorded. */
+export function bridgeSites(_w: World, _sites: Array<{ x: number; y: number }>): Bridge[] { return []; }
 
-/** Piers: at coastal sites, planks reaching from the shore
- * into the water — a harbour stub where ships could moor.
- * One per site that has water within 10 tiles. */
-export function pierSites(
-  w: World,
-  sites: Array<{ x: number; y: number }>,
-): Pier[] {
-  const out: Pier[] = [];
-  for (let si = 0; si < sites.length; si++) {
-    const site = sites[si];
-    const water = nearestWater(w, site.x, site.y, 10);
-    if (!water) continue;
-    // Step from the water back to land: the shore tile.
-    let shore: { x: number; y: number } | null = null;
-    let dir: { x: number; y: number } = { x: 0, y: 0 };
-    outer: for (let rad = 1; rad <= 3; rad++) {
-      for (let dy = -rad; dy <= rad; dy++) {
-        for (let dx = -rad; dx <= rad; dx++) {
-          if (Math.max(Math.abs(dx), Math.abs(dy)) !== rad) continue;
-          const nx = water.x + dx;
-          const ny = water.y + dy;
-          if (!isLand(w, nx, ny)) continue;
-          // The pier runs from this shore tile toward the water.
-          shore = { x: nx, y: ny };
-          dir = { x: Math.sign(water.x - nx), y: Math.sign(water.y - ny) };
-          break outer;
-        }
-      }
-    }
-    if (!shore) continue;
-    // Length: how far the water runs in that direction.
-    let len = 0;
-    for (let i = 1; i <= 4; i++) {
-      if (!isWater(w, shore.x + dir.x * i, shore.y + dir.y * i)) break;
-      len = i;
-    }
-    if (len < 2) continue;
-    out.push({ x: shore.x, y: shore.y, dx: dir.x, dy: dir.y, len, site: si });
-  }
-  return out;
-}
+/** Piers are built and paid for by settlers, not auto-placed. */
+export function pierSites(_w: World, _sites: Array<{ x: number; y: number }>): Pier[] { return []; }
 
-/** Windmills: one per farming site, on grass beside the
- * fields — the site with the most field tiles first. */
+/** Windmills require an NPC construction job and stored materials. */
 export function windmillSites(
-  w: World,
-  sites: Array<{ x: number; y: number }>,
-  fields: Array<{ site: number; tiles: Array<{ x: number; y: number }> }>,
-): WindmillSpot[] {
-  const bySite = new Map<number, number>();
-  for (const f of fields) bySite.set(f.site, (bySite.get(f.site) ?? 0) + f.tiles.length);
-  const ranked = [...bySite.entries()].sort((a, b) => b[1] - a[1]).slice(0, 2);
-  const out: WindmillSpot[] = [];
-  for (const [siteIdx] of ranked) {
-    const site = sites[siteIdx];
-    if (!site) continue;
-    // A grass tile near a field of this site, not on a field.
-    const fieldTiles = fields.filter((f) => f.site === siteIdx).flatMap((f) => f.tiles);
-    if (fieldTiles.length === 0) continue;
-    const anchor = fieldTiles[Math.floor(hash2(site.x, site.y, w.seed) * fieldTiles.length) % fieldTiles.length];
-    let spot: { x: number; y: number } | null = null;
-    for (let rad = 1; rad <= 6 && !spot; rad++) {
-      for (let dy = -rad; dy <= rad && !spot; dy++) {
-        for (let dx = -rad; dx <= rad; dx++) {
-          if (Math.max(Math.abs(dx), Math.abs(dy)) !== rad) continue;
-          const nx = anchor.x + dx;
-          const ny = anchor.y + dy;
-          const t = w.tileAt(nx, ny);
-          if (t !== 'grass' && t !== 'dirt') continue;
-          if (fieldTiles.some((ft) => ft.x === nx && ft.y === ny)) continue;
-          spot = { x: nx, y: ny };
-          break;
-        }
-      }
-    }
-    if (spot) out.push({ ...spot, site: siteIdx });
-  }
-  return out;
-}
+  _w: World,
+  _sites: Array<{ x: number; y: number }>,
+  _fields: Array<{ site: number; tiles: Array<{ x: number; y: number }> }>,
+): WindmillSpot[] { return []; }
 
-/** Market stalls: a site with 3+ huts gets a little market —
- * two stalls beside the site centre, striped awnings over a
- * counter. The awning colour is fixed per site. */
+/** Markets require actual construction and stocked goods. */
 export function stallSites(
-  sites: Array<{ x: number; y: number }>,
-  hutCounts: Array<number>,
-): Stall[] {
-  const out: Stall[] = [];
-  for (let si = 0; si < sites.length; si++) {
-    if ((hutCounts[si] ?? 0) < 3) continue;
-    const site = sites[si];
-    const awning: 'red' | 'blue' = hash2(site.x, site.y, 0x5a11) < 0.5 ? 'red' : 'blue';
-    const offsets: Array<[number, number]> = [[2, 1], [-2, 2]];
-    for (const [ox, oy] of offsets) {
-      out.push({ x: site.x + ox, y: site.y + oy, site: si, awning });
-    }
-  }
-  return out;
-}
+  _sites: Array<{ x: number; y: number }>,
+  _hutCounts: Array<number>,
+): Stall[] { return []; }
 
-/** A torch post for a site: two posts flanking the site
- * centre, lit at night. Positions are fixed per site. */
-export function torchSites(
-  sites: Array<{ x: number; y: number }>,
-): Array<{ x: number; y: number; site: number }> {
-  const out: Array<{ x: number; y: number; site: number }> = [];
-  for (let si = 0; si < sites.length; si++) {
-    const site = sites[si];
-    out.push({ x: site.x - 2, y: site.y - 1, site: si });
-    out.push({ x: site.x + 2, y: site.y - 1, site: si });
-  }
-  return out;
-}
+/** Lighting infrastructure requires real construction. */
+/** No free torch posts at settlement founding. */
+export function torchSites(_sites: Array<{ x: number; y: number }>): Array<{ x: number; y: number; site: number }> { return []; }
