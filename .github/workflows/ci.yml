@@ -3,6 +3,10 @@ name: Build and test
 permissions:
   contents: write
 
+concurrency:
+  group: long-run-pages-deploy
+  cancel-in-progress: false
+
 on:
   push:
     branches: [main, "feat/**"]
