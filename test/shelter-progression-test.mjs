@@ -25,6 +25,7 @@ tentBuilders.setPersonCarried(builder.id,8,0);
 builder.target={x:builder.homeX+4,y:builder.homeY+4,flip:false,tent:true};
 builder.state='build';
 builder.buildLeft=1;
+builder.speed=1;
 builder.needs={hunger:100,thirst:100,energy:100,warmth:100,health:100};
 tentBuilders.update(1,1,1,12*60);
 if(tentBuilders.tentsList().length!==1)throw new Error('a resident who learned tent-making should physically complete a tent');
