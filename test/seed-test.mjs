@@ -1772,33 +1772,12 @@ if (routes42a.length > 0) {
   }
   check('a ship stays on water all day', onWater, { routeLen: r.tiles.length });
 }
-const bridges42a = V.bridgeSites(w42, valSites(wsc42));
-const bridges42b = V.bridgeSites(new W.World(42), valSites(wsc42));
-const bridges99 = V.bridgeSites(w99, valSites(wsc99));
-check('same seed: identical bridges', JSON.stringify(bridges42a) === JSON.stringify(bridges42b), { bridges: bridges42a.length });
-check('bridges exist near seed-42 settlements', bridges42a.length >= 1, { bridges: bridges42a });
-check('different seeds bridge different rivers', JSON.stringify(bridges42a) !== JSON.stringify(bridges99), { b42: bridges42a.length, b99: bridges99.length });
-const piers42a = V.pierSites(w42, valSites(wsc42));
-const piers42b = V.pierSites(new W.World(42), valSites(wsc42));
-check('same seed: identical piers', JSON.stringify(piers42a) === JSON.stringify(piers42b), { piers: piers42a.length });
-check('piers reach into real water', piers42a.every((p) => {
-  const t = w42.tileAt(p.x + p.dx * p.len, p.y + p.dy * p.len);
-  return t === 'water' || t === 'shallow';
-}), { piers: piers42a });
-const stallsNone = V.stallSites(valSites(wsc42), [0, 0, 0, 0]);
-const stallsSome = V.stallSites(valSites(wsc42), [3, 0, 4, 1]);
-const stallsSome2 = V.stallSites(valSites(wsc42), [3, 0, 4, 1]);
-check('no market without huts; 3+ huts gets stalls', stallsNone.length === 0 && stallsSome.length === 4, { stallsNone: stallsNone.length, stallsSome: stallsSome.length });
-check('same hut counts: identical stalls', JSON.stringify(stallsSome) === JSON.stringify(stallsSome2), {});
-const fieldTiles = [];
-for (let y = wsc42.y + 5; y < wsc42.y + 9; y++) for (let x = wsc42.x - 4; x < wsc42.x + 4; x++) fieldTiles.push({ x, y });
-const mills42a = V.windmillSites(w42, valSites(wsc42), [{ site: 0, tiles: fieldTiles }]);
-const mills42b = V.windmillSites(new W.World(42), valSites(wsc42), [{ site: 0, tiles: fieldTiles }]);
-check('same seed + same fields: identical windmill', JSON.stringify(mills42a) === JSON.stringify(mills42b), { mills: mills42a });
-check('a windmill stands on grass beside the fields', mills42a.length <= 1 && mills42a.every((m) => {
-  const t = w42.tileAt(m.x, m.y);
-  return t === 'grass' || t === 'dirt';
-}), { mills: mills42a });
+// New settlements begin with no prebuilt civic infrastructure.
+check('new settlements do not spawn free bridges', V.bridgeSites(w42, valSites(wsc42)).length === 0, {});
+check('new settlements do not spawn free docks', V.pierSites(w42, valSites(wsc42)).length === 0, {});
+check('fields do not conjure free windmills', V.windmillSites(w42, valSites(wsc42), [{ site: 0, tiles: [] }]).length === 0, {});
+check('hut counts do not conjure free market stalls', V.stallSites(valSites(wsc42), [3, 0, 4, 1]).length === 0, {});
+check('settlements do not spawn free torches', V.torchSites(valSites(wsc42)).length === 0, {});
 // Settlement tiers are pure age/population: day 1 a camp,
 // day 31 timber, day 91 a town.
 const ppTier = new P.People(42, stubWorld(42), 0, 0, true);
