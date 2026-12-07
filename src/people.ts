@@ -3053,7 +3053,7 @@ export class People {
     }
     const hasDock = this.projects.some(q => q.site === p.site && q.kind === 'dock' && q.phase === 'completed');
     const boatbuilding = p.knowledge.levelOf('boatbuilding');
-    if (hasDock && nearWater && floating >= 4 && p.knowledge.levelOf('wooden-tools') >= 3 && boatbuilding === 0) {
+    if (hasDock && nearWater && floating >= 3 && p.knowledge.levelOf('wooden-tools') >= 3 && boatbuilding === 0) {
       p.observeProg++;
       if (p.observeProg >= this.observeThreshold(p)) {
         p.knowledge.observe('boatbuilding');
@@ -4317,7 +4317,7 @@ export class People {
       // It can only be proposed after the settlement has built a dock
       // and at least one resident has mastered the boatbuilding discovery.
       const completedDock=this.projects.find(q=>q.site===site&&q.kind==='dock'&&q.phase==='completed');
-      const boatbuilder=residents.some(p=>p.knowledge.levelOf('boatbuilding')>=4);
+      const boatbuilder=residents.some(p=>p.knowledge.levelOf('boatbuilding')>=3);
       if(completedDock&&boatbuilder&&!this.projects.some(q=>q.site===site&&q.kind==='ship'&&q.phase!=='rejected')){
         options.push({kind:'ship',site,x:completedDock.x,y:completedDock.y,dx:completedDock.dx,dy:completedDock.dy,len:3,woodRequired:30,stoneRequired:0,workRequired:90,priority:88,reason:'The settlement has learned boatbuilding and has a completed port. Residents propose crafting a vessel from gathered timber.'});
       }
