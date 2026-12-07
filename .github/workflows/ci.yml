@@ -81,7 +81,19 @@ jobs:
           git add vendor/adventure-game
           if ! git diff --cached --quiet; then
             git commit -m "chore: vendor Adventure NPC and world systems [skip ci]"
-            git push origin HEAD:main
+            # Source imports and feature commits can reach main while this
+            # job is running. Rebase the vendor-only commit onto the newest
+            # main before pushing so no user's code is overwritten.
+            for attempt in 1 2 3; do
+              git fetch origin main
+              if git rebase origin/main && git push origin HEAD:main; then
+                exit 0
+              fi
+              git rebase --abort || true
+              sleep 3
+            done
+            echo "Could not push Adventure source library after three rebase attempts" >&2
+            exit 1
           fi
       - name: Publish production build to GitHub Pages
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
