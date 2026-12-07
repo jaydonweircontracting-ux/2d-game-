@@ -204,22 +204,6 @@
         font-size: 14px; font-weight: 700; color: #1e40af;
         background: transparent; border: none; cursor: pointer;
       }
-      #adventure-mode-btn {
-        position: fixed; top: calc(max(8px, env(safe-area-inset-top)) + 54px); right: 10px;
-        z-index: 12; padding: 8px 12px; border-radius: 9px;
-        color: #fff; background: rgba(35, 52, 40, .94);
-        border: 1px solid rgba(190, 225, 190, .65);
-        font-size: 12px; font-weight: 700; text-decoration: none;
-      }
-      #adventure-mode-btn:active { background: rgba(80, 110, 80, .95); }
-      #adventure-engine-btn {
-        position: fixed; top: calc(max(8px, env(safe-area-inset-top)) + 94px); right: 10px;
-        z-index: 12; padding: 8px 12px; border-radius: 9px;
-        color: #fff; background: rgba(35, 43, 65, .96);
-        border: 1px solid rgba(180, 200, 245, .7);
-        font-size: 12px; font-weight: 700; text-decoration: none;
-      }
-      #adventure-engine-btn:active { background: rgba(70, 85, 125, .98); }
     </style>
   </head>
   <body>
@@ -227,8 +211,6 @@
     <canvas id="minimap" width="128" height="128"></canvas>
     <div id="clock-label"><span id="cal-time">☀️ 12:00</span><span class="cal-sep">·</span><span id="cal-date">Day 1 · Year 1</span><span class="cal-sep">·</span><button id="season-btn" title="Tap to change season">🌻 Summer</button><button id="time-btn">⏱ 1×</button></div>
     <div id="event-toast"></div>
-    <a id="adventure-mode-btn" href="./hollowvale.html">🧭 Hollowvale</a>
-    <a id="adventure-engine-btn" href="./adventure/">⚔️ Adventure Engine · 2D / 2.5D / 3D</a>
     <button id="map-btn">🗺️ Map</button>
     <button id="elements-hud-btn" title="Elements overlay">⛏️</button>
     <button id="god-tools-btn">✨ God tools</button>
