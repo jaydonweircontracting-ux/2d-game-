@@ -70,6 +70,7 @@
         border-radius: 7px; padding: 4px 8px; cursor: pointer; white-space: nowrap;
       }
       #clock-label button:active { background: rgba(255, 255, 255, 0.3); }
+      #clock-label .time-skip { font-size: 11px; padding: 5px 6px; background: rgba(255, 215, 120, .16); border-color: rgba(255, 215, 120, .48); }
       #zoom-in, #zoom-out {
         position: fixed; right: 10px; width: 44px; height: 44px;
         font-size: 20px; font-weight: 700; color: #fff;
@@ -209,7 +210,7 @@
   <body>
     <canvas id="game"></canvas>
     <canvas id="minimap" width="128" height="128"></canvas>
-    <div id="clock-label"><span id="cal-time">☀️ 12:00</span><span class="cal-sep">·</span><span id="cal-date">Day 1 · Year 1</span><span class="cal-sep">·</span><button id="season-btn" title="Tap to change season">🌻 Summer</button><button id="time-btn">⏱ 1×</button></div>
+    <div id="clock-label"><span id="cal-time">☀️ 12:00</span><span class="cal-sep">·</span><span id="cal-date">Day 1 · Year 1</span><span class="cal-sep">·</span><button id="season-btn" title="Tap to change season">🌻 Summer</button><button id="time-btn">⏱ 1×</button><button class="time-skip" id="skip-1y" title="Advance one year">+1y</button><button class="time-skip" id="skip-100y" title="Advance 100 years">+100y</button><button class="time-skip" id="skip-1000y" title="Advance 1,000 years">+1,000y</button></div>
     <div id="event-toast"></div>
     <button id="map-btn">🗺️ Map</button>
     <button id="elements-hud-btn" title="Elements overlay">⛏️</button>
