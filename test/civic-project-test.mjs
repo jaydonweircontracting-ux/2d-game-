@@ -1,4 +1,6 @@
-import { advanceCivicDeliberation } from '../src/civic.js';
+import { build } from 'esbuild';
+await build({ entryPoints:['src/civic.ts'],bundle:true,format:'esm',outfile:'/tmp/lr-civic-project.mjs',logLevel:'silent' });
+const { advanceCivicDeliberation } = await import('/tmp/lr-civic-project.mjs');
 
 const residents = Array.from({length:6},(_,id)=>({
   id,name:`Citizen ${id}`,
