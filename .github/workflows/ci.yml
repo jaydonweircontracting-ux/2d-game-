@@ -21,33 +21,64 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run build
-      - name: Check out Adventure game source (2D / 2.5D / 3D)
+      - name: Check out Adventure source for selective code reuse
         uses: actions/checkout@v4
         with:
           repository: jaydonweircontracting-ux/Adventure-game-
           ref: main
           path: adventure-source
-      - name: Install Adventure dependencies
-        run: npm ci --prefix adventure-source
-      - name: Type-check Adventure source
-        run: npm run typecheck --prefix adventure-source
-      - name: Stage Adventure 3D character animations and model textures
-        working-directory: adventure-source
+      - name: Vendor Adventure gameplay and simulation source without its app shell
         run: |
-          mkdir -p public/game-sprites/baseHumanMale public/3d-houses
-          for cam in 0 1 2 3 4 5 6 7; do
-            cp "game sprites/baseHumanMale/1_Idle_CAM${cam}_25.png" "public/game-sprites/baseHumanMale/idle-${cam}.png"
-            cp "game sprites/baseHumanMale/5_Walk_CAM${cam}_190.png" "public/game-sprites/baseHumanMale/walk-${cam}.png"
-          done
-          cp House_01_full.fbx House_02_full.fbx House_03_full.fbx House_04_full.fbx House_09_full.fbx House_10_full.fbx House_12_full.fbx House_13_full.fbx House_16_full.fbx House_17_full.fbx House_18_Full.fbx House_19_full.fbx public/3d-houses/
-          cp house_05_full.fbx house_06_full.fbx house_07_full.fbx house_08_full.fbx house_11_full.fbx house_14_full.fbx house_15_full.fbx house_20_full.fbx public/3d-houses/
-          cp "game sprites/starting house/House_texture_atlas.png" public/3d-houses/
-      - name: Build Adventure at the consolidated /adventure/ route
-        run: BASE_PATH=/2d-game-/adventure/ npm run build --prefix adventure-source
-      - name: Assemble Adventure bundle beside The Long Run and Hollowvale
+          mkdir -p vendor/adventure-game/src
+          rm -rf vendor/adventure-game/src/game
+          cp -a adventure-source/src/game vendor/adventure-game/src/game
+          mkdir -p vendor/adventure-game/docs
+          cp adventure-source/ASHFALL_DEVELOPMENT_STATE.md vendor/adventure-game/docs/
+          cp adventure-source/ROADMAP.md vendor/adventure-game/docs/
+          cat > vendor/adventure-game/SOURCE.md <<'EOF'
+          # Adventure source library
+
+          This is the unmodified `src/game` source tree from
+          `jaydonweircontracting-ux/Adventure-game-` (main), vendored for selective reuse.
+
+          It is a source library, not a second deployed application. Do not copy the
+          Adventure app shell, package.json, node_modules, build output, backups or
+          the full asset collection into The Long Run.
+
+          Useful source areas include:
+          - NPC cognition and life: ai.ts, gameplayAgent.ts, rpgBrain.ts,
+            npcKnowledge.ts, npcMood.ts, npcMorality.ts, npcArchetypes.ts,
+            npcNavigation.ts, npcGear.ts, conversationMemory.ts, dialogue.ts,
+            traits.ts, behaviors.ts, tasks.ts and villageLife.ts.
+          - World and ecology: worldCore.ts, worldSimulation.ts, worldMap.ts,
+            worldHistory.ts, worldLore.ts, worldEvents.ts, worldgen/,
+            landscape.ts, elevation.ts, terrainNoise.ts, ecosystem.ts,
+            foodWeb.ts, geology.ts, migration.ts, seasons.ts and resources.ts.
+          - Creatures: creatureBehavior.ts, creatureAbilities.ts,
+            creatureCombat.ts, animalSprites.ts, bestiary.ts and taming.ts.
+          - Settlement/gameplay: civilization.ts, settlementEconomy.ts,
+            settlements.ts, townProduction.ts, items.ts, combat.ts,
+            skills.ts, quests.ts, persistence.ts and companions.ts.
+          - 2.5D and 3D reference implementations: iso/ and engine3d/.
+          - Renderer-independent engine foundations: engine/.
+
+          Preserve these original files as-is. Before runtime integration, map each
+          module's imports and data contracts against The Long Run, then adapt only
+          the boundary. Keep one authoritative world state, entity identity and clock.
+          Never run both projects' world simulations as competing authorities.
+          EOF
+      - name: Record Adventure source revision
         run: |
-          mkdir -p dist/adventure
-          cp -a adventure-source/dist/public/. dist/adventure/
+          printf '%s\\n' "$(git -C adventure-source rev-parse HEAD)" > vendor/adventure-game/SOURCE_COMMIT
+      - name: Commit updated Adventure source library
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add vendor/adventure-game
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: vendor Adventure NPC and world systems [skip ci]"
+            git push origin HEAD:main
+          fi
       - name: Publish production build to GitHub Pages
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: peaceiris/actions-gh-pages@v4
