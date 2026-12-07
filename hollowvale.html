@@ -1,0 +1,768 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <title>The Long Run — Adventure</title>
+    <link rel="icon" href="data:," />
+    <style>
+      html, body {
+        margin: 0; padding: 0; overflow: hidden; height: 100%;
+        background: #3f7d32; touch-action: none;
+        -webkit-user-select: none; user-select: none;
+        -webkit-tap-highlight-color: transparent;
+        font-family: system-ui, -apple-system, sans-serif;
+      }
+      #game { display: block; width: 100vw; height: 100vh; touch-action: none; }
+      #topleft {
+        position: fixed; top: max(8px, env(safe-area-inset-top)); left: 10px;
+        display: flex; flex-direction: column; gap: 6px; z-index: 10;
+      }
+      #hud {
+        width: 130px; color: #fff;
+        background: rgba(0, 0, 0, 0.45); padding: 8px 10px; border-radius: 8px;
+        cursor: pointer; touch-action: none;
+      }
+      #hud-name {
+        display: flex; justify-content: space-between; align-items: baseline;
+        font-size: 14px; font-weight: 600; margin-bottom: 6px; letter-spacing: 0.02em;
+      }
+      #hud-level { font-size: 12px; font-weight: 400; color: #ffd75e; }
+      .bar {
+        position: relative; height: 14px; border-radius: 4px; overflow: hidden;
+        background: rgba(0, 0, 0, 0.55); margin-bottom: 5px;
+      }
+      .bar.xp { height: 10px; margin-bottom: 5px; }
+      .bar.hunger, .bar.thirst { height: 10px; margin-bottom: 5px; }
+      .bar.thirst { margin-bottom: 0; }
+      .bar.hunger .fill { background: #d98a2b; }
+      .bar.thirst .fill { background: #3a90d9; }
+      .bar .fill { height: 100%; transition: width 0.2s ease-out; }
+      .bar.hp .fill { background: #43b581; }
+      .bar.xp .fill { background: #e8b923; }
+      .bar.hunger { height: 8px; margin-bottom: 3px; }
+      .bar.hunger .fill { background: #e8703a; }
+      .bar.thirst { height: 8px; margin-bottom: 3px; }
+      .bar.thirst .fill { background: #3a9be8; }
+      .bar.stamina { height: 8px; margin-bottom: 5px; }
+      .bar.stamina .fill { background: #9be83a; }
+      #hud-wait {
+        display: block; width: 100%; margin: 2px 0 0; padding: 4px 0;
+        font-size: 12px; font-weight: 600; color: #fff;
+        background: rgba(255, 255, 255, 0.14); border: 1px solid rgba(255, 255, 255, 0.25);
+        border-radius: 6px; cursor: pointer; touch-action: manipulation;
+      }
+      #hud-wait:active { background: rgba(255, 255, 255, 0.28); }
+      .bar span {
+        position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+        font-size: 10px; line-height: 1; color: #fff; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);
+        pointer-events: none;
+      }
+      #tick-readout {
+        color: #fff; font-size: 12px; line-height: 1.4;
+        background: rgba(0, 0, 0, 0.45); padding: 4px 8px; border-radius: 6px;
+        pointer-events: none; letter-spacing: 0.02em; align-self: flex-end;
+        max-width: 190px; text-align: right;
+      }
+      #dpad {
+        position: fixed; left: max(14px, env(safe-area-inset-left)); bottom: max(16px, env(safe-area-inset-bottom));
+        display: grid; grid-template-columns: repeat(3, 58px); grid-template-rows: repeat(3, 58px);
+        gap: 4px; z-index: 10;
+      }
+      #dpad button {
+        background: rgba(255, 255, 255, 0.22); border: 2px solid rgba(255, 255, 255, 0.55);
+        border-radius: 12px; color: #fff; font-size: 22px; line-height: 1;
+        touch-action: none; padding: 0; cursor: pointer;
+        -webkit-touch-callout: none; -webkit-user-select: none; user-select: none;
+      }
+      #dpad button.held { background: rgba(255, 255, 255, 0.45); }
+      #dpad .spacer { visibility: hidden; }
+      #zoom {
+        display: flex; flex-direction: row; gap: 8px;
+      }
+      #zoom button {
+        width: 44px; height: 44px;
+        background: rgba(255, 255, 255, 0.22); border: 2px solid rgba(255, 255, 255, 0.55);
+        border-radius: 12px; color: #fff; font-size: 22px; line-height: 1;
+        touch-action: none; padding: 0; cursor: pointer;
+        -webkit-touch-callout: none; -webkit-user-select: none; user-select: none;
+      }
+      #zoom button:active { background: rgba(255, 255, 255, 0.45); }
+      #controls {
+        position: fixed; top: max(8px, env(safe-area-inset-top)); right: max(10px, env(safe-area-inset-right));
+        display: flex; flex-direction: column; align-items: flex-end; gap: 12px; z-index: 10;
+      }
+      #minimap {
+        width: 128px; height: 128px;
+        border: 2px solid rgba(255, 255, 255, 0.55); border-radius: 10px;
+        background: #2c5a24; touch-action: none;
+      }
+      #worldmap-btn {
+        width: 128px; padding: 7px 0;
+        background: rgba(255, 255, 255, 0.22); border: 2px solid rgba(255, 255, 255, 0.55);
+        border-radius: 10px; color: #fff; font-size: 13px; line-height: 1;
+        cursor: pointer; touch-action: none;
+        -webkit-touch-callout: none; -webkit-user-select: none; user-select: none;
+      }
+      #worldmap-btn:active { background: rgba(255, 255, 255, 0.45); }
+      #worldmap-canvas {
+        width: 100%; max-width: 320px; height: auto; align-self: center;
+        border: 2px solid rgba(255, 255, 255, 0.55); border-radius: 10px;
+        background: #000; touch-action: none;
+      }
+      #map-zoom-row { display: flex; gap: 8px; }
+      #map-zoom-row button { flex: 1; font-size: 20px; padding: 6px 0; }
+      #overlay {
+        position: fixed; inset: 0; z-index: 20;
+        background: rgba(0, 0, 0, 0.55);
+        display: flex; align-items: center; justify-content: center;
+      }
+      #overlay[hidden] { display: none; }
+      /* The night scene with Eve: a full-screen overlay over
+       * everything (above the menu overlay) showing the scene
+       * image, with a close button. Hidden until you spend the
+       * night with Eve. */
+      #eve-night-scene {
+        position: fixed; inset: 0; z-index: 60;
+        background: rgba(0, 0, 0, 0.88);
+        display: flex; align-items: center; justify-content: center;
+      }
+      #eve-night-scene[hidden] { display: none; }
+      #eve-night-scene img {
+        max-width: 94vw; max-height: 84vh; object-fit: contain;
+        border-radius: 10px;
+      }
+      #eve-night-close {
+        position: fixed; top: max(12px, env(safe-area-inset-top)); right: 12px;
+        z-index: 61; width: 44px; height: 44px; border-radius: 50%;
+        background: rgba(255, 255, 255, 0.18); border: 2px solid rgba(255, 255, 255, 0.6);
+        color: #fff; font-size: 22px; line-height: 1; cursor: pointer;
+      }
+      #eve-night-close:active { background: rgba(255, 255, 255, 0.4); }
+      /* Game over: full-screen, shown when you die. Your last
+       * run's stats, with Respawn or Main Menu. */
+      #game-over {
+        position: fixed; inset: 0; z-index: 70;
+        background: rgba(0, 0, 0, 0.92);
+        display: flex; align-items: center; justify-content: center;
+      }
+      #game-over[hidden] { display: none; }
+      .gameover-panel {
+        width: min(92vw, 340px); text-align: center;
+        background: rgba(40, 10, 10, 0.96);
+        border: 2px solid #a33; border-radius: 12px;
+        padding: 24px 18px; color: #f5e6e6;
+      }
+      .gameover-panel h1 { margin: 0 0 4px; font-size: 30px; letter-spacing: 2px; color: #ff6b6b; }
+      .gameover-panel .gameover-cause { margin: 0 0 14px; font-size: 14px; color: #d8a0a0; }
+      .gameover-panel #gameover-stats { font-size: 15px; line-height: 1.7; margin-bottom: 18px; }
+      .gameover-panel #gameover-stats b { color: #ffd76a; }
+      .gameover-panel .gameover-btns { display: flex; gap: 10px; justify-content: center; }
+      .gameover-panel .gameover-btns button {
+        flex: 1; padding: 12px 8px; font-size: 16px; border-radius: 8px;
+        border: 1px solid #888; background: #2a4a2e; color: #fff; cursor: pointer;
+      }
+      .gameover-panel .gameover-btns button#gameover-menu { background: #4a2a2a; }
+      .panel {
+        background: rgba(18, 46, 20, 0.96);
+        border: 2px solid rgba(255, 255, 255, 0.4); border-radius: 14px;
+        padding: 20px; min-width: 240px; max-width: 86vw;
+        display: flex; flex-direction: column; gap: 10px;
+        /* A tall panel (the Give bag grid with a full bag) must
+         * fit the screen and scroll to its bottom — without a
+         * max-height it grows past the viewport and the Cancel /
+         * Close button drops below the screen, unreachable. */
+        max-height: 88vh; max-height: 88dvh;
+        overflow-y: auto;
+        touch-action: pan-y;
+        -webkit-overflow-scrolling: touch;
+      }
+      .panel[hidden] { display: none; }
+      .panel h1 {
+        margin: 0 0 6px; color: #fff; font-size: 18px; letter-spacing: 0.12em;
+        text-align: center; font-weight: 600;
+      }
+      .panel button {
+        background: rgba(255, 255, 255, 0.16); border: 2px solid rgba(255, 255, 255, 0.45);
+        border-radius: 10px; color: #fff; font-size: 16px; padding: 12px 16px;
+        cursor: pointer; text-align: center;
+        -webkit-touch-callout: none; -webkit-user-select: none; user-select: none;
+      }
+      .panel button:active { background: rgba(255, 255, 255, 0.35); }
+      #menu-head { display: flex; justify-content: space-between; align-items: flex-start; }
+      #menu-head h1 { margin: 0; }
+      #menu-version { text-align: right; color: #fff; font-size: 11px; line-height: 1.4; max-width: 55%; }
+      #menu-version-num { display: block; font-weight: bold; font-size: 12px; }
+      #menu-version-note { display: block; opacity: 0.85; }
+      .item-icon { width: 20px; height: 20px; image-rendering: pixelated; vertical-align: middle; object-fit: contain; }
+      .hand-icon .item-icon { width: 28px; height: 28px; }
+      #menu-tabs { display: flex; gap: 4px; flex-wrap: wrap; }
+      #menu-tabs button {
+        flex: 1; font-size: 12px; padding: 8px 2px;
+      }
+      #menu-tabs button.active {
+        background: rgba(255, 255, 255, 0.35); border-color: #fff;
+      }
+      #menu-tab-content { min-height: 120px; max-height: 46vh; overflow-y: auto; }
+      #menu-tab-content > div[hidden] { display: none; }
+      .tab-row {
+        display: flex; justify-content: space-between; align-items: center; gap: 8px;
+        color: #fff; font-size: 15px; padding: 7px 2px;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+      }
+      .tab-row:last-child { border-bottom: none; }
+      .tab-row .muted { color: rgba(255, 255, 255, 0.55); font-size: 13px; }
+      .tab-note {
+        color: rgba(255, 255, 255, 0.6); font-size: 13px; text-align: center;
+        padding: 12px 4px; line-height: 1.5;
+      }
+      .skill-right { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+      .mini-bar {
+        width: 80px; height: 8px; border-radius: 4px;
+        background: rgba(0, 0, 0, 0.55); overflow: hidden;
+      }
+      .mini-bar .fill { display: block; height: 100%; background: #e8b923; }
+      .opt-row {
+        display: flex; align-items: center; justify-content: space-between; gap: 10px;
+        color: #fff; font-size: 16px;
+      }
+      .opt-row input {
+        flex: 1; min-width: 0;
+        background: rgba(0, 0, 0, 0.4); border: 2px solid rgba(255, 255, 255, 0.45);
+        border-radius: 8px; color: #fff; font-size: 16px; padding: 8px 10px;
+        text-align: right;
+      }
+      /* Logbook entries: a person's row + what they told you. */
+      .log-entry { margin-bottom: 6px; }
+      .log-detail {
+        color: rgba(255, 255, 255, 0.7); font-size: 13px; line-height: 1.5;
+        padding: 6px 2px 10px;
+      }
+      .panel button:disabled { opacity: 0.4; }
+      /* Dev tools: the time-control row — five small buttons side
+       * by side, the active speed highlighted. */
+      .dev-time-row { display: flex; gap: 6px; margin: 8px 0; }
+      .dev-time-row button { flex: 1; padding: 10px 0; font-size: 15px; }
+      .dev-time-row button.active { background: rgba(255, 215, 94, 0.9); color: #222; border-color: #ffd75e; }
+      /* Start menu + character creator: full-screen title screens
+       * shown until the game boots (body.playing hides them). */
+      #start-menu, #creator {
+        position: fixed; inset: 0; z-index: 30;
+        background: #1d3a17;
+        display: flex; align-items: center; justify-content: center;
+      }
+      #start-menu[hidden], #creator[hidden] { display: none; }
+      body.playing #start-menu, body.playing #creator { display: none; }
+      /* Hand slots beside the D-pad: two grid squares (left hand,
+       * right hand), like a hotbar with two slots. An empty slot
+       * shows its L / R label; a filled one shows the item's icon
+       * and count. Tap a filled slot to put it back in the bag. */
+      #hands {
+        position: fixed; left: 204px; bottom: max(16px, env(safe-area-inset-bottom));
+        display: flex; gap: 8px; z-index: 25; touch-action: none;
+      }
+      .hand-slot {
+        position: relative; width: 58px; height: 58px;
+        background: rgba(0, 0, 0, 0.35); border: 2px solid rgba(255, 255, 255, 0.55);
+        border-radius: 12px; color: #fff; cursor: pointer;
+        touch-action: none; padding: 0;
+        -webkit-touch-callout: none; -webkit-user-select: none; user-select: none;
+      }
+      .hand-slot.filled { background: rgba(255, 255, 255, 0.22); }
+      .hand-slot.drag-over { border-color: #ffd75e; background: rgba(255, 215, 94, 0.35); }
+      .hand-slot.selected { border-color: #ffd23a; background: rgba(255, 210, 58, 0.30); box-shadow: 0 0 0 2px #ffd23a; }
+      .hand-slot .hand-label {
+        position: absolute; top: 2px; left: 5px; font-size: 11px; font-weight: 700;
+        color: rgba(255, 255, 255, 0.75);
+      }
+      .hand-slot .hand-icon {
+        position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+        font-size: 26px; line-height: 1;
+      }
+      .hand-slot .hand-count {
+        position: absolute; bottom: 2px; right: 5px; font-size: 12px; font-weight: 700;
+        color: #ffd75e; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);
+      }
+      /* The Pickup button: it pops up when you are near the golden
+       * apple. It sits well above the D-pad and the hand slots
+       * (bottom 180px) so it never covers them. */
+      #apple-pickup {
+        position: fixed; left: 50%; bottom: 180px; transform: translateX(-50%);
+        z-index: 25; padding: 10px 18px; border-radius: 10px;
+        background: rgba(0, 0, 0, 0.75); color: #ffd75e;
+        border: 2px solid rgba(255, 215, 94, 0.8); font-size: 16px; font-weight: 700;
+        cursor: pointer; touch-action: manipulation;
+      }
+      #apple-pickup[hidden] { display: none; }
+      /* The Talk button: it pops up when you are next to Eve, so
+       * her dialogue opens with one tap even if tapping her sprite
+       * misses. It sits above the Pickup button. */
+      #eve-talk {
+        position: fixed; left: 50%; bottom: 235px; transform: translateX(-50%);
+        z-index: 25; padding: 10px 18px; border-radius: 10px;
+        background: rgba(0, 0, 0, 0.75); color: #f2a0b0;
+        border: 2px solid rgba(242, 160, 176, 0.8); font-size: 16px; font-weight: 700;
+        cursor: pointer; touch-action: manipulation;
+      }
+      #eve-talk[hidden] { display: none; }
+      /* Bag equip buttons: small Left / Right buttons on an item row. */
+      .bag-equip { display: flex; gap: 6px; }
+      .bag-equip button {
+        background: rgba(255, 255, 255, 0.18); border: 1px solid rgba(255, 255, 255, 0.45);
+        border-radius: 6px; color: #fff; font-size: 13px; padding: 3px 8px; cursor: pointer;
+      }
+      /* The drag ghost: the item name follows your finger while you
+       * drag a bag row to a hand slot. */
+      .drag-ghost {
+        position: fixed; z-index: 40; pointer-events: none;
+        background: rgba(0, 0, 0, 0.8); color: #ffd75e;
+        font-size: 13px; font-weight: 600; padding: 6px 10px; border-radius: 6px;
+        border: 1px solid rgba(255, 215, 94, 0.6); white-space: nowrap;
+      }
+      /* Bag rows are draggable (press the name, drag to a hand). */
+      .tab-row[data-drag-item] { cursor: grab; touch-action: none; }
+      .tab-row[data-drag-item]:active { cursor: grabbing; }
+      /* The bag is a grid of slots (like a hotbar inventory). Each
+       * slot holds one stack; empty slots are blank but still drop
+       * targets when you drag a hand item back into the bag. */
+      .bag-grid {
+        display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px;
+        padding: 4px 0;
+      }
+      .bag-slot {
+        position: relative; aspect-ratio: 1;
+        background: rgba(0, 0, 0, 0.35); border: 2px solid rgba(255, 255, 255, 0.35);
+        border-radius: 10px; display: flex; align-items: center; justify-content: center;
+        cursor: grab; touch-action: none;
+        -webkit-touch-callout: none; -webkit-user-select: none; user-select: none;
+      }
+      .bag-slot:active { cursor: grabbing; }
+      .bag-slot.empty { background: rgba(0, 0, 0, 0.18); border-color: rgba(255, 255, 255, 0.18); cursor: default; }
+      .bag-slot .item-icon { width: 30px; height: 30px; }
+      .bag-slot .bag-count {
+        position: absolute; bottom: 2px; right: 5px; font-size: 12px; font-weight: 700;
+        color: #ffd75e; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);
+      }
+      .bag-slot.selected { border-color: #ffd23a; background: rgba(255, 210, 58, 0.30); box-shadow: 0 0 0 2px #ffd23a; }
+      .bag-grid.drag-over { outline: 2px solid #ffd75e; outline-offset: 2px; border-radius: 10px; }
+      .bag-action {
+        display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+        color: #fff; font-size: 14px; padding: 8px 2px 2px;
+      }
+      .bag-action button {
+        background: rgba(255, 255, 255, 0.18); border: 1px solid rgba(255, 255, 255, 0.45);
+        border-radius: 6px; color: #fff; font-size: 13px; padding: 4px 10px; cursor: pointer;
+      }
+      /* The drag ghost: the item name follows your finger while you
+       * drag a bag row to a hand slot. Bag rows are draggable
+       * (press the name, drag to a hand). */
+      .drag-ghost {
+        position: fixed; z-index: 40; pointer-events: none;
+        background: rgba(0, 0, 0, 0.8); color: #ffd75e;
+        font-size: 13px; font-weight: 600; padding: 6px 10px; border-radius: 6px;
+        border: 1px solid rgba(255, 215, 94, 0.6); white-space: nowrap;
+      }
+      .tab-row[data-drag-item] { cursor: grab; touch-action: none; }
+      .tab-row[data-drag-item]:active { cursor: grabbing; }
+      /* Eve's dialogue: her name on the left, your favor with her
+       * in the top-right corner (a heart badge), then what she says.
+       * The favor bar below the greeting shows the same number. */
+      .eve-head {
+        display: flex; justify-content: space-between; align-items: baseline; gap: 10px;
+      }
+      .eve-head h1 { margin: 0; }
+      .eve-favor-badge {
+        color: #ff8a7a; font-size: 15px; font-weight: 700; white-space: nowrap;
+        text-shadow: 0 1px 2px rgba(0, 0, 0, 0.6);
+      }
+      .eve-text {
+        color: #fff; font-size: 15px; line-height: 1.5; padding: 4px 2px;
+      }
+      .eve-favor {
+        display: flex; align-items: center; gap: 10px;
+        color: #fff; font-size: 14px; padding: 4px 2px;
+      }
+      .eve-favor .mini-bar { flex: 1; width: auto; }
+      /* Ailments read red; the Body tab's hunger/thirst fills reuse
+       * the HUD colours. */
+      .warn { color: #ff8a7a; font-weight: 600; }
+      .mini-bar .fill.hunger-fill { background: #d98a2b; }
+      .mini-bar .fill.thirst-fill { background: #3a90d9; }
+      .mini-bar .fill.energy-fill { background: #4caf50; }
+      .npc-needs { margin: 8px 0; display: flex; flex-direction: column; gap: 4px; }
+      .npc-need { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+      .npc-need span:first-child { width: 48px; flex: none; }
+      .npc-need .mini-bar { flex: 1; width: auto; }
+      .npc-needs-text { font-size: 12px; color: #666; font-style: italic; }
+      /* The low hunger/thirst warning under the HUD bars — red,
+       * pulsing, only while you are actually low. */
+      #hud-warn {
+        color: #ff8a7a; font-size: 12px; font-weight: 700;
+        padding-top: 4px; animation: hudWarnPulse 1s infinite;
+      }
+      #hud-warn[hidden] { display: none; }
+      @keyframes hudWarnPulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
+      /* A toast: one short in-game message (a warning, a thank-you)
+       * that appears under the HUD and fades after a few seconds. */
+      #toast {
+        position: fixed; top: 118px; left: 10px; max-width: 240px;
+        background: rgba(0, 0, 0, 0.75); color: #fff;
+        border: 1px solid rgba(255, 255, 255, 0.35); border-radius: 8px;
+        padding: 8px 10px; font-size: 13px; line-height: 1.4; z-index: 30;
+      }
+      #toast[hidden] { display: none; }
+      #toast.warn { border-color: #ff8a7a; color: #ffb3a7; }
+      body:not(.playing) #topleft,
+      body:not(.playing) #controls,
+      body:not(.playing) #dpad,
+      body:not(.playing) #hands { display: none; }
+      .start-panel h1 { font-size: 30px; }
+      /* The Simulation view: a full-screen night sky over the world
+       * map, parchment scoreboard panels like the video's HUD, and
+       * the chronicle — the story the world writes itself. */
+      #sim-view {
+        position: fixed; inset: 0; z-index: 30;
+        background: #0a0e1a; color: #fff;
+        overflow-y: auto; -webkit-overflow-scrolling: touch;
+      }
+      #sim-view[hidden] { display: none; }
+      .sim-wrap {
+        max-width: 420px; margin: 0 auto; padding: 18px 14px 40px;
+        display: flex; flex-direction: column; gap: 10px;
+      }
+      .sim-wrap h1 { margin: 0; text-align: center; font-size: 26px; letter-spacing: 0.14em; }
+      .sim-sub { color: rgba(255, 255, 255, 0.7); font-size: 13px; text-align: center; line-height: 1.5; }
+      .sim-hud { display: flex; gap: 8px; }
+      .sim-parchment {
+        flex: 1; background: #f3e5c0; color: #1d1d1d;
+        border: 3px solid #6b4a2b; border-radius: 8px;
+        padding: 8px 10px; font-weight: 700; font-size: 15px;
+        display: flex; flex-direction: column; gap: 2px;
+      }
+      .sim-burn { color: #b3261e; font-size: 12px; }
+      .sim-year-box { flex: 0 0 auto; flex-direction: row; align-items: center; gap: 8px; }
+      .sim-dial {
+        width: 34px; height: 34px; flex: none;
+        border: 2px solid #6b4a2b; border-radius: 50%; position: relative;
+      }
+      .sim-dial-hand {
+        position: absolute; left: 50%; top: 50%; width: 2px; height: 14px;
+        margin-left: -1px; background: #b3261e; transform-origin: 50% 0;
+      }
+      #sim-map,
+      #sim-canvas {
+        width: 100%; height: auto;
+        border: 2px solid rgba(255, 255, 255, 0.4); border-radius: 10px;
+        background: #0a0e1a;
+      }
+      #sim-canvas.burning { box-shadow: 0 0 24px rgba(255, 122, 26, 0.9); }
+      .sim-view-row { display: flex; gap: 8px; }
+      .sim-view-row button { flex: 1; padding: 10px 8px; font-size: 14px; }
+      .sim-event {
+        background: #f3e5c0; color: #1d1d1d;
+        border: 3px solid #6b4a2b; border-radius: 8px;
+        padding: 9px 11px; text-align: left;
+      }
+      .sim-event b { display: block; font-size: 14px; letter-spacing: 0.08em; }
+      .sim-event span { font-size: 13px; line-height: 1.45; }
+      .sim-sec-title { color: #ffd75e; font-size: 13px; font-weight: 700; letter-spacing: 0.12em; margin-top: 4px; }
+      #sim-discoveries {
+        background: rgba(0, 0, 0, 0.35);
+        border: 1px solid rgba(255, 215, 94, 0.45); border-radius: 10px;
+        padding: 10px 12px; max-height: 24vh; overflow-y: auto;
+      }
+      .sim-discovery { font-size: 14px; line-height: 1.55; padding: 6px 0; border-bottom: 1px solid rgba(255, 255, 255, 0.1); }
+      .sim-discovery b { color: #ffd75e; }
+      .sim-note { color: rgba(255, 255, 255, 0.75); font-size: 13px; text-align: center; }
+      #sim-log {
+        background: rgba(0, 0, 0, 0.35);
+        border: 1px solid rgba(255, 255, 255, 0.25); border-radius: 10px;
+        padding: 10px 12px; max-height: 38vh; overflow-y: auto;
+      }
+      .sim-entry { font-size: 14px; line-height: 1.55; padding: 6px 0; border-bottom: 1px solid rgba(255, 255, 255, 0.1); }
+      .sim-entry b { color: #ffd75e; }
+      .sim-btns { display: flex; gap: 10px; }
+      .sim-btns button { flex: 1; }
+      #sim-view button {
+        background: rgba(255, 255, 255, 0.16); border: 2px solid rgba(255, 255, 255, 0.45);
+        border-radius: 10px; color: #fff; font-size: 16px; padding: 12px 16px;
+        cursor: pointer; text-align: center;
+      }
+      #sim-view button:active { background: rgba(255, 255, 255, 0.35); }
+      #sim-view button.active { background: rgba(255, 215, 94, 0.9); color: #222; border-color: #ffd75e; }
+      .start-sub {
+        color: rgba(255, 255, 255, 0.7); font-size: 14px; text-align: center;
+        line-height: 1.5; margin-bottom: 6px;
+      }
+      .creator-panel { max-height: 92vh; overflow-y: auto; }
+      .stat-row {
+        display: flex; justify-content: space-between; align-items: center; gap: 8px;
+        color: #fff; font-size: 15px; padding: 6px 2px;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+      }
+      .stat-row > span:first-child { flex: 1; }
+      .stat-row .stat-val { min-width: 26px; text-align: center; font-weight: 600; }
+      .stat-row button {
+        width: 38px; height: 38px; font-size: 20px; padding: 0; flex: none;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="game"></canvas>
+    <div id="topleft">
+      <div id="hud">
+        <div id="hud-name"><span id="hud-name-text">Adventurer</span><span id="hud-level">Lv 1</span><span id="hud-gold">🪙 0g</span></div>
+        <div class="bar hp"><div class="fill" id="hp-fill" style="width: 100%"></div><span id="hp-text">100/100</span></div>
+        <div class="bar xp"><div class="fill" id="xp-fill" style="width: 0%"></div><span id="xp-text">0/100 XP</span></div>
+        <div class="bar hunger"><div class="fill" id="hunger-fill" style="width: 100%"></div><span id="hunger-text">🍖 100</span></div>
+        <div class="bar thirst"><div class="fill" id="thirst-fill" style="width: 100%"></div><span id="thirst-text">💧 100</span></div>
+        <div class="bar stamina"><div class="fill" id="stamina-fill" style="width: 100%"></div><span id="stamina-text">⚡ 100</span></div>
+        <button id="hud-wait">⏳ Wait 1h</button>
+        <div id="hud-warn" hidden>⚠️ Hungry!</div>
+      </div>
+      <div id="toast" hidden></div>
+    </div>
+    <div id="controls">
+      <div id="tick-readout">HOLLOWVALE · tile (32, 32)</div>
+      <canvas id="minimap" width="128" height="128"></canvas>
+      <button id="worldmap-btn">World Map</button>
+      <div id="zoom">
+        <button data-zoom="in" aria-label="Zoom in">+</button>
+        <button data-zoom="out" aria-label="Zoom out">−</button>
+      </div>
+    </div>
+    <div id="overlay" hidden>
+      <div id="menu-panel" class="panel">
+        <div id="menu-head">
+          <h1>HOLLOWVALE</h1>
+          <div id="menu-version"><span id="menu-version-num"></span><span id="menu-version-note"></span></div>
+        </div>
+        <div id="menu-tabs">
+          <button data-tab="bag" class="active">Bag</button>
+          <button data-tab="equipment">Equipment</button>
+          <button data-tab="skills">Skills</button>
+          <button data-tab="stats">Stats</button>
+          <button data-tab="body">Body</button>
+          <button data-tab="logbook">Logbook</button>
+          <button data-tab="crafting">Crafting</button>
+          <button data-tab="shop">Shop</button>
+          <button data-tab="options">Options</button>
+        </div>
+        <div id="menu-tab-content">
+          <div data-content="bag"></div>
+          <div data-content="equipment" hidden></div>
+          <div data-content="skills" hidden></div>
+          <div data-content="stats" hidden></div>
+          <div data-content="body" hidden></div>
+          <div data-content="logbook" hidden></div>
+          <div data-content="crafting" hidden></div>
+          <div data-content="shop" hidden></div>
+          <div data-content="options" hidden>
+            <label class="opt-row">Name <input id="opt-name" type="text" value="Adventurer" maxlength="16" /></label>
+            <button id="opt-speed">Movement: Run (2/tick)</button>
+            <button id="opt-minimap">Minimap: On</button>
+            <button id="opt-readout">Tick readout: On</button>
+            <button id="opt-save">Save Game</button>
+            <button id="opt-devtools">Dev Tools</button>
+            <div class="tab-note" id="save-status" hidden></div>
+          </div>
+        </div>
+        <button id="menu-resume">Resume</button>
+      </div>
+      <div id="devtools-panel" class="panel" hidden>
+        <h1>DEV TOOLS</h1>
+        <div class="tab-note">Time control — how fast the world runs. Pause freezes everything.</div>
+        <div class="dev-time-row">
+          <button id="dev-time-1" data-timescale="1">1x</button>
+          <button id="dev-time-5" data-timescale="5">5x</button>
+          <button id="dev-time-100" data-timescale="100">100x</button>
+          <button id="dev-time-1000" data-timescale="1000">1000x</button>
+          <button id="dev-time-pause" data-timescale="0">Pause</button>
+        </div>
+        <div class="tab-note" id="dev-time-status"></div>
+        <div class="tab-note">Era skip — jump years ahead. Settlements grow, rise in tier, split off new towns, and roads join them. A thousand years is abstract: the population, houses and roads are real, the individual townsfolk are not simulated one by one.</div>
+        <div class="dev-time-row">
+          <button id="dev-skip-10" data-skip-years="10">Skip 10 years</button>
+          <button id="dev-skip-100" data-skip-years="100">Skip 100 years</button>
+          <button id="dev-skip-1000" data-skip-years="1000">Skip 1000 years</button>
+        </div>
+        <div class="tab-note" id="dev-skip-status"></div>
+        <button id="devtools-close">Close</button>
+      </div>
+      <div id="worldmap-panel" class="panel" hidden>
+        <h1>WORLD MAP</h1>
+        <canvas id="worldmap-canvas" width="320" height="320"></canvas>
+        <div class="tab-note" id="worldmap-note"></div>
+        <div id="map-zoom-row">
+          <button id="map-zoom-out" aria-label="Zoom out">−</button>
+          <button id="map-zoom-in" aria-label="Zoom in">+</button>
+        </div>
+        <button id="worldmap-close">Close</button>
+      </div>
+      <div id="eve-panel" class="panel" hidden>
+        <div class="eve-head"><h1 id="eve-name">Eve · Companion</h1><span class="eve-favor-badge" id="eve-favor-badge">♥ 5/10</span></div>
+        <div class="eve-text" id="eve-greeting"></div>
+        <div class="eve-favor"><span id="eve-favor-text">Favor 5/10</span><span class="mini-bar"><span class="fill" id="eve-favor-fill" style="width: 50%"></span></span></div>
+        <div class="npc-needs">
+          <div class="npc-need"><span>Hunger</span><span class="mini-bar"><span class="fill hunger-fill" id="eve-hunger-fill" style="width: 100%"></span></span></div>
+          <div class="npc-need"><span>Thirst</span><span class="mini-bar"><span class="fill thirst-fill" id="eve-thirst-fill" style="width: 100%"></span></span></div>
+          <div class="npc-need"><span>Energy</span><span class="mini-bar"><span class="fill energy-fill" id="eve-energy-fill" style="width: 100%"></span></span></div>
+          <div class="npc-needs-text" id="eve-needs-text">Content.</div>
+          <div class="npc-needs-text" id="eve-food-text">Food: none.</div>
+        </div>
+        <button id="eve-give-item">Give an item 🎁</button>
+        <div class="npc-needs-text" id="eve-quest-text">No quest yet.</div>
+        <button id="eve-quest-take">Ask Eve for a quest 📜</button>
+        <button id="eve-quest-complete" hidden>Turn in quest ✅</button>
+        <button id="eve-berry" hidden>Give a berry 🫐</button>
+        <button id="eve-give" hidden>Give the golden apple 🍎</button>
+        <button id="eve-night" hidden>Spend the night together 💕</button>
+        <div class="npc-needs-text" id="eve-work-text">No work assigned.</div>
+        <button id="eve-work-wood">Assign work: Chop wood 🪓</button>
+        <button id="eve-work-berries">Assign work: Gather berries 🫐</button>
+        <button id="eve-work-stone">Assign work: Mine stone ⛏️</button>
+        <button id="eve-work-stop" hidden>Stop working</button>
+        <div class="npc-needs-text" id="eve-tool-text">She holds no tool.</div>
+        <div class="npc-needs-text" id="eve-carried-text">Carrying nothing.</div>
+        <button id="eve-give-axe" hidden>Give a Wood Axe 🪓</button>
+        <button id="eve-give-pickaxe" hidden>Give a Wood Pickaxe ⛏️</button>
+        <button id="eve-give-scythe" hidden>Give a Scythe 🌾</button>
+        <button id="eve-give-hoe" hidden>Give a Stone Hoe 🪏</button>
+        <button id="eve-take-tool" hidden>Take back her tool</button>
+        <button id="eve-close">Close</button>
+      </div>
+      <div id="kid-panel" class="panel" hidden>
+        <div class="eve-head"><h1 id="kid-name">Rowan · Child</h1></div>
+        <div class="eve-text" id="kid-greeting"></div>
+        <div class="npc-needs">
+          <div class="npc-need"><span>Hunger</span><span class="mini-bar"><span class="fill hunger-fill" id="kid-hunger-fill" style="width: 100%"></span></span></div>
+          <div class="npc-need"><span>Thirst</span><span class="mini-bar"><span class="fill thirst-fill" id="kid-thirst-fill" style="width: 100%"></span></span></div>
+          <div class="npc-need"><span>Energy</span><span class="mini-bar"><span class="fill energy-fill" id="kid-energy-fill" style="width: 100%"></span></span></div>
+          <div class="npc-needs-text" id="kid-needs-text">Content.</div>
+          <div class="npc-needs-text" id="kid-food-text">Food: none.</div>
+          <div class="npc-needs-text" id="kid-growth-text">Growth: Child — 0% to Teen.</div>
+          <div class="npc-needs-text" id="kid-partner-text" hidden></div>
+        </div>
+        <button id="kid-give-item">Give an item 🎁</button>
+        <button id="kid-berry" hidden>Give a berry 🫐</button>
+        <div class="npc-needs-text" id="kid-work-text">No work assigned.</div>
+        <button id="kid-work-wood">Assign work: Chop wood 🪓</button>
+        <button id="kid-work-berries">Assign work: Gather berries 🫐</button>
+        <button id="kid-work-stone">Assign work: Mine stone ⛏️</button>
+        <button id="kid-work-stop" hidden>Stop working</button>
+        <div class="npc-needs-text" id="kid-tool-text">They hold no tool.</div>
+        <div class="npc-needs-text" id="kid-carried-text">Carrying nothing.</div>
+        <button id="kid-give-axe" hidden>Give a Wood Axe 🪓</button>
+        <button id="kid-give-pickaxe" hidden>Give a Wood Pickaxe ⛏️</button>
+        <button id="kid-give-scythe" hidden>Give a Scythe 🌾</button>
+        <button id="kid-give-hoe" hidden>Give a Stone Hoe 🪏</button>
+        <button id="kid-take-tool" hidden>Take back their tool</button>
+        <button id="kid-close">Close</button>
+      </div>
+      <div id="chest-panel" class="panel" hidden>
+        <div class="eve-head"><h1 id="chest-title">Chest</h1></div>
+        <div class="eve-text" id="chest-note">What is stored here.</div>
+        <div id="chest-contents"></div>
+        <div class="tab-note">Your bag — tap Store to put a stack in the chest.</div>
+        <div id="chest-bag"></div>
+        <button id="chest-close">Close</button>
+      </div>
+      <div id="give-panel" class="panel" hidden>
+        <div class="eve-head"><h1 id="give-title">Give to Eve</h1></div>
+        <div class="eve-text" id="give-note">Pick something from your bag or a hand, then confirm.</div>
+        <div class="npc-needs-text" id="give-hands-text"></div>
+        <div id="give-bag"></div>
+        <div class="bag-action"><span id="give-selected-text">Nothing selected.</span><button id="give-confirm" disabled>Give 🎁</button><button id="give-cancel">Cancel</button></div>
+      </div>
+    </div>
+    <div id="dpad">
+      <span class="spacer"></span><button data-dir="up" aria-label="Up">▲</button><span class="spacer"></span>
+      <button data-dir="left" aria-label="Left">◀</button><span class="spacer"></span><button data-dir="right" aria-label="Right">▶</button>
+      <span class="spacer"></span><button data-dir="down" aria-label="Down">▼</button><span class="spacer"></span>
+    </div>
+    <div id="hands">
+      <button class="hand-slot" id="hand-left" aria-label="left hand: empty"><span class="hand-label">L</span><span class="hand-icon"></span><span class="hand-count"></span></button>
+      <button class="hand-slot" id="hand-right" aria-label="right hand: empty"><span class="hand-label">R</span><span class="hand-icon"></span><span class="hand-count"></span></button>
+    </div>
+    <button id="apple-pickup" hidden>Pickup 🍎</button>
+    <button id="eve-talk" hidden>Talk 💬</button>
+    <div id="sim-view" hidden>
+      <div class="sim-wrap">
+        <h1>THE LONG RUN</h1>
+        <div class="sim-sub">100 people. One world. Thousands of years. Nobody at the controls.</div>
+        <div class="sim-hud">
+          <div class="sim-parchment"><span id="sim-people">100 PEOPLE</span><span id="sim-burning" class="sim-burn">NEXT BURNING: YEAR 23</span></div>
+          <div class="sim-parchment sim-year-box"><span id="sim-year">YEAR 0</span><div class="sim-dial"><div id="sim-dial-hand" class="sim-dial-hand"></div></div></div>
+        </div>
+        <canvas id="sim-canvas" width="360" height="240"></canvas>
+        <div class="sim-view-row">
+          <button id="sim-view-ground" class="active">🏕️ Ground</button>
+          <button id="sim-view-map">🗺️ Map</button>
+          <button id="sim-view-globe">🌍 Globe</button>
+        </div>
+        <div class="sim-event" id="sim-event"><b id="sim-event-title">YEAR 0</b><span id="sim-event-sub">One hundred settlers come ashore on an empty continent.</span></div>
+        <div class="sim-note" id="sim-dead">0 DEAD</div>
+        <div class="sim-note" id="sim-techs">Knowledge: Copper tools · Iron working</div>
+        <div class="dev-time-row sim-speed-row">
+          <button id="sim-pause">⏸ Pause</button>
+          <button id="sim-1x" class="active">1x</button>
+          <button id="sim-10x">10x</button>
+          <button id="sim-100x">100x</button>
+        </div>
+        <div class="sim-sec-title">✨ DISCOVERIES</div>
+        <div id="sim-discoveries"></div>
+        <div class="sim-sec-title">📜 CHRONICLE</div>
+        <div id="sim-log"></div>
+        <div class="sim-btns">
+          <button id="sim-new">🌍 New World</button>
+          <button id="sim-close">Back to Menu</button>
+        </div>
+      </div>
+    </div>
+    <div id="start-menu">
+      <div class="panel start-panel">
+        <h1>HOLLOWVALE</h1>
+        <div class="start-sub">A tiny world, one tick at a time.<br>Every new game grows a different landscape.</div>
+        <button id="start-new">New Game</button>
+        <button id="start-continue" disabled>Continue</button>
+        <button id="start-sim">Watch the Simulation 🔥</button>
+        <div class="start-sub">100 people. One world. Thousands of years.<br>Nobody at the controls — you just watch.</div>
+      </div>
+    </div>
+    <div id="creator" hidden>
+      <div class="panel creator-panel">
+        <h1>CREATE YOUR CHARACTER</h1>
+        <label class="opt-row">Name <input id="creator-name" type="text" placeholder="Adventurer" maxlength="16" /></label>
+        <div class="tab-note" id="creator-points">Points left: 15</div>
+        <div id="creator-stats">
+          <div class="stat-row" data-stat="str"><span>Strength</span><button data-dec aria-label="Less Strength">−</button><span class="stat-val">0</span><button data-inc aria-label="More Strength">+</button></div>
+          <div class="stat-row" data-stat="dex"><span>Dexterity</span><button data-dec aria-label="Less Dexterity">−</button><span class="stat-val">0</span><button data-inc aria-label="More Dexterity">+</button></div>
+          <div class="stat-row" data-stat="con"><span>Constitution</span><button data-dec aria-label="Less Constitution">−</button><span class="stat-val">0</span><button data-inc aria-label="More Constitution">+</button></div>
+          <div class="stat-row" data-stat="int"><span>Intelligence</span><button data-dec aria-label="Less Intelligence">−</button><span class="stat-val">0</span><button data-inc aria-label="More Intelligence">+</button></div>
+          <div class="stat-row" data-stat="wis"><span>Wisdom</span><button data-dec aria-label="Less Wisdom">−</button><span class="stat-val">0</span><button data-inc aria-label="More Wisdom">+</button></div>
+          <div class="stat-row" data-stat="luck"><span>Luck</span><button data-dec aria-label="Less Luck">−</button><span class="stat-val">0</span><button data-inc aria-label="More Luck">+</button></div>
+        </div>
+        <label class="opt-row">World seed <input id="creator-seed" type="number" inputmode="numeric" /></label>
+        <button id="creator-reroll">🎲 Random seed</button>
+        <button id="creator-begin">Begin</button>
+        <button id="creator-back">Back</button>
+      </div>
+    </div>
+    <div id="eve-night-scene" hidden>
+      <img src="assets/eve/eve-night.jpg" alt="A night with Eve" />
+      <button id="eve-night-close" aria-label="Close">✕</button>
+    </div>
+    <div id="game-over" hidden>
+      <div class="panel gameover-panel">
+        <h1>GAME OVER</h1>
+        <div class="gameover-cause" id="gameover-cause">You died.</div>
+        <div id="gameover-stats"></div>
+        <div class="gameover-btns">
+          <button id="gameover-respawn">Respawn</button>
+          <button id="gameover-menu">Main Menu</button>
+        </div>
+      </div>
+    </div>
+    <script type="module" src="/src/hollowvale/main.ts"></script>
+  </body>
+</html>
