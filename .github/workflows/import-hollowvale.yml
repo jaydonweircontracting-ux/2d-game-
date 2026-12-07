@@ -12,8 +12,8 @@ permissions:
   contents: write
 
 concurrency:
-  group: hollowvale-source-merge
-  cancel-in-progress: true
+  group: long-run-pages-deploy
+  cancel-in-progress: false
 
 jobs:
   merge-build-deploy:
