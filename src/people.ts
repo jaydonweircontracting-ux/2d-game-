@@ -11,8 +11,8 @@
 // path (Hollowvale's findPath, 4-directional). What is
 // different here:
 //
-//   * Steps run on GAME time, not every frame: one tile per 2
-//     game-minutes, so the clock speed (1x/6x/24x/paused) drives
+//   * Steps run on GAME time, not every frame: one tile per game
+//     minute, so the clock speed (1x/6x/24x/paused) drives
 //     the people, and a paused clock pauses them.
 //   * Trees are real sim plants: chopping calls sim.harvestAt,
 //     which removes the plant — the sim regrows the forest, so
@@ -535,7 +535,7 @@ const TRAIL_DECAY = 0.95;
 // keep costs this much stone and wood, delivered by
 // residents. A trail becomes a maintained road at this wear
 // and never fades below the floor. A visit lasts this many
-// steps (2 game-minutes each) before the traveller heads home.
+// steps (one game-minute each) before the traveller heads home.
 const WALL_RADIUS = 6;
 const CASTLE_STONE = 10;
 const CASTLE_WOOD = 10;
