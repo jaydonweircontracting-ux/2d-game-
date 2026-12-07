@@ -17,6 +17,18 @@ if(blocked.success||knowledge.levelOf('tent-making')!==1)throw new Error('tent m
 knowledge.setLevel('fire',3);
 const learned=knowledge.attempt('tent-making',traits,5,()=>0);
 if(!learned.success||knowledge.levelOf('tent-making')!==3)throw new Error('tent making should become learnable after practiced fire knowledge');
+const tentBuilders=new People(5582,world,0,0,true);
+const builder=tentBuilders.people[0];
+tentBuilders.setPersonKnowledge(builder.id,'fire',3);
+tentBuilders.setPersonKnowledge(builder.id,'tent-making',3);
+tentBuilders.setPersonCarried(builder.id,8,0);
+builder.target={x:builder.homeX+4,y:builder.homeY+4,flip:false,tent:true};
+builder.state='build';
+builder.buildLeft=1;
+builder.needs={hunger:100,thirst:100,energy:100,warmth:100,health:100};
+tentBuilders.update(1,1,12*60,1);
+if(tentBuilders.tentsList().length!==1)throw new Error('a resident who learned tent-making should physically complete a tent');
+if(tentBuilders.peopleList().find(p=>p.id===builder.id)?.carried!==0)throw new Error('building a tent must consume its gathered timber');
 console.log('PASS: new settlements start without tents or permanent houses');
 console.log('PASS: tent making is gated behind the discovery of fire');
 console.log('PASS: permanent houses require a multi-day construction period');
