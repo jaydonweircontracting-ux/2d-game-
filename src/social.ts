@@ -27,10 +27,17 @@ export interface Rumour {
   teller:string; generation:number; accuracy:number; knownBy:number[];
 }
 export interface BookRecord { id:number; title:string; author:string; day:number; site:number; pages:string[]; sourceRumours:number[]; knowledgeIds:string[] }
+export interface LanguageWord { id:string; meaning:string; symbol:string; uses:number; speakers:number[]; firstUsedDay:number }
+export interface ConversationRecord { id:number; day:number; site:number; speakers:number[]; topic:string; sharedWord:string|null; trustBuilt:number }
+export interface PersonalMemory { id:number; day:number; title:string; detail:string; importance:number; confidence:number }
+export interface CommunityPlan { id:number; site:number; title:string; reason:string; phase:'discussing'|'agreed'|'rejected'; createdDay:number; lastDiscussedDay:number; discussionDays:number; support:number; opposition:number; participants:number[]; nextAction:string }
 export interface SocialSnapshot {
   day:number; culture:'gesture'|'language'|'storytelling'|'writing'|'bookmaking';
   discoveries:DiscoveryRecord[]; rumours:Rumour[]; books:BookRecord[];
   minds:PersonMind[]; friendships:FriendshipRecord[]; roadmap:DevelopmentStep[];
+  languageProgress:number; vocabulary:LanguageWord[]; conversations:ConversationRecord[];
+  memories:Array<{personId:number;personName:string;items:PersonalMemory[]}>;
+  communityPlans:CommunityPlan[];
   chronicle:Array<{day:number;title:string;detail:string}>;
 }
 const clamp=(v:number)=>Math.max(0,Math.min(100,v));
@@ -60,12 +67,45 @@ export class SocialHistory {
   private friendships=new Map<string,FriendshipRecord>();
   private roadmap:DevelopmentStep[]=[];
   private culture:SocialSnapshot['culture']='gesture';
+  private nextConversation=1;
+  private nextMemory=1;
+  private nextPlan=1;
+  private conversations:ConversationRecord[]=[];
+  private vocabulary=new Map<string,LanguageWord>();
+  private memories=new Map<number,PersonalMemory[]>();
+  private communityPlans:CommunityPlan[]=[];
+  private languageProgress=0;
   update(day:number,citizens:SocialCitizen[],extraEvents:Array<{title:string;detail:string}> = []):SocialSnapshot {
     if(day===this.lastDay) return this.snapshot();
     this.lastDay=day;
+    const present=citizens.filter(p=>p.state!=='dead');
+    // Language begins with repeated attempts to communicate, not an automatic unlock.
+    for(let i=0;i<present.length;i++)for(let j=i+1;j<present.length;j++){
+      const a=present[i],b=present[j];
+      if(a.site!==b.site||Math.hypot(a.x-b.x,a.y-b.y)>4)continue;
+      const sociability=(a.traits.sociability+b.traits.sociability)/2;
+      const cooperation=(a.traits.cooperation+b.traits.cooperation)/2;
+      const roll=(((day*83492791)^(a.id*73856093)^(b.id*19349663))>>>0)/4294967296;
+      if(roll>=0.08+sociability*0.0015+cooperation*0.0007)continue;
+      const topic=Math.min(a.needs.thirst,b.needs.thirst)<55?'water':Math.min(a.needs.hunger,b.needs.hunger)<55?'food':Math.min(a.needs.warmth,b.needs.warmth)<55?'warmth':'belonging';
+      const concept=topic==='water'?'water':topic==='food'?'food':topic==='warmth'?'warmth':'friend';
+      let word=this.vocabulary.get(concept);
+      if(!word){word={id:concept,meaning:topic,symbol:concept==='water'?'💧':concept==='food'?'🍎':concept==='warmth'?'🔥':'🤝',uses:0,speakers:[],firstUsedDay:day};this.vocabulary.set(concept,word);}
+      word.uses++;for(const id of [a.id,b.id])if(!word.speakers.includes(id))word.speakers.push(id);
+      this.conversations.push({id:this.nextConversation++,day,site:a.site,speakers:[a.id,b.id],topic,sharedWord:word.uses>=3?concept:null,trustBuilt:Math.round((cooperation+sociability)/20)});
+      this.addMemory(a.id,a.name,day,'Conversation','Talked with '+b.name+' about '+topic+'.',2);
+      this.addMemory(b.id,b.name,day,'Conversation','Talked with '+a.name+' about '+topic+'.',2);
+    }
+    this.conversations=this.conversations.slice(-300);
+    const activeSpeakers=new Set(this.conversations.flatMap(c=>c.speakers));
+    const sharedConcepts=[...this.vocabulary.values()].filter(w=>w.speakers.length>=3&&w.uses>=5);
+    this.languageProgress=Math.min(100,Math.round((this.conversations.length/40)*55+(sharedConcepts.length/4)*45));
+    if(this.culture==='gesture'&&this.conversations.length>=12&&activeSpeakers.size>=4&&sharedConcepts.length>=2){
+      this.culture='language';
+      this.chronicle.push({day,title:'Shared words emerge',detail:'After many conversations, several people begin using the same sounds and gestures for familiar needs. A small shared vocabulary is taking shape.'});
+    }
     // Friendships emerge from repeated, face-to-face time. Teenagers
     // can form friendships long before they are old enough to court.
-    const present=citizens.filter(p=>p.state!=='dead');
     for(let i=0;i<present.length;i++)for(let j=i+1;j<present.length;j++){
       const a=present[i],b=present[j];
       if(a.site!==b.site||Math.hypot(a.x-b.x,a.y-b.y)>4)continue;
@@ -81,6 +121,7 @@ export class SocialHistory {
       bond.interactions++;bond.lastInteractionDay=day;
       bond.affection=clamp(bond.affection+5+social*0.025);
       bond.trust=clamp(bond.trust+4+cooperative*0.025);
+      if(bond.interactions===2){this.addMemory(a.id,a.name,day,'Friendship','Began forming a friendship with '+b.name+'.',4);this.addMemory(b.id,b.name,day,'Friendship','Began forming a friendship with '+a.name+'.',4);}
     }
     const mindById=new Map<number,PersonMind>();
     for(const p of citizens) {
@@ -134,6 +175,9 @@ export class SocialHistory {
       }
       const friends=[...this.friendships.values()].filter(f=>(f.a===p.id||f.b===p.id)&&f.interactions>=2)
         .map(f=>citizens.find(other=>other.id===(f.a===p.id?f.b:f.a))?.name).filter((name):name is string=>!!name);
+      const remembered=this.memories.get(p.id)??[];
+      const lastMemory=remembered[remembered.length-1];
+      if(lastMemory&&lastMemory.importance>=4&&n.health>35&&n.energy>25&&immediate==='Continue what I am doing and watch for useful things to learn.')thought+=' I remember: '+lastMemory.detail;
       const mind:PersonMind={id:p.id,name:p.name,mood:emotions[0].name,emotions,wants,knownStories:this.rumours.filter(r=>r.knownBy.includes(p.id)).length,knownDiscoveries,thought,nextStep,blockedReason,friends};
       mindById.set(p.id,mind);
       for(const k of p.knowledge) {
@@ -143,6 +187,7 @@ export class SocialHistory {
         if(!existing && k.level>=3) {
           this.discoveries.push({id:k.id,name:k.name||DISCOVERY_NAMES[k.id]||k.id,firstKnownDay:day,firstKnownBy:p.name,populationKnowing:1,stage});
           this.chronicle.push({day,title:`Discovery: ${k.name||DISCOVERY_NAMES[k.id]||k.id}`,detail:`${p.name} worked out how to use ${(k.name||k.id).toLowerCase()}. The knowledge can now spread through teaching and stories.`});
+          this.addMemory(p.id,p.name,day,'Discovery','Discovered '+(k.name||k.id)+' through observation and practice.',9);
           this.addRumour(day,p.site,`Discovery: ${k.name||k.id}`,`${p.name} discovered ${(k.name||k.id).toLowerCase()}.`,p.name,p.name,0,100,[p.id]);
         } else if(existing) {
           existing.populationKnowing=new Set([...this.knowners(k.id,citizens),p.id]).size;
@@ -202,8 +247,7 @@ export class SocialHistory {
     }
     this.rumours=this.rumours.slice(-240);
     const totalKnown=this.discoveries.length;
-    if(this.culture==='gesture'&&citizens.length>=2) this.culture='language';
-    if(this.culture==='language'&&this.rumours.length>=2) this.culture='storytelling';
+    if(this.culture==='language'&&this.rumours.filter(r=>r.knownBy.length>=3).length>=2) this.culture='storytelling';
     if(this.culture==='storytelling'&&this.chronicle.length>=8&&totalKnown>=3&&citizens.length>=4) {
       this.culture='writing';
       this.chronicle.push({day,title:'Writing is developed',detail:'The community begins preserving important events as marks and written records, instead of relying only on memory and spoken stories.'});
@@ -218,9 +262,42 @@ export class SocialHistory {
         this.chronicle.push({day,title:`Book written: ${book.title}`,detail:`${author.name} recorded six events so the community can preserve and pass on its history.`});
       }
     }
+    this.advanceCommunityPlans(day,present);
     this.chronicle=this.chronicle.slice(-500);
     this.discoveries.sort((a,b)=>a.firstKnownDay-b.firstKnownDay);
     return this.snapshot();
+  }
+  private addMemory(personId:number,personName:string,day:number,title:string,detail:string,importance:number):void {
+    const items=this.memories.get(personId)??[];
+    if(items.some(m=>m.day===day&&m.title===title&&m.detail===detail))return;
+    items.push({id:this.nextMemory++,day,title,detail,importance,confidence:100});
+    this.memories.set(personId,items.slice(-24));
+  }
+  private advanceCommunityPlans(day:number,citizens:SocialCitizen[]):void {
+    const sites=[...new Set(citizens.map(p=>p.site))];
+    for(const site of sites){
+      const residents=citizens.filter(p=>p.site===site);if(residents.length<3)continue;
+      let plan=this.communityPlans.find(p=>p.site===site&&p.phase==='discussing');
+      if(!plan){
+        const urgent=residents.map(p=>Math.max(100-p.needs.hunger,100-p.needs.thirst,100-p.needs.warmth)).sort((a,b)=>b-a)[0];
+        const title=urgent>55?'Improve food, water and warmth':'Learn a new survival skill together';
+        const reason=urgent>55?'Several residents have unmet survival needs.':'Residents have time to share observations and practise useful knowledge.';
+        plan={id:this.nextPlan++,site,title,reason,phase:'discussing',createdDay:day,lastDiscussedDay:day,discussionDays:0,support:0,opposition:0,participants:[],nextAction:'Meet, exchange observations and decide what would help the group.'};
+        this.communityPlans.push(plan);this.chronicle.push({day,title:'A community discussion begins: '+title,detail:reason});
+      }
+      if(plan.lastDiscussedDay===day)continue;
+      plan.lastDiscussedDay=day;plan.discussionDays++;
+      const meeting=residents.filter(p=>this.conversations.some(c=>c.day>=day-3&&c.site===site&&c.speakers.includes(p.id)));
+      for(const p of meeting)if(!plan.participants.includes(p.id))plan.participants.push(p.id);
+      const votes=meeting.map(p=>p.traits.cooperation*0.4+p.traits.curiosity*0.35+p.traits.ambition*0.25);
+      plan.support=votes.filter(v=>v>=48).length;plan.opposition=votes.length-plan.support;
+      if(plan.discussionDays>=3&&plan.support>=Math.max(3,Math.ceil(meeting.length*0.5))){
+        plan.phase='agreed';plan.nextAction='The group agrees. Gather more observations and check missing materials or knowledge before work begins.';
+        this.chronicle.push({day,title:'The group agrees: '+plan.title,detail:plan.support+' residents support the shared plan after '+plan.discussionDays+' days of discussion. No building starts until prerequisites and materials are ready.'});
+      }else if(plan.discussionDays>=7){plan.phase='rejected';plan.nextAction='The group did not reach agreement. Revisit the idea when circumstances change.';}
+      else plan.nextAction='Continue discussion: '+plan.support+' support, '+plan.opposition+' disagree or have not joined.';
+    }
+    this.communityPlans=this.communityPlans.slice(-40);
   }
   private knowners(id:string,citizens:SocialCitizen[]):number[]{return citizens.filter(p=>p.knowledge.some(k=>k.id===id&&k.level>0)).map(p=>p.id)}
   private addRumour(day:number,site:number,subject:string,story:string,originator:string,teller:string,generation:number,accuracy:number,knownBy:number[]):void {
@@ -249,6 +326,10 @@ export class SocialHistory {
     return {day:this.lastDay,culture:this.culture,discoveries:this.discoveries.map(d=>({...d})),
       rumours:this.rumours.map(r=>({...r,knownBy:[...r.knownBy]})),books:this.books.map(b=>({...b,pages:[...b.pages],sourceRumours:[...b.sourceRumours],knowledgeIds:[...b.knowledgeIds]})),
       minds:this.minds.map(m=>({...m,emotions:m.emotions.map(e=>({...e})),wants:m.wants.map(w=>({...w})),knownDiscoveries:[...m.knownDiscoveries],friends:[...m.friends]})),
+      languageProgress:this.languageProgress,vocabulary:[...this.vocabulary.values()].map(w=>({...w,speakers:[...w.speakers]})),
+      conversations:this.conversations.map(c=>({...c,speakers:[...c.speakers]})),
+      memories:[...this.memories.entries()].map(([personId,items])=>({personId,personName:this.minds.find(m=>m.id===personId)?.name??('Person '+personId),items:items.map(m=>({...m}))})),
+      communityPlans:this.communityPlans.map(p=>({...p,participants:[...p.participants]})),
       friendships:[...this.friendships.values()].filter(f=>f.interactions>=2).map(f=>({...f})),roadmap:this.roadmap.map(step=>({...step})),
       chronicle:this.chronicle.map(c=>({...c}))};
   }
