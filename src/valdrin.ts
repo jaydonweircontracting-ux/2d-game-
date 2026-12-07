@@ -129,13 +129,18 @@ function coastWalk(w: World, sx: number, sy: number, max: number): Array<{ x: nu
 export function shipRoutes(
   w: World,
   sites: Array<{ x: number; y: number }>,
+  builtShipSites: number[] = [],
 ): ShipRoute[] {
+  // Water and a port are not enough: a real NPC-built vessel must exist.
+  if (builtShipSites.length === 0) return [];
+  const built = new Set(builtShipSites);
   const out: ShipRoute[] = [];
   const sc = w.startCenter();
   const paths = w.riverPaths(sc.x - 160, sc.y - 160, sc.x + 160, sc.y + 160);
   // Longest rivers first — a ship needs room to sail.
   paths.sort((a, b) => b.length - a.length);
   for (let si = 0; si < sites.length && out.length < 3; si++) {
+    if (!built.has(si)) continue;
     const site = sites[si];
     const home = nearestWater(w, site.x, site.y, 14);
     if (!home) continue;
@@ -198,23 +203,6 @@ export function beachedBoat(
   // Starting settlements have no inherited boat or ship.
   void w; void sites;
   return null;
-  const first = sites[0];
-  if (!first) return null;
-  const water = nearestWater(w, first.x, first.y, 12);
-  if (!water) return null;
-  // The shore tile nearest the water: dry land beside it.
-  let best: { x: number; y: number } | null = null;
-  let bestD = Infinity;
-  for (let dy = -12; dy <= 12; dy++) {
-    for (let dx = -12; dx <= 12; dx++) {
-      const x = first.x + dx, y = first.y + dy;
-      if (!isLand(w, x, y)) continue;
-      const d = Math.hypot(x - water.x, y - water.y);
-      if (d < bestD) { bestD = d; best = { x, y }; }
-    }
-  }
-  if (!best) return null;
-  return { x: best.x, y: best.y, dirX: Math.sign(water.x - best.x), dirY: Math.sign(water.y - best.y) };
 }
 
 /** Bridges are built by NPC work orders, never inferred from terrain.
