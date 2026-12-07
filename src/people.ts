@@ -4014,6 +4014,12 @@ export class People {
     const spot = p.target && this.walkable(p.target.x, p.target.y)
       ? { x: p.target.x, y: p.target.y, flip: !!p.target.flip }
       : null;
+    if (spot && isTent && (p.knowledge.levelOf('tent-making') < 3 || p.carried < TENT_WOOD || this.tentsAt(p.site) >= TENTS_PER_SITE)) {
+      p.target = null; p.state = 'idle'; p.wait = 8; return;
+    }
+    if (spot && !isTent && (!this.canBuildPermanentHouse(p) || p.carried < HUT_WOOD || p.stone < HUT_STONE || this.hutsAt(p.site) >= HUTS_PER_SITE)) {
+      p.target = null; p.state = 'idle'; p.wait = 8; return;
+    }
     if (spot && isTent) {
       this.tents.push({ id: this.nextTent++, x: spot.x, y: spot.y, site: p.site, flip: spot.flip });
       tileSetAdd(this.tentTiles, spot.x, spot.y); this.version++;
