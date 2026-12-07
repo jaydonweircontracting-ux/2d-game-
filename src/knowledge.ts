@@ -68,7 +68,7 @@ export const DISCOVERIES: DiscoveryDef[] = [
   // learned by observing shore debris; boatbuilding requires practiced
   // knowledge of floating and wooden tools, plus a completed dock.
   { id: 'floating', name: 'Floating', teachMin: 4, teachGives: 3, prereq: null },
-  { id: 'boatbuilding', name: 'Boatbuilding', teachMin: 4, teachGives: 3, prereq: { id: 'floating', level: 4 } },
+  { id: 'boatbuilding', name: 'Boatbuilding', teachMin: 4, teachGives: 3, prereq: { id: 'floating', level: 3 } },
 ];
 
 export function discoveryDef(id: string): DiscoveryDef | undefined {
