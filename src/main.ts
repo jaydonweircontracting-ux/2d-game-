@@ -4034,10 +4034,6 @@ function renderPeoplePanel(): void {
     detail.className = 'people-row-detail';
     detail.textContent = `${age}y · ${citizen.profession} · ${citizen.state} · ${mood} · ${site}`;
     row.append(identity, detail);
-    row.addEventListener('click', () => {
-      camera = { x: citizen.x, y: citizen.y };
-      showPersonCard(citizen.id);
-    });
     peopleListEl.appendChild(row);
   }
 }
@@ -4143,7 +4139,7 @@ function showPersonCard(id: number): void {
   };
   const strongestWant = mind?.wants[0];
   personMindEl.textContent = mind
-    ? `🧠 Mood: ${mind.mood}. Current focus: ${focusLabels[d.state] ?? d.state}. ${d.goal ? `Long-term goal: ${d.goal.label} — ${d.goal.detail}. ` : ''}${strongestWant ? `Strongest want: ${strongestWant.reason} (${Math.round(strongestWant.urgency)}%). ` : ''}Feelings: ${mind.emotions.slice(0, 4).map(e => `${e.name} ${e.strength}%`).join(' · ')}. Stories heard: ${mind.knownStories}.`
+    ? `🧠 Mood: ${mind.mood}. Current focus: ${focusLabels[d.state] ?? d.state}. ${d.goal ? `Long-term goal: ${d.goal.label} — ${d.goal.detail}. ` : ''}${strongestWant ? `Strongest want: ${strongestWant.reason} (${Math.round(strongestWant.urgency)}%). ` : ''}Other wants: ${mind.wants.slice(1, 5).map(w => `${w.name}: ${w.reason} (${Math.round(w.urgency)}%)`).join(' · ')}. Feelings: ${mind.emotions.slice(0, 5).map(e => `${e.name} ${e.strength}%`).join(' · ')}. Stories heard: ${mind.knownStories}.`
     : `Current focus: ${focusLabels[d.state] ?? d.state}. Their emotional profile is forming.`;
   personKnowEl.textContent = `${know} — ${skills}`;
   // Life summary (Valdrin V2): born, jobs, discoveries,
