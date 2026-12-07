@@ -9832,13 +9832,7 @@ function setupStartMenu(): void {
   const showCreator = () => {
     startMenu.hidden = true;
     creator.hidden = false;
-    const handedOffSeed = new URLSearchParams(window.location.search).get('seed');
-    const parsedSeed = handedOffSeed === null ? NaN : Number(handedOffSeed);
-    if (seedInput && Number.isSafeInteger(parsedSeed) && parsedSeed >= 0) {
-      seedInput.value = String(parsedSeed);
-    } else {
-      rerollSeed();
-    }
+    rerollSeed();
     syncCreator();
   };
   const showStart = () => {
