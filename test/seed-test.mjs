@@ -1749,12 +1749,15 @@ const valSites = (sc) => [
 ];
 const w42 = new W.World(42);
 const w99 = new W.World(99);
-const routes42a = V.shipRoutes(w42, valSites(wsc42));
-const routes42b = V.shipRoutes(new W.World(42), valSites(wsc42));
-const routes99 = V.shipRoutes(w99, valSites(wsc99));
-check('same seed: identical ship routes', JSON.stringify(routes42a) === JSON.stringify(routes42b), { routes: routes42a.length });
-check('ships exist on seed 42 (rivers/coast near the start)', routes42a.length >= 1, { routes: routes42a.map((r) => r.tiles.length) });
-check('different seeds sail different routes', JSON.stringify(routes42a) !== JSON.stringify(routes99), { r42: routes42a.length, r99: routes99.length });
+const routes42a = V.shipRoutes(w42, valSites(wsc42), [0]);
+const routes42b = V.shipRoutes(new W.World(42), valSites(wsc42), [0]);
+const routes99 = V.shipRoutes(w99, valSites(wsc99), [0]);
+const noShips42 = V.shipRoutes(w42, valSites(wsc42));
+const noShips99 = V.shipRoutes(w99, valSites(wsc99));
+check('new settlements have no ships or sailing routes before construction', noShips42.length === 0 && noShips99.length === 0, { seed42: noShips42.length, seed99: noShips99.length });
+check('same seed: identical routes after a ship is built', JSON.stringify(routes42a) === JSON.stringify(routes42b), { routes: routes42a.length });
+check('a completed ship project activates a water route', routes42a.length >= 1, { routes: routes42a.map((r) => r.tiles.length) });
+check('different seeds sail different routes after ship construction', JSON.stringify(routes42a) !== JSON.stringify(routes99), { r42: routes42a.length, r99: routes99.length });
 if (routes42a.length > 0) {
   const r = routes42a[0];
   const p0 = V.shipAt(r, 1, 0);

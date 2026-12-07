@@ -244,7 +244,7 @@ export interface Castle {
   builtDay: number | null;
 }
 export interface InfrastructureProject {
-  id:number; kind:'bridge'|'dock'; site:number; x:number; y:number; dx:number; dy:number; len:number;
+  id:number; kind:'bridge'|'dock'|'ship'; site:number; x:number; y:number; dx:number; dy:number; len:number;
   phase:'proposed'|'collecting'|'building'|'completed'|'rejected'; createdDay:number; approvedDay:number; completedDay:number|null; deliberationDays:number; lastDeliberationDay:number; meetingIds:number[];
   woodRequired:number; stoneRequired:number; woodDelivered:number; stoneDelivered:number; workRequired:number; workDone:number;
   priority:number; votesFor:number; votesAgainst:number; discussedBy:string[]; workerIds:number[]; builderIds:number[]; reason:string;
@@ -3034,6 +3034,37 @@ export class People {
         return true;
       }
     }
+    // Watercraft knowledge emerges only at a real shoreline. A person
+    // must first notice and experiment with floating materials; only a
+    // settlement with a completed dock can develop boatbuilding.
+    const nearWater = this.adjacentTerrain(p, 'water') || this.adjacentTerrain(p, 'shallow');
+    const floating = p.knowledge.levelOf('floating');
+    if (nearWater && floating === 0) {
+      p.observeProg++;
+      if (p.observeProg >= this.observeThreshold(p)) {
+        p.knowledge.observe('floating');
+        p.observeProg = 0;
+      }
+      p.state = 'idle'; p.wait = 1; return true;
+    }
+    if (nearWater && floating >= 1 && floating <= 2 && p.carried >= 1) {
+      if (this.rng() < this.experimentRate(p)) this.runExperiment(p, 'floating');
+      p.state = 'idle'; p.wait = 1; return true;
+    }
+    const hasDock = this.projects.some(q => q.site === p.site && q.kind === 'dock' && q.phase === 'completed');
+    const boatbuilding = p.knowledge.levelOf('boatbuilding');
+    if (hasDock && nearWater && floating >= 3 && p.knowledge.levelOf('wooden-tools') >= 3 && boatbuilding === 0) {
+      p.observeProg++;
+      if (p.observeProg >= this.observeThreshold(p)) {
+        p.knowledge.observe('boatbuilding');
+        p.observeProg = 0;
+      }
+      p.state = 'idle'; p.wait = 1; return true;
+    }
+    if (hasDock && nearWater && boatbuilding >= 1 && boatbuilding <= 2 && p.carried >= 4) {
+      if (this.rng() < this.experimentRate(p)) this.runExperiment(p, 'boatbuilding');
+      p.state = 'idle'; p.wait = 1; return true;
+    }
     return false;
   }
 
@@ -3095,6 +3126,17 @@ export class People {
       p.knowledge.practice('smelting', prac);
     } else if (disc === 'bronze') {
       p.knowledge.practice('bronze', prac);
+    } else if (disc === 'floating') {
+      // A small piece of wood is the first buoyancy experiment.
+      p.carried = Math.max(0, p.carried - 1);
+      this.gainSkill(p, 'woodworking', 5);
+      p.knowledge.practice('floating', prac);
+    } else if (disc === 'boatbuilding') {
+      // The first successful boatbuilding experiment consumes a
+      // real bundle of timber; later civic work builds the vessel.
+      p.carried = Math.max(0, p.carried - 4);
+      this.gainSkill(p, 'woodworking', 10);
+      p.knowledge.practice('boatbuilding', prac);
     } else if (disc === 'iron-smelting') {
       p.knowledge.practice('iron-smelting', prac);
     }
@@ -4270,6 +4312,14 @@ export class People {
           if(!dock||priority>dock.priority)dock={kind:'dock',site,x,y,dx:d.x,dy:d.y,len:3,woodRequired:14,stoneRequired:0,workRequired:45,priority,reason:this.sites.length>1?'A navigable shore could support trade and sea travel between communities.':'A usable shoreline could support fishing, landing and future sea travel.'};
         }
         if(dock&&!this.projects.some(q=>q.site===site&&q.kind==='dock'&&q.phase!=='rejected'))options.push(dock);
+      }
+      // A vessel is a civic construction project, not a map decoration.
+      // It can only be proposed after the settlement has built a dock
+      // and at least one resident has mastered the boatbuilding discovery.
+      const completedDock=this.projects.find(q=>q.site===site&&q.kind==='dock'&&q.phase==='completed');
+      const boatbuilder=residents.some(p=>p.knowledge.levelOf('boatbuilding')>=3);
+      if(completedDock&&boatbuilder&&!this.projects.some(q=>q.site===site&&q.kind==='ship'&&q.phase!=='rejected')){
+        options.push({kind:'ship',site,x:completedDock.x,y:completedDock.y,dx:completedDock.dx,dy:completedDock.dy,len:3,woodRequired:30,stoneRequired:0,workRequired:90,priority:88,reason:'The settlement has learned boatbuilding and has a completed port. Residents propose crafting a vessel from gathered timber.'});
       }
       options.sort((a,b)=>b.priority-a.priority||a.kind.localeCompare(b.kind));const choice=options[0];if(!choice)continue;
       const meeting=[...residents].sort((a,b)=>(b.traits.cooperation+b.traits.intelligence+b.traits.ambition)-(a.traits.cooperation+a.traits.intelligence+a.traits.ambition)).slice(0,Math.min(8,residents.length));

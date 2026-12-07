@@ -64,6 +64,11 @@ export const DISCOVERIES: DiscoveryDef[] = [
   { id: 'smelting', name: 'Smelting', teachMin: 4, teachGives: 3, prereq: { id: 'mining', level: 3 } },
   { id: 'bronze', name: 'Bronze', teachMin: 4, teachGives: 3, prereq: { id: 'smelting', level: 3 } },
   { id: 'iron-smelting', name: 'Iron smelting', teachMin: 4, teachGives: 3, prereq: { id: 'smelting', level: 4 } },
+  // Watercraft are discoveries, never starting equipment. Floating is
+  // learned by observing shore debris; boatbuilding requires practiced
+  // knowledge of floating and wooden tools, plus a completed dock.
+  { id: 'floating', name: 'Floating', teachMin: 4, teachGives: 3, prereq: null },
+  { id: 'boatbuilding', name: 'Boatbuilding', teachMin: 4, teachGives: 3, prereq: { id: 'floating', level: 3 } },
 ];
 
 export function discoveryDef(id: string): DiscoveryDef | undefined {
