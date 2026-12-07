@@ -1448,6 +1448,7 @@ function sturdyHuts(tool, metalKnowledge) {
   p.state = 'build';
   if (P.HOUSE_BUILD_MINUTES <= 1440) throw new Error('permanent houses must take longer than one in-game day');
   p.buildLeft = 1;
+  p.speed = 1;
   p.needs = { hunger: 100, thirst: 100, energy: 100, warmth: 100, health: 100 };
   pp.update(1, 1, 1, 12 * 60);
   return pp.hutsList();
