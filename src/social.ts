@@ -78,6 +78,7 @@ export class SocialHistory {
   update(day:number,citizens:SocialCitizen[],extraEvents:Array<{title:string;detail:string}> = []):SocialSnapshot {
     if(day===this.lastDay) return this.snapshot();
     this.lastDay=day;
+    const present=citizens.filter(p=>p.state!=='dead');
     // Language begins with repeated attempts to communicate, not an automatic unlock.
     for(let i=0;i<present.length;i++)for(let j=i+1;j<present.length;j++){
       const a=present[i],b=present[j];
@@ -105,7 +106,6 @@ export class SocialHistory {
     }
     // Friendships emerge from repeated, face-to-face time. Teenagers
     // can form friendships long before they are old enough to court.
-    const present=citizens.filter(p=>p.state!=='dead');
     for(let i=0;i<present.length;i++)for(let j=i+1;j<present.length;j++){
       const a=present[i],b=present[j];
       if(a.site!==b.site||Math.hypot(a.x-b.x,a.y-b.y)>4)continue;
