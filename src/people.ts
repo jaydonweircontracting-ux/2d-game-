@@ -5151,7 +5151,7 @@ export class People {
    * the live pass, y-sorted by the caller like the plants.
    * bob drives the continuous leg swing. */
   renderList(): Array<{ id: number; x: number; y: number; facingX: number; tunic: string; name: string; state: PersonState; bob: number; ageDays: number; sex: 'female' | 'male'; race: Race; pregnant: boolean; target: {x:number;y:number;flip?:boolean;tent?:boolean}|null; buildLeft: number; carried: number }> {
-    const out: Array<{ id: number; x: number; y: number; facingX: number; tunic: string; name: string; state: PersonState; bob: number; ageDays: number; sex: 'female' | 'male'; race: Race; pregnant: boolean; target: {x:number;y:number;flip?:boolean}|null; buildLeft: number; carried: number }> = [];
+    const out: Array<{ id: number; x: number; y: number; facingX: number; tunic: string; name: string; state: PersonState; bob: number; ageDays: number; sex: 'female' | 'male'; race: Race; pregnant: boolean; target: {x:number;y:number;flip?:boolean;tent?:boolean}|null; buildLeft: number; carried: number }> = [];
     for (const p of this.people) {
       out.push({
         id: p.id,
