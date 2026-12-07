@@ -37,7 +37,11 @@ export interface SocietyEvent {day:number;kind:'family'|'birth'|'death'|'kingdom
 export interface SocietySnapshot {
   day:number;families:FamilyRecord[];kingdoms:KingdomRecord[];events:SocietyEvent[];
   population:number;births:number;deaths:number;
-  courtships:Courtship[];pregnancies:Pregnancy[];
+  courtships:Courtship[];pregnancies:Pregnancy[];relationships:RelationshipRecord[];
+}
+export interface RelationshipRecord {
+  a:number;b:number;status:'courting'|'married'|'separated'|'widowed';
+  affection:number;trust:number;compatibility:number;sinceDay:number;lastUpdatedDay:number;
 }
 export interface Partnership { familyId:number;formedDay:number;lastBirthDay:number }
 /** Courtship (Breeding): a compatible pair spends time
@@ -69,7 +73,7 @@ export interface SocietySave {
   families:FamilyRecord[];partnered:number[];partnerships:Array<[string,Partnership]>;
   kingdoms:KingdomRecord[];relations:Array<[string,number]>;events:SocietyEvent[];
   births:number;deaths:number;recordedDeaths:number[];lastDay:number;
-  courtships:Courtship[];pregnancies:Pregnancy[];
+  courtships:Courtship[];pregnancies:Pregnancy[];relationships?:RelationshipRecord[];
   /** Conquest/rebellion overrides (Valdrin V3). */
   siteRealm?:Array<[number,number|null]>;
 }
@@ -91,6 +95,7 @@ export class Society {
   private courtships=new Map<string,Courtship>();
   private courting=new Set<number>();
   private pregnancies=new Map<number,Pregnancy>();
+  private relationships=new Map<string,RelationshipRecord>();
   private kingdoms=new Map<number,KingdomRecord>();
   private relations=new Map<string,number>();
   /** Conquest/rebellion overrides (Valdrin V3): site ->
@@ -169,7 +174,15 @@ export class Society {
     }
     for(const [key,pair] of this.partnerships){
       const [a,b]=key.split(':').map(Number);
-      if(!alive.has(a)||!alive.has(b)){if(alive.has(a))this.partnered.delete(a);if(alive.has(b))this.partnered.delete(b);this.partnerships.delete(key);}
+      if(!alive.has(a)||!alive.has(b)){const rel=this.relationships.get(key);if(rel)rel.status='widowed';if(alive.has(a))this.partnered.delete(a);if(alive.has(b))this.partnered.delete(b);this.partnerships.delete(key);}
+    }
+    for(const rel of this.relationships.values()) {
+      if(rel.status==='separated'||rel.status==='widowed')continue;
+      const a=alive.get(rel.a),b=alive.get(rel.b);if(!a||!b){rel.status='widowed';continue;}
+      const wellbeing=(a.needs.health+b.needs.health+a.needs.hunger+b.needs.hunger+a.needs.energy+b.needs.energy)/6;
+      const bond=(a.traits.cooperation+b.traits.cooperation+a.traits.sociability+b.traits.sociability)/4;
+      const change=(wellbeing-50)*0.006+(bond-50)*0.004;
+      rel.affection=clamp(rel.affection+change,0,100);rel.trust=clamp(rel.trust+change*0.8+(wellbeing>60?0.03:-0.03),0,100);rel.lastUpdatedDay=day;
     }
     // Register children with their parents' existing household.
     for(const p of citizens) if(p.motherId!==null&&p.fatherId!==null&&!this.familyByPerson.has(p.id)) {
@@ -257,12 +270,14 @@ export class Society {
     const key=this.pairKey(a.id,b.id);
     if(this.courtships.has(key))return;
     this.courtships.set(key,{a:a.id,b:b.id,startedDay:day,site:a.site});
+    this.relationships.set(key,{a:a.id,b:b.id,status:'courting',affection:25,trust:25,compatibility:clamp(this.compatibility(a,b),0,100),sinceDay:day,lastUpdatedDay:day});
     this.courting.add(a.id);this.courting.add(b.id);
     notify?.courtshipStart?.(a.id,b.id,day);
   }
   private endCourtship(key:string,notify?:SocietyNotify):void {
     const court=this.courtships.get(key);if(!court)return;
     this.courtships.delete(key);
+    const rel=this.relationships.get(key);if(rel&&rel.status==='courting')rel.status='separated';
     this.courting.delete(court.a);this.courting.delete(court.b);
     notify?.courtshipEnd?.(court.a,court.b);
   }
@@ -277,6 +292,7 @@ export class Society {
     const family=this.createFamily(day,a,b);
     this.partnered.add(a.id);this.partnered.add(b.id);
     this.partnerships.set(this.pairKey(a.id,b.id),{familyId:family.id,formedDay:day,lastBirthDay:day});
+    const rel=this.relationships.get(this.pairKey(a.id,b.id));if(rel){rel.status='married';rel.affection=Math.max(65,rel.affection);rel.trust=Math.max(65,rel.trust);rel.lastUpdatedDay=day;}
     this.event(day,'family',`${a.name} and ${b.name} form a family`,
       courtedSince!==null
         ? `${a.name} and ${b.name} courted for ${day-courtedSince} days before forming a household, the ${family.name}, in settlement ${a.site+1}.`
@@ -606,7 +622,7 @@ export class Society {
     return {day:this.lastDay<0?1:this.lastDay,families:[...this.families.values()].map(f=>({...f,parents:[...f.parents],members:f.members.map(m=>({...m}))})),
       kingdoms:[...this.kingdoms.values()].map(k=>({...k,sites:[...k.sites],relations:[...k.relations],territorySites:[...k.territorySites],succession:[...k.succession],levyIds:[...k.levyIds],companies:k.companies.map(c=>({...c,memberIds:[...c.memberIds],target:c.target?{...c.target}:null}))})),events:this.events.slice(-120).map(e=>({...e})),
       population:new Set([...this.families.values()].flatMap(f=>f.members.filter(m=>m.alive).map(m=>m.id))).size,births:this.births,deaths:this.deaths,
-      courtships:[...this.courtships.values()].map(c=>({...c})),pregnancies:[...this.pregnancies.values()].map(p=>({...p}))};
+      courtships:[...this.courtships.values()].map(c=>({...c})),pregnancies:[...this.pregnancies.values()].map(p=>({...p})),relationships:[...this.relationships.values()].map(r=>({...r}))};
   }
 
   /** A saved society (Valdrin V2): written to localStorage
@@ -623,6 +639,7 @@ export class Society {
       births:this.births,deaths:this.deaths,recordedDeaths:[...this.recordedDeaths],lastDay:this.lastDay,
       courtships:[...this.courtships.values()].map(c=>({...c})),
       pregnancies:[...this.pregnancies.values()].map(p=>({...p})),
+      relationships:[...this.relationships.values()].map(r=>({...r})),
       siteRealm:[...this.siteRealm.entries()]};
   }
 
@@ -662,6 +679,7 @@ export class Society {
       this.courting.add(c.a);this.courting.add(c.b);
       notify?.courtshipStart?.(c.a,c.b,c.startedDay);
     }
+    this.relationships=new Map((save.relationships??[]).map(r=>[this.pairKey(r.a,r.b),{...r}]));
     this.pregnancies=new Map();
     for(const p of save.pregnancies??[]) {
       if(!aliveIds.has(p.motherId)||!aliveIds.has(p.fatherId))continue;
