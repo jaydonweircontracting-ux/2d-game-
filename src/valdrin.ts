@@ -195,6 +195,9 @@ export function beachedBoat(
   w: World,
   sites: Array<{ x: number; y: number }>,
 ): BeachedBoat | null {
+  // Starting settlements have no inherited boat or ship.
+  void w; void sites;
+  return null;
   const first = sites[0];
   if (!first) return null;
   const water = nearestWater(w, first.x, first.y, 12);
