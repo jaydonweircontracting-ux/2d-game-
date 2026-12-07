@@ -1096,6 +1096,7 @@ interface DrawFigure {
   baseX: number;
   baseY: number;
   hut: boolean;
+  tent?: boolean;
   /** A granary storehouse (Milestone 5): drawn like a hut,
    * golden roof, grain sacks by the door. */
   granary: boolean;
@@ -1997,6 +1998,7 @@ function drawMain(): void {
       if (h.x < x0 || h.x > x1 || h.y < y0 || h.y > y1) continue;
       figures.push({ baseX: ox + (h.x + 0.5) * s, baseY: oy + (h.y + 1) * s, hut: true, granary: false, flip: h.flip, person: null, fire: null, furnace: null, sturdy: !!h.sturdy, tier: h.tier, shadowRx: 14 });
     }
+    for (const t of people.tentsList()) if (t.x >= x0 && t.x <= x1 && t.y >= y0 && t.y <= y1) figures.push({ baseX: ox + (t.x + 0.5) * s, baseY: oy + (t.y + 1) * s, hut: false, tent: true, granary: false, flip: t.flip, person: null, fire: null, furnace: null, sturdy: false, shadowRx: 7 });
     // Granaries: the settlement's food store, golden-roofed.
     for (const g of people.farmSummary().granaries) {
       if (!g.spot) continue;
@@ -2019,9 +2021,9 @@ function drawMain(): void {
     for (const r of people.renderList()) {
       if (r.x < x0 - 1 || r.x > x1 + 1 || r.y < y0 - 1 || r.y > y1 + 1) continue;
       if (r.state === 'build' && r.target && r.target.x >= x0 && r.target.x <= x1 && r.target.y >= y0 && r.target.y <= y1) {
-        const total = 3;
+        const total = r.target.tent ? 720 : 2880;
         const progress = Math.max(0, Math.min(1, 1 - r.buildLeft / total));
-        figures.push({ baseX: ox + (r.target.x + 0.5) * s, baseY: oy + (r.target.y + 1) * s, hut: false, granary: false, flip: false, person: null, fire: null, furnace: null, sturdy: false, construction: progress, shadowRx: 8 });
+        figures.push({ baseX: ox + (r.target.x + 0.5) * s, baseY: oy + (r.target.y + 1) * s, hut: false, tent: !!r.target.tent, granary: false, flip: false, person: null, fire: null, furnace: null, sturdy: false, construction: progress, shadowRx: 8 });
       }
       figures.push({ baseX: ox + (r.x + 0.5) * s, baseY: oy + (r.y + 1) * s, hut: false, granary: false, flip: false, person: { facingX: r.facingX, tunic: r.tunic, bob: r.bob, ageDays: r.ageDays, race: r.race, sex: r.sex, pregnant: r.pregnant, state: r.state, carried: r.carried }, fire: null, furnace: null, sturdy: false, shadowRx: 4 });
     }
@@ -2200,6 +2202,12 @@ function drawMain(): void {
         gameCtx.stroke();
       }
       return;
+    }
+    if (f.tent) {
+      gameCtx.save(); gameCtx.translate(f.baseX,f.baseY); if(f.flip)gameCtx.scale(-1,1);
+      gameCtx.fillStyle='#9a7548'; gameCtx.beginPath(); gameCtx.moveTo(-0.48*s,0); gameCtx.lineTo(0,-0.72*s); gameCtx.lineTo(0.48*s,0); gameCtx.closePath(); gameCtx.fill();
+      gameCtx.fillStyle='#6f5032'; gameCtx.beginPath(); gameCtx.moveTo(-0.48*s,0); gameCtx.lineTo(0,-0.72*s); gameCtx.lineTo(0,0); gameCtx.closePath(); gameCtx.fill();
+      gameCtx.fillStyle='#30261c'; gameCtx.beginPath(); gameCtx.moveTo(-0.12*s,0); gameCtx.lineTo(0,-0.27*s); gameCtx.lineTo(0.12*s,0); gameCtx.closePath(); gameCtx.fill(); gameCtx.restore(); return;
     }
     if (f.granary) {
       const sp = sprites.granary;
@@ -3452,6 +3460,10 @@ function drawMap(): void {
         mapCtx.fillStyle = '#8d8d94';
         mapCtx.fillRect((castle.x - ox) * scale - 1, (castle.y - oy) * scale - 1, scale + 2, scale + 2);
       }
+    }
+    for (const t of people.tentsList()) {
+      const tx=(t.x-ox)*scale,ty=(t.y-oy)*scale;
+      if(tx>=0&&tx<tiles*scale&&ty>=0&&ty<tiles*scale){mapCtx.fillStyle='#b99a68';mapCtx.fillRect(tx-1,ty-1,scale+2,scale+2);}
     }
     for (const h of people.hutsList()) {
       const hx = (h.x - ox) * scale;
