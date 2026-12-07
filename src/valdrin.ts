@@ -1,11 +1,6 @@
-// valdrin.ts — Valdrin V1: ships, bridges, piers, windmill, market stalls.
-//
-// Pure deterministic placement over the existing square-grid
-// world: every structure is a function of (world, seed, sites,
-// fields, huts), so the same seed builds the same town every
-// time. No sim state, no parallel registry — main.ts reads
-// these each frame (cached by a placement key) and draws them
-// in the live ground pass.
+// valdrin.ts — natural water routes and founding-boat placement.
+// Civic infrastructure is owned by the NPC construction simulation;
+// this module must never conjure bridges, piers, markets, mills or lights.
 
 import type { World } from './world';
 import { hash2 } from './world';
@@ -239,6 +234,5 @@ export function stallSites(
   _hutCounts: Array<number>,
 ): Stall[] { return []; }
 
-/** Lighting infrastructure requires real construction. */
 /** No free torch posts at settlement founding. */
 export function torchSites(_sites: Array<{ x: number; y: number }>): Array<{ x: number; y: number; site: number }> { return []; }
