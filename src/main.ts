@@ -726,12 +726,10 @@ function useGodPowerAt(clientX: number, clientY: number): boolean {
 }
 
 
-// — Valdrin V1 placements: ships, bridges, piers, windmills,
-// stalls and torches are pure functions of the world, the
-// sites and the huts/fields — recomputed only when that
-// input changes (a new hut, a new field, a new site), never
-// per frame. The cache key is the input, not the day: a ship
-// moves with the clock, but its route never moves. —
+// — Valdrin placements: ships use natural water routes. Civic
+// infrastructure is not inferred from terrain or settlement size;
+// bridges, docks, markets, mills and lights require completed NPC
+// construction jobs and consumed materials. —
 interface ValdrinPlacements {
   routes: ShipRoute[];
   bridges: Bridge[];
