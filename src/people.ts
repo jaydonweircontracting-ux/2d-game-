@@ -815,7 +815,7 @@ export class People {
     return this.governance.get(site) ?? null;
   }
 
-  constructor(seed: number, world: PeopleWorld, startX: number, startY: number, enabled: boolean) {
+  constructor(seed: number, world: PeopleWorld, startX: number, startY: number, enabled: boolean, teenageFounders = false) {
     this.seed = seed;
     this.w = world;
     this.rng = mulberry32(seed ^ 0x9e3779b9);
@@ -835,14 +835,19 @@ export class People {
       this.sites.push({ x: Math.round(startX), y: Math.round(startY), foundedDay: 1 });
     }
     for (let i = 0; i < PEOPLE_START; i++) {
-      const site = this.sites[i % this.sites.length];
-      this.spawnPerson(site, i % this.sites.length);
+      const siteIdx = i % this.sites.length;
+      const site = this.sites[siteIdx];
+      // Founding groups begin as separate same-sex bands. Two
+      // female groups and two male groups are placed at distinct
+      // resource-rich sites; people meet other groups through travel.
+      const sex: 'female' | 'male' = siteIdx < Math.ceil(this.sites.length / 2) ? 'female' : 'male';
+      this.spawnPerson(site, siteIdx, teenageFounders ? sex : undefined);
     }
   }
 
   // — Spawning —
 
-  private spawnPerson(site: { x: number; y: number }, siteIdx: number): Person | null {
+  private spawnPerson(site: { x: number; y: number }, siteIdx: number, sexOverride?: 'female' | 'male'): Person | null {
     // Stand on a walkable tile near the site centre.
     const spot = this.nearWalkable(site.x, site.y, 3) ?? { x: site.x, y: site.y };
     const id = this.nextPerson++;
@@ -861,9 +866,14 @@ export class People {
       courting: null,
       courtshipDay: 0,
       pregnant: null,
-      ageDays: (18 + Math.floor(mulberry32(this.seed ^ (id * 7919 + 11))() * 24)) * 120,
+      // The first generation enters the world as teenagers (13–17),
+      // not established adults. They must mature before courtship,
+      // family formation or parenthood can begin.
+      ageDays: sexOverride
+        ? (13 + Math.floor(mulberry32(this.seed ^ (id * 7919 + 11))() * 5)) * 120
+        : (18 + Math.floor(mulberry32(this.seed ^ (id * 7919 + 11))() * 24)) * 120,
       lifespanDays: (70 + Math.floor(mulberry32(this.seed ^ (id * 104729 + 19))() * 21)) * 120 * RACE_LIFESPAN[race],
-      sex: mulberry32(this.seed ^ (id * 65537 + 31))() < 0.5 ? 'female' : 'male',
+      sex: sexOverride ?? (mulberry32(this.seed ^ (id * 65537 + 31))() < 0.5 ? 'female' : 'male'),
       motherId: null,
       fatherId: null,
       x: spot.x,
@@ -881,7 +891,7 @@ export class People {
       doorX: door.x,
       doorY: door.y,
       site: siteIdx,
-      state: 'toTree',
+      state: sexOverride ? 'idle' : 'toTree',
       militaryPost: null,
       path: [],
       pathI: 0,
@@ -1347,7 +1357,7 @@ export class People {
       for (const p of this.people) {
         p.ageDays += elapsed;
         if (p.ageDays >= p.lifespanDays) p.needs.health = 0;
-        if (p.ageDays < 16 * 120) {
+        if (p.ageDays < 13 * 120) {
           const caregiver = (p.motherId !== null ? this.people.find(q => q.id === p.motherId) : null)
             ?? (p.fatherId !== null ? this.people.find(q => q.id === p.fatherId) : null);
           if (caregiver) {
@@ -1362,7 +1372,7 @@ export class People {
             p.needs.hunger = Math.max(0, p.needs.hunger - 0.8 * elapsed);
             p.needs.thirst = Math.max(0, p.needs.thirst - 0.8 * elapsed);
           }
-          if (p.ageDays >= 16 * 120) { p.state = 'idle'; p.timer = STEP_MINUTES; }
+          if (p.ageDays >= 13 * 120) { p.state = 'idle'; p.timer = STEP_MINUTES; }
         }
       }
       // Life records (Valdrin V2): a new job or a discovery
@@ -1390,7 +1400,7 @@ export class People {
       // settlement (more when they are curious), carrying
       // goods when their granary has a surplus.
       for (const p of this.people) {
-        if (p.ageDays < 16 * 120) continue;
+        if (p.ageDays < 18 * 120) continue;
         if (p.goal) this.checkGoal(p);
         if (!p.goal && !p.journey) this.pickGoal(p);
         if (!p.journey && p.jailedUntil < day && !p.militaryPost && p.pregnant === null && p.courting === null && this.sites.length > 1) {
@@ -1438,7 +1448,7 @@ export class People {
     this.nameSettlements(day);
     if (gameMinutesPerSecond <= 0) return;
     for (const p of this.people) {
-      if (p.ageDays < 16 * 120) continue;
+      if (p.ageDays < 13 * 120) continue;
       p.timer += dt * gameMinutesPerSecond;
       // At high clock speeds a frame can contain several game
       // minutes. Process every due step (with a small frame cap)

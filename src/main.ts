@@ -177,7 +177,7 @@ function makePeople(): People {
     },
     mineAt: (x: number, y: number, amount: number) => sim.extractAt(x, y, amount),
     temperatureAt: (x: number, y: number) => temperatureAt(x, y, world.seed),
-  }, start.x, start.y, !testMode);
+  }, start.x, start.y, !testMode, true);
   // People create the place-names (settling, travelling,
   // gossip) — the registry belongs to this seed's Names.
   pp.setNames(names);
@@ -386,6 +386,7 @@ function renderLibraryPanel():void {
 function renderSocietyPanel(): void {
   if (!societyReadout) return;
   const snapshot = society.snapshot();
+  const mindSnapshot = socialHistory.snapshot();
   const ks = kingdom.snapshot(day, snapshot.kingdoms, []);
   const lines = [
     `Day ${day} · ${snapshot.population} family members · ${snapshot.births} births · ${snapshot.deaths} deaths`,
@@ -405,7 +406,19 @@ function renderSocietyPanel(): void {
       const nameB = b ? `${b.name} ${b.surname}` : `Person ${rel.b}`;
       const status = rel.status === 'married' ? '💍 Married' : rel.status === 'courting' ? '💕 Courting' : rel.status === 'widowed' ? '🕯 Widowed' : 'Separated';
       return `• ${nameA} + ${nameB} — ${status} · affection ${Math.round(rel.affection)} · trust ${Math.round(rel.trust)}`;
-    }) : ['No relationships recorded yet. Adults may form courtships and families as the settlement grows.']),
+    }) : ['No relationships recorded yet. Teenagers can build friendships first; adult courtship takes time.']),
+    '',
+    `FRIENDSHIPS (${mindSnapshot.friendships.length})`,
+    ...(mindSnapshot.friendships.length ? mindSnapshot.friendships.slice(-12).reverse().map(friend => {
+      const a=people.peopleList().find(p=>p.id===friend.a),b=people.peopleList().find(p=>p.id===friend.b);
+      return `• ${a?.name??`Person ${friend.a}`} + ${b?.name??`Person ${friend.b}`} — ${friend.interactions} shared interactions · affection ${Math.round(friend.affection)} · trust ${Math.round(friend.trust)}`;
+    }) : ['Friendships form gradually when people spend time together nearby.']),
+    '',
+    'HUMAN DEVELOPMENT — WHAT IS MISSING NEXT',
+    ...(mindSnapshot.roadmap.length ? mindSnapshot.roadmap.map(step=>`${step.status==='complete'?'✓':step.status==='blocked'?'🔒':'→'} ${step.label} — ${step.status.toUpperCase()} · community level ${step.level} · ${step.detail}`) : ['The first daily thinking and discovery update is being prepared.']),
+    '',
+    'NPC THOUGHTS',
+    ...(mindSnapshot.minds.length ? mindSnapshot.minds.slice(0,6).map(m=>`• ${m.name}: “${m.thought}” Next: ${m.nextStep}${m.blockedReason?` Blocked: ${m.blockedReason}`:''}`) : ['No thoughts recorded yet.']),
     '',
     `KINGDOMS (${snapshot.kingdoms.length})`,
     ...(snapshot.kingdoms.length ? snapshot.kingdoms.map(k =>
@@ -662,6 +675,30 @@ function loadSocietyState(): boolean {
     return restoreSocietyState(JSON.parse(raw));
   } catch { return false; }
 }
+// The clock is saved separately from the society ledger. At 1×,
+// elapsed real time advances the world at exactly one in-game
+// minute per real minute, including while the page is closed.
+const CLOCK_SAVE_KEY = (seed:number) => `longrun-clock-v1:${seed}`;
+function saveClockState():void {
+  if(testMode)return;
+  try{localStorage.setItem(CLOCK_SAVE_KEY(world.seed),JSON.stringify({day,minutes:minutesOfDay,savedAt:Date.now(),multiplier:TIME_MULTIPLIERS[timeSpeedIdx]}));}catch{/* storage unavailable */}
+}
+function restoreClockState():boolean {
+  if(testMode)return false;
+  try{
+    const raw=localStorage.getItem(CLOCK_SAVE_KEY(world.seed));if(!raw)return false;
+    const saved=JSON.parse(raw) as {day:number;minutes:number;savedAt:number;multiplier:number};
+    if(!Number.isFinite(saved.day)||!Number.isFinite(saved.minutes)||!Number.isFinite(saved.savedAt))return false;
+    const multiplier=TIME_MULTIPLIERS.includes(saved.multiplier)?saved.multiplier:1;
+    const elapsedSeconds=Math.max(0,(Date.now()-saved.savedAt)/1000);
+    const elapsedGameMinutes=elapsedSeconds*(multiplier/60);
+    const total=(Math.max(1,Math.floor(saved.day))-1)*MINUTES_PER_DAY+Math.max(0,saved.minutes)+elapsedGameMinutes;
+    day=Math.floor(total/MINUTES_PER_DAY)+1;minutesOfDay=total%MINUTES_PER_DAY;
+    const idx=TIME_MULTIPLIERS.indexOf(multiplier);if(idx>=0)timeSpeedIdx=idx;
+    setSeasonValue(seasonOfDay(day));world.setYears(yearOfDay(day));updateClockText();
+    return true;
+  }catch{return false;}
+}
 document.getElementById('god-tools-btn')?.addEventListener('click', () => {
   if (godToolsPanel) godToolsPanel.hidden = !godToolsPanel.hidden;
 });
@@ -814,7 +851,10 @@ function windNow(): Wind {
 // override. The clock never touches world data.
 let day = 1;
 let minutesOfDay = 12 * 60;
-const TIME_SPEEDS = [1, 6, 24, 0]; // game-minutes per real second
+// One real hour is one in-game hour at 1×. Faster modes are
+// explicit 6× / 24× accelerators; pause remains a true pause.
+const TIME_MULTIPLIERS = [1, 6, 24, 0];
+const TIME_SPEEDS = TIME_MULTIPLIERS.map(multiplier => multiplier / 60); // game-minutes per real second
 let timeSpeedIdx = 0;
 let lastClockText = '';
 
@@ -882,8 +922,8 @@ const timeBtn = document.getElementById('time-btn') as HTMLButtonElement;
 
 function cycleTimeSpeed(): void {
   timeSpeedIdx = (timeSpeedIdx + 1) % TIME_SPEEDS.length;
-  const speed = TIME_SPEEDS[timeSpeedIdx];
-  timeBtn.textContent = speed === 0 ? '⏸ Paused' : `⏱ ${speed}×`;
+  const multiplier = TIME_MULTIPLIERS[timeSpeedIdx];
+  timeBtn.textContent = multiplier === 0 ? '⏸ Paused' : `⏱ ${multiplier}×`;
 }
 timeBtn?.addEventListener('click', cycleTimeSpeed);
 document.getElementById('zoom-in')?.addEventListener('click', () => setZoom(zoom * 1.25));
@@ -4193,7 +4233,7 @@ function showPersonCard(id: number): void {
   };
   const strongestWant = mind?.wants[0];
   personMindEl.textContent = mind
-    ? `🧠 Mood: ${mind.mood}. Current focus: ${focusLabels[d.state] ?? d.state}. ${d.goal ? `Long-term goal: ${d.goal.label} — ${d.goal.detail}. ` : ''}${strongestWant ? `Strongest want: ${strongestWant.reason} (${Math.round(strongestWant.urgency)}%). ` : ''}Other wants: ${mind.wants.slice(1, 5).map(w => `${w.name}: ${w.reason} (${Math.round(w.urgency)}%)`).join(' · ')}. Feelings: ${mind.emotions.slice(0, 5).map(e => `${e.name} ${e.strength}%`).join(' · ')}. Stories heard: ${mind.knownStories}.`
+    ? `🧠 Thought: ${mind.thought} Next: ${mind.nextStep}${mind.blockedReason?` Blocked: ${mind.blockedReason}`:''} Friends: ${mind.friends.join(', ')||'none yet'}. Mood: ${mind.mood}. Current focus: ${focusLabels[d.state] ?? d.state}. ${d.goal ? `Long-term goal: ${d.goal.label} — ${d.goal.detail}. ` : ''}${strongestWant ? `Strongest want: ${strongestWant.reason} (${Math.round(strongestWant.urgency)}%). ` : ''}Other wants: ${mind.wants.slice(1, 5).map(w => `${w.name}: ${w.reason} (${Math.round(w.urgency)}%)`).join(' · ')}. Feelings: ${mind.emotions.slice(0, 5).map(e => `${e.name} ${e.strength}%`).join(' · ')}. Stories heard: ${mind.knownStories}.`
     : `Current focus: ${focusLabels[d.state] ?? d.state}. Their emotional profile is forming.`;
   personKnowEl.textContent = `${know} — ${skills}`;
   // Life summary (Valdrin V2): born, jobs, discoveries,
@@ -4423,6 +4463,7 @@ function frameBody(now: number): void {
   animTime += dt;
   updateClock(dt);
   updateClockText();
+  if(!testMode&&frameCount%3600===0)saveClockState();
   // The sim ticks one game-day at a time, budgeted so a big
   // catch-up never stalls a frame.
   sim.sync(day, camera.x, camera.y);
@@ -4451,7 +4492,7 @@ function frameBody(now: number): void {
         id: p.id, name: p.name, x: p.x, y: p.y, site: p.site, siteName: detail?.siteName,
         state: p.state, needs: p.needs, race: p.race,
         traits: detail?.traits ?? { curiosity:50, intelligence:50, creativity:50, memory:50, sociability:50, cooperation:50, caution:50, ambition:50 },
-        knowledge: detail?.knowledge ?? [],
+        knowledge: detail?.knowledge ?? [], tool: detail?.tool,
       };
     }));
     const societyCitizens: SocietyCitizen[] = people.peopleList().map((p) => {
@@ -4668,6 +4709,7 @@ showSeed();
 // remembered lives where they left them. No-op in testmode
 // and when no save exists for the seed.
 loadSocietyState();
+restoreClockState();
 // The landing (Empty Island): a fresh world opens with
 // the first arrival. A loaded save already has its story.
 if (society.snapshot().events.length === 0) {
@@ -4676,7 +4718,7 @@ if (society.snapshot().events.length === 0) {
 }
 // Save again when the page goes away, so the latest day is
 // the one that comes back.
-window.addEventListener('pagehide', saveSocietyState);
+window.addEventListener('pagehide', () => { saveSocietyState(); saveClockState(); });
 // Warm the globe bake for the start centre, budgeted over
 // the first frames — so the planet is already painted when
 // the user first zooms out, instead of baking on demand.
@@ -4730,8 +4772,8 @@ function advanceYears(years: number): void {
   timeBtn.textContent = '⏸ Paused';
   advanceDays(count * DAYS_PER_YEAR);
   timeSpeedIdx = previousSpeed;
-  const speed = TIME_SPEEDS[timeSpeedIdx];
-  timeBtn.textContent = speed === 0 ? '⏸ Paused' : `⏱ ${speed}×`;
+  const multiplier = TIME_MULTIPLIERS[timeSpeedIdx];
+  timeBtn.textContent = multiplier === 0 ? '⏸ Paused' : `⏱ ${multiplier}×`;
   showEventToast(`Advanced ${count.toLocaleString()} year${count === 1 ? '' : 's'} — Year ${yearOfDay(day).toLocaleString()}`);
 }
 
@@ -4890,9 +4932,9 @@ function societySitesNow(): SocietySettlement[] {
     disasters.update(day, minutesOfDay);
     updateClockText();
   },
-  timeScale: (): number => TIME_SPEEDS[timeSpeedIdx],
+  timeScale: (): number => TIME_MULTIPLIERS[timeSpeedIdx],
   setTimeScale: (n: number) => {
-    const idx = TIME_SPEEDS.indexOf(n);
+    const idx = TIME_MULTIPLIERS.indexOf(n);
     if (idx >= 0) {
       timeSpeedIdx = idx;
       timeBtn.textContent = n === 0 ? '⏸ Paused' : `⏱ ${n}×`;
