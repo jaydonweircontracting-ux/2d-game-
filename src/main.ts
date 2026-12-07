@@ -758,7 +758,7 @@ function valdrinPlacements(): ValdrinPlacements {
   const placements: ValdrinPlacements = {
     // A route becomes active only after a resident-led ship project
     // has completed. Natural water alone never creates a vessel.
-    routes: shipRoutes(world, sites).filter(r => people.infrastructureProjects().some(q => q.kind === 'ship' && q.phase === 'completed' && q.site === r.site)),
+    routes: shipRoutes(world, sites, [...new Set(people.infrastructureProjects().filter(q => q.kind === 'ship' && q.phase === 'completed').map(q => q.site))]),
     bridges: [...bridgeSites(world, sites), ...people.infrastructureProjects().filter(q=>q.kind==='bridge'&&q.phase==='completed').map(q=>({x:q.x,y:q.y,dx:q.dx,dy:q.dy,kind:'wood' as const,site:q.site}))],
     piers: [...pierSites(world, sites), ...people.infrastructureProjects().filter(q=>q.kind==='dock'&&q.phase==='completed').map(q=>({x:q.x,y:q.y,dx:q.dx,dy:q.dy,len:q.len,site:q.site}))],
     windmills: windmillSites(world, sites, fields),
@@ -2045,13 +2045,6 @@ function drawMain(): void {
       const pos = shipAt(route, day, minutesOfDay);
       if (pos.x < x0 - 1 || pos.x > x1 + 1 || pos.y < y0 - 1 || pos.y > y1 + 1) continue;
       figures.push({ baseX: ox + (pos.x + 0.5) * s, baseY: oy + (pos.y + 1) * s, hut: false, granary: false, flip: false, person: null, fire: null, furnace: null, sturdy: false, ship: { dirX: pos.dirX, dirY: pos.dirY }, shadowRx: 10 });
-    }
-    // No founding boat: vessels only exist after the NPC shipbuilding chain.
-    if (false && vp.boat) {
-      const b = vp.boat;
-      if (b.x >= x0 - 1 && b.x <= x1 + 1 && b.y >= y0 - 1 && b.y <= y1 + 1) {
-        figures.push({ baseX: ox + (b.x + 0.5) * s, baseY: oy + (b.y + 1) * s, hut: false, granary: false, flip: false, person: null, fire: null, furnace: null, sturdy: false, beachedBoat: { dirX: b.dirX, dirY: b.dirY }, shadowRx: 8 });
-      }
     }
     for (const b of vp.bridges) {
       if (b.x < x0 || b.x > x1 || b.y < y0 || b.y > y1) continue;
