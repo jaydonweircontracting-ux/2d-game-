@@ -17,7 +17,7 @@ export interface WantValue { name:WantName; urgency:number; reason:string }
 export interface PersonMind {
   id:number; name:string; mood:EmotionName; emotions:EmotionValue[];
   wants:WantValue[]; knownStories:number; knownDiscoveries:string[];
-  thought:string; nextStep:string; blockedReason:string|null; friends:string[];
+  thought:string; nextStep:string; blockedReason:string|null; friends:string[]; stress:number; attitude:EmotionName;
 }
 export interface FriendshipRecord { a:number; b:number; affection:number; trust:number; sinceDay:number; lastInteractionDay:number; interactions:number }
 export interface DevelopmentStep { id:string; label:string; status:'complete'|'ready'|'blocked'; level:number; knownBy:number; detail:string }
@@ -60,9 +60,14 @@ export class SocialHistory {
   private friendships=new Map<string,FriendshipRecord>();
   private roadmap:DevelopmentStep[]=[];
   private culture:SocialSnapshot['culture']='gesture';
+  private stressByPerson=new Map<number,number>();
+  private recentExperiences=new Map<number,Array<{day:number;title:string;detail:string;impact:number}>>();
   update(day:number,citizens:SocialCitizen[],extraEvents:Array<{title:string;detail:string}> = []):SocialSnapshot {
     if(day===this.lastDay) return this.snapshot();
     this.lastDay=day;
+    // Stress recovers gradually; recent personal experiences, not a random
+    // daily roll, determine the emotional direction of each person's day.
+    for(const [id,value] of this.stressByPerson) this.stressByPerson.set(id,Math.max(0,value-8));
     // Friendships emerge from repeated, face-to-face time. Teenagers
     // can form friendships long before they are old enough to court.
     const present=citizens.filter(p=>p.state!=='dead');
@@ -87,7 +92,8 @@ export class SocialHistory {
       const n=p.needs, t=p.traits;
       const low=Math.min(n.hunger,n.thirst,n.energy,n.warmth,n.health);
       const fear=clamp((100-n.health)*0.65+(100-n.warmth)*0.2+t.caution*0.15);
-      const stress=clamp((100-n.hunger)*0.22+(100-n.thirst)*0.24+(100-n.energy)*0.2+(100-n.warmth)*0.16+(100-n.health)*0.18);
+      const baselineStress=clamp((100-n.hunger)*0.12+(100-n.thirst)*0.16+(100-n.energy)*0.12+(100-n.warmth)*0.12+(100-n.health)*0.18);
+      const stress=clamp(baselineStress+(this.stressByPerson.get(p.id)??0));
       const curious=clamp(t.curiosity*0.55+t.intelligence*0.2+t.creativity*0.25);
       const lonely=clamp((100-t.sociability)*0.2+(p.state==='idle'?25:0));
       const hopeful=clamp(n.health*0.35+n.energy*0.2+n.hunger*0.2+t.ambition*0.25);
@@ -134,7 +140,12 @@ export class SocialHistory {
       }
       const friends=[...this.friendships.values()].filter(f=>(f.a===p.id||f.b===p.id)&&f.interactions>=2)
         .map(f=>citizens.find(other=>other.id===(f.a===p.id?f.b:f.a))?.name).filter((name):name is string=>!!name);
-      const mind:PersonMind={id:p.id,name:p.name,mood:emotions[0].name,emotions,wants,knownStories:this.rumours.filter(r=>r.knownBy.includes(p.id)).length,knownDiscoveries,thought,nextStep,blockedReason,friends};
+      const attitude:EmotionName=stress>=72?'stressed':emotions.find(e=>e.name!=='content'&&e.strength>=55)?.name??'content';
+      const experiences=this.recentExperiences.get(p.id)??[];
+      const latest=experiences[experiences.length-1];
+      if(latest&&day-latest.day<=2&&latest.impact>0&&stress<65) thought=`I am encouraged by what happened recently: ${latest.title.toLowerCase()}.`;
+      else if(latest&&day-latest.day<=2&&latest.impact<0) thought=`I am still troubled by ${latest.title.toLowerCase()}. I need to be careful today.`;
+      const mind:PersonMind={id:p.id,name:p.name,mood:attitude,attitude,stress:Math.round(stress),emotions,wants,knownStories:this.rumours.filter(r=>r.knownBy.includes(p.id)).length,knownDiscoveries,thought,nextStep,blockedReason,friends};
       mindById.set(p.id,mind);
       for(const k of p.knowledge) {
         if(k.level<=0) continue;
@@ -242,7 +253,17 @@ export class SocialHistory {
   recordEvent(day:number,site:number,title:string,detail:string,witnesses:Array<{id:number;name:string}> = []):void {
     if(!title.trim()||!detail.trim()) return;
     if(!this.chronicle.some(c=>c.day===day&&c.title===title)) this.chronicle.push({day,title,detail});
-    for(const w of witnesses.slice(0,5)) this.addRumour(day,site,title,detail,w.name,w.name,0,95,[w.id]);
+    const text=`${title} ${detail}`.toLowerCase();
+    const negative=/death|died|injur|attack|raid|storm|flood|fire destroyed|starv|thirst|cold|failed|lost|ill|sick|danger|betray/.test(text);
+    const positive=/discover|learn|friend|born|birth|harvest|built|completed|safe|healed|helped|shared|successful|found/.test(text);
+    const impact=negative?-24:positive?14:-3;
+    for(const w of witnesses.slice(0,5)) {
+      this.addRumour(day,site,title,detail,w.name,w.name,0,95,[w.id]);
+      const prior=this.stressByPerson.get(w.id)??0;
+      this.stressByPerson.set(w.id,clamp(prior+impact));
+      const list=this.recentExperiences.get(w.id)??[];
+      list.push({day,title,detail,impact});this.recentExperiences.set(w.id,list.slice(-12));
+    }
   }
   person(id:number):PersonMind|null{return this.minds.find(m=>m.id===id)||null}
   snapshot():SocialSnapshot {
