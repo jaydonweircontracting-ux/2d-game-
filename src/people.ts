@@ -432,8 +432,8 @@ export interface Person {
   /** Needs, traits, skills and knowledge (Milestones 2–3). */
   needs: Needs;
   /** Emotional carry-over supplied by the daily social simulation. */
-  stress: number;
-  attitude: 'content'|'curious'|'afraid'|'stressed'|'lonely'|'hopeful'|'angry'|'sad';
+  stress?: number;
+  attitude?: 'content'|'curious'|'afraid'|'stressed'|'lonely'|'hopeful'|'angry'|'sad';
   traits: Traits;
   /** Special traits (WorldBox traits): rare flags with
    * real effects — learning, needs, speed, water, and
@@ -1945,7 +1945,7 @@ export class People {
     // High accumulated stress changes priorities after survival needs:
     // tired, overwhelmed people withdraw to recover instead of pursuing
     // ambitious projects. Critical hunger/thirst/warmth checks remain above.
-    if (p.stress >= 82 && p.needs.energy < 68) { this.goRest(p); return; }
+    if ((p.stress ?? 0) >= 82 && p.needs.energy < 68) { this.goRest(p); return; }
     // Social first: lonely people seek company; calm people can also teach.
     if (this.social(p)) return;
     // Eat what you carry before walking anywhere — bread
@@ -2032,7 +2032,7 @@ export class People {
     // chooses work and journeys that serve it — build a
     // house, learn a craft, raise a family, see the far
     // coast, found a settlement, master a trade.
-    if (this.doGoalWork(p) && p.stress < 72 && p.attitude !== 'afraid' && p.attitude !== 'sad') return;
+    if ((p.stress ?? 0) < 72 && p.attitude !== 'afraid' && p.attitude !== 'sad' && this.doGoalWork(p)) return;
     // Work (Valdrin V3 governance): the realm's wages and
     // decree steer which job a person picks — the brain
     // still decides, the law only shifts the weights.
