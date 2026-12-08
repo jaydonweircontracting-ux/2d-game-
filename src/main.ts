@@ -1912,40 +1912,11 @@ function drawMain(): void {
     gameCtx.fillStyle = `rgba(255, 255, 255, ${a.toFixed(3)})`;
     gameCtx.fillRect(w.px + (8 + h * 16) * zoom, w.py + (6 + h * 18) * zoom, 3 * zoom, 3 * zoom);
   }
-  // Foam and shore wash: water beside land gets a foam line
-  // on its shore edge, pulsing with the wash, and a soft pale
-  // band that slides in and out over the shallows.
-  for (const w of waterTiles) {
-    const t = world.tileAt(w.tx, w.ty);
-    // Shore? Any land neighbour (not water/shallow).
-    let shore = false;
-    let shoreDx = 0;
-    let shoreDy = 0;
-    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
-      const nt = world.tileAt(w.tx + dx, w.ty + dy);
-      if (nt !== 'water' && nt !== 'shallow') {
-        shore = true;
-        shoreDx = dx;
-        shoreDy = dy;
-        break;
-      }
-    }
-    if (!shore) continue;
-    const h = hash2(w.tx, w.ty, world.seed ^ 0xf0a);
-    const wash = 0.5 + 0.5 * Math.sin(animTime * 0.9 + h * 9);
-    // Foam line on the shore edge.
-    gameCtx.fillStyle = `rgba(255, 255, 255, ${(0.25 + 0.45 * wash).toFixed(3)})`;
-    if (shoreDy !== 0) {
-      gameCtx.fillRect(w.px + 2 * zoom, w.py + (shoreDy > 0 ? s - 4 * zoom : 2 * zoom), s - 4 * zoom, 2 * zoom);
-    } else {
-      gameCtx.fillRect(w.px + (shoreDx > 0 ? s - 4 * zoom : 2 * zoom), w.py + 2 * zoom, 2 * zoom, s - 4 * zoom);
-    }
-    // Shore wash over the shallows: a pale band sliding in.
-    if (t === 'shallow') {
-      gameCtx.fillStyle = `rgba(255, 255, 255, ${(0.06 + 0.1 * wash).toFixed(3)})`;
-      gameCtx.fillRect(w.px + 2 * zoom, w.py + 2 * zoom, s - 4 * zoom, s - 4 * zoom);
-    }
-  }
+  // Keep the water surface subtle. Tile-sized white foam edges and
+  // pale full-cell wash patches created bright rectangular outlines
+  // over neighbouring land at mobile zoom, making the overlay look
+  // like debug grid boxes. Natural shore shape is already baked into
+  // the terrain; drifting glints above provide the only live shimmer.
 
   // Worn trails: dirt patches where people walk, drawn on the
   // ground before the plants (a path is ground, not a plant).
