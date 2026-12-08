@@ -431,6 +431,9 @@ export interface Person {
   timer: number;
   /** Needs, traits, skills and knowledge (Milestones 2–3). */
   needs: Needs;
+  /** Emotional carry-over supplied by the daily social simulation. */
+  stress: number;
+  attitude: 'content'|'curious'|'afraid'|'stressed'|'lonely'|'hopeful'|'angry'|'sad';
   traits: Traits;
   /** Special traits (WorldBox traits): rare flags with
    * real effects — learning, needs, speed, water, and
@@ -1939,8 +1942,11 @@ export class People {
    * drink, eat, warm up, rest, keep the fire fed, work for
    * wood, learn, live. */
   private decide(p: Person): void {
-    // Social first: teaching and sharing happen when people
-    // are together — before anyone wanders off to work.
+    // High accumulated stress changes priorities after survival needs:
+    // tired, overwhelmed people withdraw to recover instead of pursuing
+    // ambitious projects. Critical hunger/thirst/warmth checks remain above.
+    if (p.stress >= 82 && p.needs.energy < 68) { this.goRest(p); return; }
+    // Social first: lonely people seek company; calm people can also teach.
     if (this.social(p)) return;
     // Eat what you carry before walking anywhere — bread
     // first (it restores the most), then foraged food.
@@ -2026,7 +2032,7 @@ export class People {
     // chooses work and journeys that serve it — build a
     // house, learn a craft, raise a family, see the far
     // coast, found a settlement, master a trade.
-    if (this.doGoalWork(p)) return;
+    if (this.doGoalWork(p) && p.stress < 72 && p.attitude !== 'afraid' && p.attitude !== 'sad') return;
     // Work (Valdrin V3 governance): the realm's wages and
     // decree steer which job a person picks — the brain
     // still decides, the law only shifts the weights.
@@ -5515,6 +5521,11 @@ export class People {
   // — Probe-only setters and forced actions (the sim never
   // calls these; they set up a state and let the real
   // systems run from there). —
+
+  setPersonPsychology(id:number,stress:number,attitude:'content'|'curious'|'afraid'|'stressed'|'lonely'|'hopeful'|'angry'|'sad'):boolean {
+    const p=this.people.find(q=>q.id===id);if(!p)return false;
+    p.stress=Math.max(0,Math.min(100,stress));p.attitude=attitude;return true;
+  }
 
   setPersonNeeds(id: number, patch: Partial<Needs>): boolean {
     const p = this.people.find((q) => q.id === id);
