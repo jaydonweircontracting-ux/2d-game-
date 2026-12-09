@@ -5591,9 +5591,9 @@ let lastDriftScanYear = 1;
 function scanDrift(fromYear: number, toYear: number): void {
   if (toYear <= fromYear) return;
   const regions: Array<[number, number, number, number]> = [
-    [camera.x - 96, camera.y - 96, camera.x + 96, camera.y + 96],
+    [camera.x - 64, camera.y - 64, camera.x + 64, camera.y + 64],
   ];
-  for (const s of people.siteList()) regions.push([s.x - 48, s.y - 48, s.x + 48, s.y + 48]);
+  for (const s of people.siteList()) regions.push([s.x - 32, s.y - 32, s.x + 32, s.y + 32]);
   const seen = new Set<string>();
   let recorded = 0;
   for (const [x0, y0, x1, y1] of regions) {

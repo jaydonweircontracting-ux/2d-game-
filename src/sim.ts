@@ -492,10 +492,11 @@ export class Sim {
    * the living plants decide (that chunk's state is fixed
    * during its tick), but a far chunk's live state depends
    * on visit order, so there the static tree field decides
-   * — a same-species tree tile counts as occupied. */
+   * — a same-species tree tile counts as occupied.
+   * The fill stops the moment it finds a foreign tree, so
+   * a mainland forest costs a few dozen tiles, not the
+   * whole 200-tile cap — the check runs every tick. */
   private isolatedSpecies(x: number, y: number, species: TreeSpecies, years: number, variantId: string | null): boolean {
-    const comp = landComponent(this.seed, x, y, years, 200);
-    if (comp.tiles.size === 0 || comp.tiles.size >= 200) return false;
     const allowed = new Set<string | null>();
     let cur = variantId;
     while (cur) {
@@ -506,21 +507,34 @@ export class Sim {
     }
     const ccx = Math.floor(x / CHUNK_TILES);
     const ccy = Math.floor(y / CHUNK_TILES);
-    for (const k of comp.tiles) {
-      const comma = k.indexOf(',');
-      const tx = Number(k.slice(0, comma));
-      const ty = Number(k.slice(comma + 1));
-      if (tx === x && ty === y) continue;
-      if (treeSpeciesAt(tx, ty, this.seed) !== species) continue;
-      if (Math.floor(tx / CHUNK_TILES) === ccx && Math.floor(ty / CHUNK_TILES) === ccy) {
-        const other = this.plantAt(tx, ty);
-        if (!other || other.kind !== 'tree') continue;
-        const otherVariant = other.variant ?? null;
-        if (variantId !== null && otherVariant === variantId) continue;
-        if (variantId !== null && allowed.has(otherVariant)) continue;
-        return false;
+    const seen = new Set<number>();
+    const keyOf = (tx: number, ty: number): number => (ty + 2048) * 4096 + (tx + 2048);
+    const queue: Array<[number, number]> = [[x, y]];
+    seen.add(keyOf(x, y));
+    while (queue.length > 0) {
+      const [cx, cy] = queue.pop()!;
+      if (seen.size >= 200) return false;
+      if (!(cx === x && cy === y) && treeSpeciesAt(cx, cy, this.seed) === species) {
+        if (Math.floor(cx / CHUNK_TILES) === ccx && Math.floor(cy / CHUNK_TILES) === ccy) {
+          const other = this.plantAt(cx, cy);
+          if (other && other.kind === 'tree') {
+            const otherVariant = other.variant ?? null;
+            if (variantId === null) return false;
+            if (otherVariant !== variantId && !allowed.has(otherVariant)) return false;
+          }
+        } else {
+          return false;
+        }
       }
-      return false;
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
+        const nx = cx + dx;
+        const ny = cy + dy;
+        const k = keyOf(nx, ny);
+        if (seen.has(k)) continue;
+        if (elevationAt(nx, ny, this.seed, years) < SEA_LEVEL) continue;
+        seen.add(k);
+        queue.push([nx, ny]);
+      }
     }
     return true;
   }

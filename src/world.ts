@@ -328,24 +328,35 @@ export function depthAt(x: number, y: number, seed: number, years = 0): WaterDep
  * the wander is the fbm field now minus the fbm field at
  * year 0, so the praised year-0 world is byte-identical
  * and biomes only migrate as the centuries pass. Slow
- * (features over ~250 years), bounded to ±0.12. */
+ * (features over ~250 years), bounded to ±0.12. Memoized
+ * per (seed, years): temperatureAt calls this per tile,
+ * and the value only changes when the year does. */
+let driftMemo = { seed: -1, years: -1, value: 0 };
 export function climateDriftTemp(seed: number, years = 0): number {
   if (years <= 0) return 0;
+  if (driftMemo.seed === seed && driftMemo.years === years) return driftMemo.value;
   const base = fbm(3.7, 7.7, seed ^ 0xc11a, 2);
   const now = fbm(3.7 + years * 0.004, 7.7, seed ^ 0xc11a, 2);
-  return Math.max(-0.12, Math.min(0.12, (now - base) * 0.3));
+  const value = Math.max(-0.12, Math.min(0.12, (now - base) * 0.3));
+  driftMemo = { seed, years, value };
+  return value;
 }
 
 /** The warm belt's centre row — moves with the seed, and
  * drifts slowly with the centuries (0 at year 0, so the
  * year-0 world is unchanged): the equator wanders up to
  * ~±24 tiles, which drags the temperature bands — and the
- * biomes that follow them — across the map over deep time. */
+ * biomes that follow them — across the map over deep time.
+ * Memoized per (seed, years), like the drift above. */
+let equatorMemo = { seed: -1, years: -1, value: 0 };
 export function equatorY(seed: number, years = 0): number {
   const base = (hash2(0, 0, seed ^ 0xe9a7) - 0.5) * 240;
   if (years <= 0) return base;
+  if (equatorMemo.seed === seed && equatorMemo.years === years) return equatorMemo.value;
   const wob = fbm(11.1 + years * 0.002, 3.3, seed ^ 0xe9b, 2) - fbm(11.1, 3.3, seed ^ 0xe9b, 2);
-  return base + Math.max(-60, Math.min(60, wob * 120));
+  const value = base + Math.max(-60, Math.min(60, wob * 120));
+  equatorMemo = { seed, years, value };
+  return value;
 }
 
 export function temperatureAt(x: number, y: number, seed: number, years = 0): number {
