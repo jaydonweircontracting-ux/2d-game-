@@ -469,7 +469,7 @@ export class Sim {
         if (e < SEA_LEVEL) continue; // water tiles stay wet
         let m = c.moisture[i];
         if (rain) m += 0.35;
-        const temp = temperatureAt(x, y, seed);
+        const temp = temperatureAt(x, y, seed, years);
         // Evaporation is moisture-limited: dry soil loses water
         // much slower than wet soil, so a rainless spell thins
         // moisture out over weeks instead of crashing it to zero
@@ -544,7 +544,7 @@ export class Sim {
       // faster than wheat; a tended (cultivated) tree grows
       // faster than a wild one.
       if (p.stage !== 'mature') {
-        const temp = temperatureAt(x, y, seed);
+        const temp = temperatureAt(x, y, seed, years);
         const waterF = smoothstep(0.1, 0.5, soil.moisture);
         const fertF = 0.3 + 0.7 * soil.fertility;
         const tempF = clamp01((temp - MIN_TEMP[p.kind]) / 0.3);

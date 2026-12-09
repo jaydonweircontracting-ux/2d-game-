@@ -1844,6 +1844,39 @@ const shakeLater = dis.shakeAmp(qDay, 400);
 const kinds = new Set(dis.log.map((e) => e.kind));
 check('forced quake shakes now and not later; the log records every forced event', shakeNow > 0 && shakeLater === 0 && ['storm', 'fire', 'eruption', 'tornado', 'tsunami', 'mudslide', 'quake'].every((k) => kinds.has(k)), { shakeNow, shakeLater, kinds: [...kinds] });
 
+// — 15b. Deep time (Specieon): drift moves coastlines,
+// bridges rise and seas open, asteroids are rare, and
+// the climate wanders over centuries. All pure functions
+// of (seed, years / day). —
+const { build: buildDeep } = require('esbuild');
+await buildDeep({ entryPoints: ['src/deeptime.ts'], bundle: true, format: 'esm', outfile: '/tmp/lr-deeptime-test.mjs', logLevel: 'silent' });
+const DT = await import('/tmp/lr-deeptime-test.mjs');
+const flips100 = DT.coastFlips(42, 0, 100, -256, -256, 255, 255);
+const flips100b = DT.coastFlips(42, 0, 100, -256, -256, 255, 255);
+check('drift moves coastlines both ways in 100 years (land->sea and sea->land)', flips100.landToSeaTotal > 50 && flips100.seaToLandTotal > 50, { landToSea: flips100.landToSeaTotal, seaToLand: flips100.seaToLandTotal });
+check('coast flips are deterministic for a seed', JSON.stringify(flips100) === JSON.stringify(flips100b), { landToSea: flips100.landToSeaTotal });
+const bridgeRift = DT.bridgeAndRiftEvents(42, 0, 500, -256, -256, 255, 255, 100);
+const bridges = bridgeRift.filter((e) => e.kind === 'bridge');
+const rifts = bridgeRift.filter((e) => e.kind === 'rift');
+check('land bridges rise and seas open over 500 years (both kinds found)', bridges.length >= 3 && rifts.length >= 5, { bridges: bridges.length, rifts: rifts.length, sample: bridgeRift.slice(0, 3) });
+const bridgeTileOk = bridges.length > 0 && DT.isLandAt(42, bridges[0].x, bridges[0].y, 0) === false && DT.isLandAt(42, bridges[0].x, bridges[0].y, 500) === true;
+const riftTileOk = rifts.length > 0 && DT.isLandAt(42, rifts[0].x, rifts[0].y, 0) === true && DT.isLandAt(42, rifts[0].x, rifts[0].y, 500) === false;
+check('a bridge tile really was sea and is land; a rift tile really was land and is sea', bridgeTileOk && riftTileOk, { bridgeTileOk, riftTileOk });
+const comp = DT.landComponent(42, -200, -200, 0);
+const comp2 = DT.landComponent(42, -200, -200, 0);
+check('land components: a land tile belongs to its own component, deterministically', comp.tiles.size > 0 && comp.tiles.has('-200,-200') && JSON.stringify([...comp.tiles].sort()) === JSON.stringify([...comp2.tiles].sort()), { size: comp.tiles.size, anchor: comp.anchor });
+const waterComp = DT.landComponent(42, 192, -200, 0);
+check('land components: an ocean tile has an empty component', waterComp.tiles.size === 0, { size: waterComp.tiles.size });
+check('climate drift is zero at year 0, bounded and non-zero over centuries', DT.climateDriftTemp(42, 0) === 0 && Math.abs(DT.climateDriftTemp(42, 100)) > 0.01 && Math.abs(DT.climateDriftTemp(42, 100)) <= 0.13 && Math.abs(DT.climateDriftTemp(42, 500)) <= 0.13 && Math.abs(DT.climateDriftTemp(42, 1000)) <= 0.13, { d100: +DT.climateDriftTemp(42, 100).toFixed(4), d500: +DT.climateDriftTemp(42, 500).toFixed(4), d1000: +DT.climateDriftTemp(42, 1000).toFixed(4) });
+const cs500 = DT.climateShift(42, 0, 500, -256, -256, 255, 255);
+check('biomes migrate over 500 years (a real share of tiles changes biome)', cs500.biomeChanged / cs500.total > 0.005, { biomeChanged: cs500.biomeChanged, total: cs500.total, tempDelta: +cs500.tempDelta.toFixed(4) });
+const ast42 = DT.asteroidsInRange(42, 1, 10000);
+const ast42b = DT.asteroidsInRange(42, 1, 10000);
+check('asteroids are rare (a handful per 10,000 days) and deterministic', ast42.length >= 1 && ast42.length <= 8 && JSON.stringify(ast42) === JSON.stringify(ast42b), { count: ast42.length, days: ast42.map((a) => a.day) });
+const firstAst = ast42[0];
+const dimOk = firstAst && DT.impactDim(42, firstAst.day) === 0.4 && DT.impactDim(42, firstAst.day + 100) === 0.4 && DT.impactDim(42, firstAst.day + 200) === 1 && DT.impactDim(42, 1) === 1;
+check('impact winter dims growth for 180 days after a strike, then clears', !!dimOk, { firstStrike: firstAst?.day, dimAtStrike: firstAst ? DT.impactDim(42, firstAst.day) : null });
+
 // — 16. Emergent naming in People: settlements name
 // themselves as people settle, travellers name the land
 // they walk, and gossip spreads names. Same seed + same

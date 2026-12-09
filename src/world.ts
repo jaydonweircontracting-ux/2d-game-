@@ -324,16 +324,35 @@ export function depthAt(x: number, y: number, seed: number, years = 0): WaterDep
 
 // — Climate —
 
-/** The warm belt's centre row — moves with the seed. */
-export function equatorY(seed: number): number {
-  return (hash2(0, 0, seed ^ 0xe9a7) - 0.5) * 240;
+/** Deep-time climate drift, 0 at year 0 by construction:
+ * the wander is the fbm field now minus the fbm field at
+ * year 0, so the praised year-0 world is byte-identical
+ * and biomes only migrate as the centuries pass. Slow
+ * (features over ~250 years), bounded to ±0.12. */
+export function climateDriftTemp(seed: number, years = 0): number {
+  if (years <= 0) return 0;
+  const base = fbm(3.7, 7.7, seed ^ 0xc11a, 2);
+  const now = fbm(3.7 + years * 0.004, 7.7, seed ^ 0xc11a, 2);
+  return Math.max(-0.12, Math.min(0.12, (now - base) * 0.3));
+}
+
+/** The warm belt's centre row — moves with the seed, and
+ * drifts slowly with the centuries (0 at year 0, so the
+ * year-0 world is unchanged): the equator wanders up to
+ * ~±24 tiles, which drags the temperature bands — and the
+ * biomes that follow them — across the map over deep time. */
+export function equatorY(seed: number, years = 0): number {
+  const base = (hash2(0, 0, seed ^ 0xe9a7) - 0.5) * 240;
+  if (years <= 0) return base;
+  const wob = fbm(11.1 + years * 0.002, 3.3, seed ^ 0xe9b, 2) - fbm(11.1, 3.3, seed ^ 0xe9b, 2);
+  return base + Math.max(-60, Math.min(60, wob * 120));
 }
 
 export function temperatureAt(x: number, y: number, seed: number, years = 0): number {
   const e = elevationAt(x, y, seed, years);
-  const lat = Math.abs(y - equatorY(seed)) / 360;
+  const lat = Math.abs(y - equatorY(seed, years)) / 360;
   const noise = (fbm(x * 0.01 + 2.2, y * 0.01 + 6.6, seed ^ 0x7e9, 2) - 0.5) * 0.3;
-  return clamp01(1 - lat * 1.5 - Math.max(0, e - 0.45) * 1.1 + noise);
+  return clamp01(1 - lat * 1.5 - Math.max(0, e - 0.45) * 1.1 + noise + climateDriftTemp(seed, years));
 }
 
 export function rainfallAt(x: number, y: number, seed: number): number {
