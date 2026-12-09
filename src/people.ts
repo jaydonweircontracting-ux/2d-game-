@@ -395,7 +395,7 @@ export interface Person {
   path: Array<{ x: number; y: number }>;
   pathI: number;
   /** Tree tile being chopped, or the walk destination. */
-  target: { x: number; y: number; flip?: boolean; tent?: boolean; animalId?: number } | null;
+  target: { x: number; y: number; flip?: boolean; tent?: boolean; animalId?: number; captureAnimal?: boolean } | null;
   chopLeft: number;
   gatherLeft: number;
   buildLeft: number;
@@ -1686,7 +1686,7 @@ export class People {
       case 'toAnimal': {
         const animal = p.target?.animalId === undefined ? null : this.w.animalsNear?.(p.x, p.y, 3).find(a => a.id === p.target!.animalId) ?? null;
         if (!animal || !animal.alive) { p.target = null; this.decide(p); }
-        else p.state = p.knowledge.levelOf('animal-husbandry') >= 3 && !animal.domesticated ? 'captureAnimal' : 'huntAnimal';
+        else p.state = p.target?.captureAnimal ? 'captureAnimal' : 'huntAnimal';
         break;
       }
       case 'huntAnimal': {
@@ -2397,7 +2397,7 @@ export class People {
       const targets=dirs.map(d=>({x:animal.x+d.x,y:animal.y+d.y})).filter(t=>this.walkable(t.x,t.y));
       const hit=this.findFirstApproach({x:p.x,y:p.y},targets,20000,p,{seen:null});
       if(!hit) continue;
-      p.target={x:animal.x,y:animal.y,animalId:animal.id};
+      p.target={x:animal.x,y:animal.y,animalId:animal.id,captureAnimal:capture};
       p.path=hit.path;p.pathI=0;p.state='toAnimal';
       if(hit.path.length===0) p.state=capture?'captureAnimal':'huntAnimal';
       return true;
@@ -3021,13 +3021,14 @@ export class People {
       if (tracking >= 3 && hunting === 0) { p.observeProg++; if (p.observeProg >= this.observeThreshold(p)) { p.knowledge.observe('hunting'); p.observeProg=0; } p.state='idle'; p.wait=1; return true; }
       if (tracking >= 3 && hunting <= 2 && this.rng() < this.experimentRate(p)) { this.runExperiment(p,'hunting'); p.state='idle'; p.wait=1; return true; }
     }
-    const hasTame = nearbyAnimals.some(a => a.alive && a.domesticated && a.ownerSite === p.site);
+    const sameSpeciesHerd = nearbyAnimals.some(a => a.alive && !a.domesticated &&
+      nearbyAnimals.filter(b => b.alive && !b.domesticated && b.species === a.species).length >= 2);
     const husbandry = p.knowledge.levelOf('animal-husbandry');
-    if (hasTame && hunting >= 3 && husbandry === 0) {
+    if (sameSpeciesHerd && hunting >= 3 && husbandry === 0) {
       p.observeProg++; if (p.observeProg >= this.observeThreshold(p)) { p.knowledge.observe('animal-husbandry'); p.observeProg=0; }
       p.state='idle'; p.wait=1; return true;
     }
-    if (hasTame && husbandry >= 1 && husbandry <= 2 && p.carried >= 1 && this.rng() < this.experimentRate(p)) {
+    if (sameSpeciesHerd && husbandry >= 1 && husbandry <= 2 && p.carried >= 1 && this.rng() < this.experimentRate(p)) {
       this.runExperiment(p,'animal-husbandry'); p.state='idle'; p.wait=1; return true;
     }
     const nearCrop = this.adjacentPlant(p, 'crop');
