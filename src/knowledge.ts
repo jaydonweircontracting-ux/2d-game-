@@ -54,6 +54,9 @@ export const DISCOVERIES: DiscoveryDef[] = [
   // with seeds in hand near home. No stone prerequisite —
   // planting is older than knapping in this world.
   { id: 'farming', name: 'Farming', teachMin: 4, teachGives: 3, prereq: null },
+  { id: 'animal-tracking', name: 'Animal tracking', teachMin: 4, teachGives: 3, prereq: null },
+  { id: 'hunting', name: 'Hunting', teachMin: 4, teachGives: 3, prereq: { id: 'animal-tracking', level: 3 } },
+  { id: 'animal-husbandry', name: 'Animal husbandry', teachMin: 4, teachGives: 3, prereq: { id: 'hunting', level: 3 } },
   // Industry (Milestone 6): mining, smelting, alloys, iron.
   // Mining needs stone tools to chip ore; smelting needs
   // mining (and, in the brain, fire — the knowledge table
