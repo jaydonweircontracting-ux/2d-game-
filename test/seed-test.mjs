@@ -1335,6 +1335,122 @@ check('same seed + same forced pregnancy = same births',
   !!detA && !!detB && detA.dueDay === detB.dueDay && wDetA.stats().births === wDetB.stats().births,
   { dueDay: detA?.dueDay, birthsA: wDetA.stats().births, birthsB: wDetB.stats().births });
 
+// — 13e. NPC mind wiring: the strongest want steers
+// decide() through the same brain — fear flees danger,
+// loneliness seeks company, stress rests, curiosity
+// explores. Needs stay authoritative for survival. —
+function bareWorld(danger) {
+  return {
+    terrainAt: () => 'grass',
+    plantAt: () => null,
+    harvestAt: () => null,
+    ...(danger ? { dangerAt: () => ({ ...danger }) } : {}),
+  };
+}
+function freshPerson(pp, id) {
+  const p = pp.people.find((q) => q.id === id);
+  pp.setPersonNeeds(id, { hunger: 90, thirst: 90, energy: 90, warmth: 80, health: 100 });
+  return p;
+}
+// Fear: an afraid person with a fire three tiles away
+// flees it — the new target lies farther from the danger
+// than the person does.
+const ppFear = new P.People(42, bareWorld({ kind: 'fire', x: 33, y: 0 }), 0, 0, false, true);
+const fearP = freshPerson(ppFear, 0);
+ppFear.directPerson(0, 30, 0);
+ppFear.setPersonPsychology(0, 30, 'afraid', { name: 'safety', urgency: 80, reason: 'A fire burns nearby and I am afraid.' });
+ppFear['decide'](fearP);
+check('an afraid person flees a nearby danger instead of working',
+  (fearP.state === 'walk' || fearP.state === 'toHome') && fearP.target !== null
+    && Math.hypot(fearP.target.x - 33, fearP.target.y - 0) > Math.hypot(30 - 33, 0),
+  { state: fearP.state, target: fearP.target });
+// Fear without a danger in sight still seeks shelter:
+// an afraid person goes home instead of working.
+const ppSafe = new P.People(42, bareWorld(null), 0, 0, false, true);
+const safeP = freshPerson(ppSafe, 0);
+ppSafe.setPersonPsychology(0, 30, 'afraid', { name: 'safety', urgency: 70, reason: 'I feel unsafe out here.' });
+ppSafe['decide'](safeP);
+check('an afraid person with no danger in sight goes home to shelter',
+  (safeP.state === 'toHome' || safeP.state === 'idle') && safeP.x === safeP.homeX && safeP.y === safeP.homeY,
+  { state: safeP.state });
+// Loneliness: a lonely person with nobody in reach walks
+// to the nearest person at their settlement.
+const ppLone = new P.People(42, bareWorld(null), 0, 0, false, true);
+const loneP = freshPerson(ppLone, 0);
+ppLone.directPerson(0, 30, 0);
+ppLone.setPersonPsychology(0, 20, 'lonely', { name: 'belonging', urgency: 70, reason: 'I have nobody to talk to.' });
+ppLone['decide'](loneP);
+const loneNearest = ppLone.people.filter((q) => q.id !== 0)
+  .reduce((best, q) => Math.min(best, Math.hypot(q.x - loneP.target.x, q.y - loneP.target.y)), Infinity);
+check('a lonely person walks to the nearest person at their settlement',
+  loneP.state === 'walk' && loneP.target !== null && loneNearest <= 2,
+  { state: loneP.state, target: loneP.target, nearestOther: loneNearest });
+// Stress: rest as the driving want sends a tired person
+// home to rest instead of to work.
+const ppRest = new P.People(42, bareWorld(null), 0, 0, false, true);
+const restP = freshPerson(ppRest, 0);
+ppRest.directPerson(0, 30, 0);
+ppRest.setPersonNeeds(0, { hunger: 90, thirst: 90, energy: 40, warmth: 80, health: 100 });
+ppRest.setPersonPsychology(0, 60, 'stressed', { name: 'rest', urgency: 60, reason: 'I am worn out and need sleep.' });
+ppRest['decide'](restP);
+check('built-up stress with rest as the driving want sends a person home to rest',
+  restP.state === 'rest' || restP.state === 'toRest',
+  { state: restP.state });
+// Curiosity: a person whose driving want is knowledge
+// explores instead of standing idle — twenty decisions
+// in a row all end in a walk. Without the want, the
+// same twenty decisions idle about half the time.
+function wanderCount(pp, id) {
+  const p = pp.people.find((q) => q.id === id);
+  let walks = 0;
+  for (let i = 0; i < 20; i++) {
+    p.state = 'idle'; p.wait = 0; p.path = []; p.pathI = 0; p.target = null;
+    pp['decide'](p);
+    if (p.state === 'walk') walks++;
+  }
+  return walks;
+}
+const ppKnow = new P.People(42, bareWorld(null), 0, 0, false, true);
+freshPerson(ppKnow, 0);
+ppKnow.setPersonPsychology(0, 10, 'curious', { name: 'knowledge', urgency: 70, reason: 'I want to see what is out there.' });
+const knowWalks = wanderCount(ppKnow, 0);
+const ppCtrl = new P.People(42, bareWorld(null), 0, 0, false, true);
+freshPerson(ppCtrl, 0);
+const ctrlWalks = wanderCount(ppCtrl, 0);
+check('a curious person explores on every idle decision; without the want they often stand idle',
+  knowWalks === 20 && ctrlWalks < 20, { knowWalks, ctrlWalks });
+// Needs stay authoritative: a hungry lonely person
+// gathers food first instead of seeking company.
+const ppHungry = new P.People(42, stubWorld(42), 0, 0, false, true);
+const hungryP = freshPerson(ppHungry, 0);
+ppHungry.setPersonNeeds(0, { hunger: 20, thirst: 90, energy: 90, warmth: 80, health: 100 });
+ppHungry.setPersonPsychology(0, 20, 'lonely', { name: 'belonging', urgency: 70, reason: 'I have nobody to talk to.' });
+ppHungry['decide'](hungryP);
+check('hunger beats loneliness: a hungry person gathers food before seeking company',
+  hungryP.state === 'toFood' || hungryP.state === 'gather' || hungryP.state === 'eat',
+  { state: hungryP.state });
+// A danger arriving on top of a working person
+// interrupts the work: the chop stops and the person flees.
+const ppStep = new P.People(42, bareWorld({ kind: 'fire', x: 32, y: 0 }), 0, 0, false, true);
+const stepP = freshPerson(ppStep, 0);
+ppStep.directPerson(0, 30, 0);
+ppStep.setPersonPsychology(0, 30, 'afraid', { name: 'safety', urgency: 80, reason: 'A fire burns nearby and I am afraid.' });
+stepP.state = 'chop';
+stepP.chopLeft = 5;
+ppStep['step'](stepP, 2);
+check('a danger within three tiles interrupts work and the person flees',
+  (stepP.state === 'walk' || stepP.state === 'toHome') && stepP.target !== null
+    && Math.hypot(stepP.target.x - 32, stepP.target.y - 0) > 2,
+  { state: stepP.state, target: stepP.target, chopLeft: stepP.chopLeft });
+const ppStep2 = new P.People(42, bareWorld(null), 0, 0, false, true);
+const stepP2 = freshPerson(ppStep2, 0);
+ppStep2.directPerson(0, 30, 0);
+stepP2.state = 'chop';
+stepP2.chopLeft = 5;
+ppStep2['step'](stepP2, 2);
+check('without danger, work continues uninterrupted',
+  stepP2.state === 'chop' && stepP2.chopLeft === 4, { state: stepP2.state, chopLeft: stepP2.chopLeft });
+
 // — 14. Industry (Milestone 6): knowledge prerequisites,
 // chop speed, mining, furnaces, smelting, sturdy huts. —
 // The discovery chain is gated by prerequisites: mining

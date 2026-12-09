@@ -95,7 +95,7 @@ import {
 } from './valdrin';
 import type { ShipRoute, Bridge, BeachedBoat } from './valdrin';
 import { Civilization } from './civilization';
-import { SocialHistory } from './social';
+import { SocialHistory, type SocialSave } from './social';
 import { Society, COURTSHIP_DAYS, PREGNANCY_DAYS } from './society';
 import type { SocietyCitizen, SocietySave, SocietyNotify, SocietyEvent, SocietySettlement } from './society';
 import { KingdomSystems } from './kingdom';
@@ -199,6 +199,25 @@ function makePeople(): People {
     huntAnimal: (id, x, y) => wildlife.hunt(id, x, y),
     captureAnimal: (id, x, y, site, homeX, homeY) => wildlife.capture(id, x, y, site, homeX, homeY),
     slaughterAnimal: (id, x, y, site) => wildlife.slaughter(id, x, y, site),
+    // Danger (NPC mind wiring): a live tornado, fire,
+    // lava or erupting volcano near a tile — the brain
+    // flees it. `disasters` is declared below; this
+    // closure only runs during play, long after it exists.
+    dangerAt: (x: number, y: number): { kind: string; x: number; y: number } | null => {
+      for (const t of disasters.tornadoesNow(day, minutesOfDay)) {
+        if (Math.max(Math.abs(t.x - x), Math.abs(t.y - y)) <= 8) {
+          return { kind: 'tornado', x: Math.round(t.x), y: Math.round(t.y) };
+        }
+      }
+      const burning = disasters.burningIn(x - 4, y - 4, x + 4, y + 4);
+      if (burning.length > 0) return { kind: 'fire', x: burning[0].x, y: burning[0].y };
+      const lava = disasters.lavaIn(x - 4, y - 4, x + 4, y + 4);
+      if (lava.length > 0) return { kind: 'lava', x: lava[0].x, y: lava[0].y };
+      for (const e of disasters.eruptionsNow(day)) {
+        if (Math.max(Math.abs(e.x - x), Math.abs(e.y - y)) <= 10) return { kind: 'volcano', x: e.x, y: e.y };
+      }
+      return null;
+    },
   }, start.x, start.y, !testMode, true);
   // People create the place-names (settling, travelling,
   // gossip) — the registry belongs to this seed's Names.
@@ -722,14 +741,14 @@ function renderChroniclePanel(): void {
 // Disabled in testmode so probes stay deterministic;
 // the hooks below let the probe drive a round-trip explicitly.
 const SOCIETY_SAVE_KEY = (seed: number) => `longrun-society-v1:${seed}`;
-function societySavePayload(): { seed: number; day: number; society: SocietySave; lives: LifeRecord[]; construction?: InfrastructureProject[]; kingdom?: KingdomSave } {
+function societySavePayload(): { seed: number; day: number; society: SocietySave; lives: LifeRecord[]; construction?: InfrastructureProject[]; kingdom?: KingdomSave; social: SocialSave } {
   const perPerson = {
     faith: people.peopleList().filter((p) => p.faith !== null).map((p) => [p.id, p.faith!] as [number, NonNullable<typeof p.faith>]),
     coin: people.peopleList().filter((p) => p.coin > 0).map((p) => [p.id, p.coin] as [number, number]),
     jailed: people.peopleList().filter((p) => p.jailedUntil > 0).map((p) => [p.id, p.jailedUntil] as [number, number]),
     special: people.peopleList().filter((p) => p.special.length).map((p) => [p.id, [...p.special]] as [number, string[]]),
   };
-  return { seed: world.seed, day, society: society.serialize(), lives: people.serializeLives(), construction: people.serializeConstruction(), kingdom: kingdom.serialize(perPerson) };
+  return { seed: world.seed, day, society: society.serialize(), lives: people.serializeLives(), construction: people.serializeConstruction(), kingdom: kingdom.serialize(perPerson), social: socialHistory.serialize() };
 }
 function saveSocietyState(): void {
   if (testMode) return;
@@ -737,11 +756,16 @@ function saveSocietyState(): void {
     localStorage.setItem(SOCIETY_SAVE_KEY(world.seed), JSON.stringify(societySavePayload()));
   } catch { /* storage unavailable — play continues without persistence */ }
 }
-function restoreSocietyState(data: { seed: number; day: number; society: SocietySave; lives: LifeRecord[]; construction?: InfrastructureProject[]; kingdom?: KingdomSave }): boolean {
+function restoreSocietyState(data: { seed: number; day: number; society: SocietySave; lives: LifeRecord[]; construction?: InfrastructureProject[]; kingdom?: KingdomSave; social?: SocialSave }): boolean {
   if (!data || data.seed !== world.seed || !data.society || !Array.isArray(data.lives)) return false;
   people.restoreLives(data.lives);
   if (Array.isArray(data.construction)) people.restoreConstruction(data.construction);
   society.restore(data.society, new Set(people.peopleList().map((p) => p.id)), day, societyNotify);
+  // Books, the discovery register and rumours come back
+  // with the world (NPC mind wiring). Saves written
+  // before this layer was persisted have no `social`
+  // field — restore() starts it fresh and empty.
+  socialHistory.restore(data.social);
   // Kingdom state (Valdrin V3): treasuries, laws, plague,
   // raids, rot and the per-person faith/coin/jail state.
   // Saves written before V3 have no kingdom field — the
@@ -5228,7 +5252,7 @@ function frameBody(now: number): void {
         knowledge: detail?.knowledge ?? [], tool: detail?.tool,
       };
     }));
-    for(const mind of socialSnapshot.minds) people.setPersonPsychology(mind.id,mind.stress,mind.attitude);
+    for(const mind of socialSnapshot.minds) people.setPersonPsychology(mind.id,mind.stress,mind.attitude,mind.wants[0]);
     const societyCitizens: SocietyCitizen[] = people.peopleList().map((p) => {
       const detail = people.personDetail(p.id);
       const traits = detail?.traits ?? { ambition:50, cooperation:50, sociability:50, intelligence:50, memory:50 };
@@ -6008,6 +6032,10 @@ function societySitesNow(): SocietySettlement[] {
   bones: () => people.bonesList(),
   findFoodNear: (x: number, y: number, r: number) => people.findFoodNear(x, y, r),
   setPersonNeeds: (id: number, patch: Partial<{ hunger: number; thirst: number; energy: number; warmth: number; health: number }>): boolean => people.setPersonNeeds(id, patch),
+  /** NPC mind wiring (probe): hand a person a daily
+   * psychology directly — stress, dominant attitude and
+   * driving want — and let the real planner run from it. */
+  setPersonPsychology: (id: number, stress: number, attitude: 'content' | 'curious' | 'afraid' | 'stressed' | 'lonely' | 'hopeful' | 'angry' | 'sad', want?: { name: string; urgency: number; reason: string }): boolean => people.setPersonPsychology(id, stress, attitude, want),
   setPersonKnowledge: (id: number, disc: string, level: number): boolean => people.setPersonKnowledge(id, disc, level),
   setPersonTraits: (id: number, patch: Partial<{ curiosity: number; intelligence: number; creativity: number; memory: number; strength: number; sociability: number; cooperation: number; caution: number; ambition: number }>): boolean => people.setPersonTraits(id, patch),
   setPersonCarried: (id: number, wood: number, food: number): boolean => people.setPersonCarried(id, wood, food),

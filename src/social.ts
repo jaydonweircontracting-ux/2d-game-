@@ -33,6 +33,19 @@ export interface SocialSnapshot {
   minds:PersonMind[]; friendships:FriendshipRecord[]; roadmap:DevelopmentStep[];
   chronicle:Array<{day:number;title:string;detail:string}>;
 }
+/** A saved social layer (books, discovery register, rumours,
+ * chronicle, friendships and the daily minds): written to
+ * localStorage by main.ts with the rest of the society
+ * state, and restored when the seed matches. Saves written
+ * before this existed have no `social` field — restore()
+ * treats a missing save as a fresh, empty layer. */
+export interface SocialSave {
+  version:1; day:number; culture:SocialSnapshot['culture'];
+  discoveries:DiscoveryRecord[]; rumours:Rumour[]; books:BookRecord[];
+  chronicle:Array<{day:number;title:string;detail:string}>;
+  minds:PersonMind[]; friendships:FriendshipRecord[]; roadmap:DevelopmentStep[];
+  nextRumour:number; nextBook:number; lastDay:number;
+}
 const clamp=(v:number)=>Math.max(0,Math.min(100,v));
 const mix=(a:number,b:number,t:number)=>a+(b-a)*t;
 const EMOTION_NAMES:EmotionName[]=['content','curious','afraid','stressed','lonely','hopeful','angry','sad'];
@@ -266,6 +279,46 @@ export class SocialHistory {
     }
   }
   person(id:number):PersonMind|null{return this.minds.find(m=>m.id===id)||null}
+  /** Persist the cultural layer: books, the discovery
+   * register, rumours, chronicle, friendships and the
+   * daily minds. Stress carry-over and recent experiences
+   * are transient — they rebuild within a day or two, and
+   * the minds are recomputed every day anyway. */
+  serialize():SocialSave {
+    const snap=this.snapshot();
+    return {version:1,day:snap.day,culture:snap.culture,discoveries:snap.discoveries,
+      rumours:snap.rumours,books:snap.books,chronicle:snap.chronicle,minds:snap.minds,
+      friendships:snap.friendships,roadmap:snap.roadmap,nextRumour:this.nextRumour,nextBook:this.nextBook,lastDay:this.lastDay};
+  }
+  /** Restore a saved cultural layer. A missing, malformed
+   * or wrong-version save (an old save written before this
+   * layer was persisted) starts the layer fresh and empty
+   * instead of crashing or invalidating the save. */
+  restore(save:SocialSave|null|undefined):void {
+    const fresh=():void=>{
+      this.lastDay=-1;this.nextRumour=1;this.nextBook=1;
+      this.discoveries=[];this.rumours=[];this.books=[];this.chronicle=[];
+      this.minds=[];this.friendships=new Map();this.roadmap=[];
+      this.culture='gesture';this.stressByPerson=new Map();this.recentExperiences=new Map();
+    };
+    if(!save||save.version!==1){fresh();return;}
+    const arr=<T,>(v:unknown):T[]=>Array.isArray(v)?(v as T[]).map(x=>({...x} as T)):[];
+    this.lastDay=typeof save.lastDay==='number'?save.lastDay:-1;
+    this.nextRumour=typeof save.nextRumour==='number'?save.nextRumour:1;
+    this.nextBook=typeof save.nextBook==='number'?save.nextBook:1;
+    this.culture=(['gesture','language','storytelling','writing','bookmaking'] as const).includes(save.culture)?save.culture:'gesture';
+    this.discoveries=arr<DiscoveryRecord>(save.discoveries);
+    this.rumours=arr<Rumour>(save.rumours).map(r=>({...r,knownBy:[...(r.knownBy??[])]}));
+    this.books=arr<BookRecord>(save.books).map(b=>({...b,pages:[...(b.pages??[])],sourceRumours:[...(b.sourceRumours??[])],knowledgeIds:[...(b.knowledgeIds??[])]}));
+    this.chronicle=arr<{day:number;title:string;detail:string}>(save.chronicle);
+    this.minds=arr<PersonMind>(save.minds).map(m=>({...m,
+      emotions:[...(m.emotions??[])].map(e=>({...e})),
+      wants:[...(m.wants??[])].map(w=>({...w})),
+      knownDiscoveries:[...(m.knownDiscoveries??[])],friends:[...(m.friends??[])]}));
+    this.friendships=new Map(arr<FriendshipRecord>(save.friendships).map(f=>[f.a<f.b?`${f.a}:${f.b}`:`${f.b}:${f.a}`,{...f}]));
+    this.roadmap=arr<DevelopmentStep>(save.roadmap);
+    this.stressByPerson=new Map();this.recentExperiences=new Map();
+  }
   snapshot():SocialSnapshot {
     return {day:this.lastDay,culture:this.culture,discoveries:this.discoveries.map(d=>({...d})),
       rumours:this.rumours.map(r=>({...r,knownBy:[...r.knownBy]})),books:this.books.map(b=>({...b,pages:[...b.pages],sourceRumours:[...b.sourceRumours],knowledgeIds:[...b.knowledgeIds]})),

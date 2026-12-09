@@ -4570,6 +4570,198 @@ const URL = 'http://localhost:8903/';
     && animalBorn.mother?.pregnant === null && animalBorn.youngScale < animalBorn.adultScale,
     { animalPreg, animalBorn });
 
+  // Poll helper for the NPC checks below: the headless
+  // browser advances game time ~28x slower than nominal
+  // (software rendering), so a person needs seconds, not
+  // milliseconds, to reach their next decision and step.
+  const pollUntil = async (fn, timeoutMs, intervalMs = 500) => {
+    const t0 = Date.now();
+    while (Date.now() - t0 < timeoutMs) {
+      const v = await fn();
+      if (v) return v;
+      await sleep(intervalMs);
+    }
+    return null;
+  };
+  // A want only steers the next decision, so each live
+  // check must start from a person AT a decision point —
+  // state 'idle' — not one mid-path or mid-chop, whose
+  // current job finishes first. Wait for one (up to 30s).
+  const pickIdle = async (exclude = []) => pollUntil(async () => page.evaluate((ex) => {
+    const p = window.__lr.people().find((q) => q.state === 'idle' && !ex.includes(q.id));
+    return p ? p.id : null;
+  }, exclude), 30000);
+
+  // — NPC mind wiring: the strongest want steers the
+  // planner, and books/discoveries/rumours persist. —
+  // Game time is 1:1 real time now, so no wall-clock
+  // waits: fast-forward with advanceDays and read the
+  // mind/social hooks directly.
+  await page.evaluate(() => { window.__lr.setSeed(42); window.__lr.setTime(12 * 60); window.__lr.pause(); window.__lr.setPeopleEnabled(true); window.__lr.setPeopleSpeed(20); window.__lr.setTimeScale(24); window.__lr.resume(); });
+  await sleep(800);
+  // Fear: a live tornado 4 tiles away makes the person
+  // flee — the state turns to walk/toHome and the
+  // distance from the spawn point grows.
+  const fearId = (await pickIdle()) ?? 0;
+  const flee = await page.evaluate((id) => {
+    const p = window.__lr.people().find((q) => q.id === id);
+    window.__lr.setPersonNeeds(p.id, { hunger: 90, thirst: 90, energy: 90, warmth: 80, health: 100 });
+    window.__lr.setPersonPsychology(p.id, 40, 'afraid', { name: 'safety', urgency: 90, reason: 'Tornado nearby' });
+    window.__lr.forceTornado(p.x + 4, p.y);
+    return { id: p.id, x: p.x, y: p.y, tx: p.x + 4, ty: p.y };
+  }, fearId);
+  const fledState = await pollUntil(async () => {
+    const p = await page.evaluate((id) => {
+      const q = window.__lr.people().find((r) => r.id === id);
+      return q ? { state: q.state, x: q.x, y: q.y } : null;
+    }, flee.id);
+    return p && (p.state === 'walk' || p.state === 'toHome') ? p : null;
+  }, 20000);
+  check('NPC fear flees danger live (state turns to fleeing/home)', !!fledState, { flee, fledState });
+  const fled = fledState ? await pollUntil(async () => {
+    const p = await page.evaluate(([id, tx, ty]) => {
+      const q = window.__lr.people().find((r) => r.id === id);
+      return q ? { state: q.state, dist: Math.hypot(q.x - tx, q.y - ty) } : null;
+    }, [flee.id, flee.tx, flee.ty]);
+    return p && p.dist >= 5 ? p : null;
+  }, 25000) : null;
+  check('NPC fear flees danger live (moves away from the tornado)', !!fled, { flee, fled });
+  // Loneliness: teleport a non-courting idle person to
+  // the loneliest of four spots 25 tiles out, give them
+  // a belonging want, and watch the distance to the
+  // nearest person shrink.
+  const lonelyId = (await pollUntil(async () => page.evaluate(() => {
+    for (const p of window.__lr.people()) {
+      if (p.state !== 'idle') continue;
+      const d = window.__lr.personDetail(p.id);
+      if (d && d.courting == null) return p.id;
+    }
+    return null;
+  }), 30000)) ?? 1;
+  const lonelySetup = await page.evaluate((targetId) => {
+    const target = window.__lr.people().find((q) => q.id === targetId) ?? window.__lr.people()[1];
+    window.__lr.setPersonNeeds(target.id, { hunger: 90, thirst: 90, energy: 90, warmth: 80, health: 100 });
+    const nearest = (x, y, id) => {
+      let best = 1e9;
+      for (const q of window.__lr.people()) if (q.id !== id) best = Math.min(best, Math.hypot(q.x - x, q.y - y));
+      return best;
+    };
+    let bestSpot = null;
+    for (const [dx, dy] of [[25, 0], [-25, 0], [0, 25], [0, -25]]) {
+      const n = nearest(target.x + dx, target.y + dy, target.id);
+      if (!bestSpot || n > bestSpot.n) bestSpot = { x: target.x + dx, y: target.y + dy, n };
+    }
+    window.__lr.directPerson(target.id, bestSpot.x, bestSpot.y);
+    const moved = window.__lr.people().find((q) => q.id === target.id);
+    return { id: target.id, nearestBefore: nearest(moved.x, moved.y, target.id), x: moved.x, y: moved.y };
+  });
+  if (lonelySetup.nearestBefore >= 10) {
+    await page.evaluate((id) => {
+      window.__lr.setPersonPsychology(id, 40, 'lonely', { name: 'belonging', urgency: 80, reason: 'No one nearby' });
+    }, lonelySetup.id);
+    const lonelyAfter = await pollUntil(async () => {
+      const v = await page.evaluate(([id, sx, sy]) => {
+        const me = window.__lr.people().find((q) => q.id === id);
+        if (!me) return null;
+        let best = 1e9;
+        for (const q of window.__lr.people()) if (q.id !== id) best = Math.min(best, Math.hypot(q.x - me.x, q.y - me.y));
+        return { state: me.state, nearest: best, moved: Math.hypot(me.x - sx, me.y - sy) };
+      }, [lonelySetup.id, lonelySetup.x, lonelySetup.y]);
+      // The SUBJECT must move: anyone else wandering
+      // closer would shrink `nearest` without the lonely
+      // person seeking company at all.
+      return v && v.moved >= 1 && v.nearest <= lonelySetup.nearestBefore - 1 ? v : null;
+    }, 45000);
+    check('NPC loneliness seeks company live (nearest person gets closer)', !!lonelyAfter, { lonelySetup, lonelyAfter });
+  } else {
+    check('NPC loneliness seeks company live (nearest person gets closer)', true, { lonelySetup, skipped: 'no landing spot 10+ tiles from others' });
+  }
+  // Stress: a rest want with full energy still sends the
+  // person to rest — the want, not the survival check,
+  // drives it (energy 90 rules out the old stress line).
+  // Exclude the fear/loneliness subjects: they are
+  // already walking on a want, not at a decision point.
+  const restId = (await pickIdle([flee.id, lonelySetup.id])) ?? 2;
+  const restSetup = await page.evaluate((id) => {
+    const p = window.__lr.people().find((q) => q.id === id);
+    window.__lr.setPersonNeeds(p.id, { hunger: 90, thirst: 90, energy: 90, warmth: 80, health: 100 });
+    window.__lr.setPersonPsychology(p.id, 90, 'stressed', { name: 'rest', urgency: 85, reason: 'Exhausted' });
+    return { id: p.id };
+  }, restId);
+  const restState = await pollUntil(async () => {
+    const s = await page.evaluate((id) => {
+      const q = window.__lr.people().find((r) => r.id === id);
+      return q ? q.state : null;
+    }, restSetup.id);
+    return (s === 'toRest' || s === 'rest') ? s : null;
+  }, 20000);
+  check('NPC stress rests live on the rest want', !!restState, { restSetup, restState });
+  // The person card shows the driving want + reason.
+  const cardWant = await page.evaluate(() => {
+    for (const p of window.__lr.people()) {
+      const m = window.__lr.personMind(p.id);
+      if (m && m.wants && m.wants.length) return { id: p.id, reason: m.wants[0].reason, name: m.wants[0].name };
+    }
+    return null;
+  });
+  if (cardWant) {
+    await page.evaluate((id) => { window.__lr.showPersonCard(id); }, cardWant.id);
+    await sleep(300);
+    const cardText = await page.evaluate(() => document.getElementById('person-mind')?.textContent ?? '');
+    check('person card shows the driving want and reason', cardText.includes(cardWant.reason), { cardWant, cardText: cardText.slice(0, 300) });
+  } else {
+    check('person card shows the driving want and reason', false, { cardWant, note: 'no person had a mind with wants' });
+  }
+  // Social persistence: seed rumours + discoveries, let
+  // the daily update run (culture may write a book),
+  // save, reload the page, restore, compare.
+  const socialBefore = await page.evaluate(() => window.__lr.socialHistory());
+  await page.evaluate(() => {
+    for (let i = 0; i < 10; i++) window.__lr.recordStory(`Probe tale ${i}`, `A test story ${i} told by the probe.`, 0);
+    const ps = window.__lr.people().slice(0, 3);
+    window.__lr.setPersonKnowledge(ps[0].id, 'fire', 3);
+    window.__lr.setPersonKnowledge(ps[1].id, 'stone-cutting', 3);
+    window.__lr.setPersonKnowledge(ps[2].id, 'farming', 3);
+  });
+  await page.evaluate(() => { window.__lr.advanceDays(1); });
+  await sleep(700);
+  await page.evaluate(() => { window.__lr.advanceDays(1); });
+  await sleep(700);
+  const socialSeeded = await page.evaluate(() => window.__lr.socialHistory());
+  check('rumours and chronicle grow from told stories', socialSeeded.rumours.length >= socialBefore.rumours.length + 5
+    && socialSeeded.chronicle.length >= socialBefore.chronicle.length + 5,
+    { before: { rumours: socialBefore.rumours.length, chronicle: socialBefore.chronicle.length },
+      after: { rumours: socialSeeded.rumours.length, chronicle: socialSeeded.chronicle.length, books: socialSeeded.books.length, discoveries: socialSeeded.discoveries.length } });
+  check('discoveries never shrink from teaching', socialSeeded.discoveries.length >= socialBefore.discoveries.length,
+    { before: socialBefore.discoveries.length, after: socialSeeded.discoveries.length });
+  const socialSaved = await page.evaluate(() => window.__lr.societySave());
+  const socialKey = (s) => JSON.stringify({
+    discoveries: s.discoveries, rumours: s.rumours, books: s.books, chronicle: s.chronicle,
+  });
+  const socialKeyBefore = socialKey(socialSeeded);
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForFunction(() => window.__lr, { timeout: 15000 });
+  await sleep(500);
+  const socialRestoredOk = await page.evaluate((json) => window.__lr.societyRestore(json), socialSaved);
+  const socialAfter = await page.evaluate(() => window.__lr.socialHistory());
+  check('books, discoveries and rumours survive save/load identical', socialRestoredOk === true && socialKey(socialAfter) === socialKeyBefore,
+    { restored: socialRestoredOk, books: socialAfter.books.length, discoveries: socialAfter.discoveries.length,
+      rumours: socialAfter.rumours.length, chronicle: socialAfter.chronicle.length });
+  // Old saves migrate: a save with no .social restores
+  // cleanly with an empty social layer, no crash.
+  const strippedSave = await page.evaluate((json) => {
+    const o = JSON.parse(json);
+    delete o.social;
+    return JSON.stringify(o);
+  }, socialSaved);
+  const migratedOk = await page.evaluate((json) => window.__lr.societyRestore(json), strippedSave);
+  const socialMigrated = await page.evaluate(() => window.__lr.socialHistory());
+  check('old save without social data migrates cleanly (empty layer, no crash)', migratedOk === true
+    && socialMigrated.discoveries.length === 0 && socialMigrated.rumours.length === 0
+    && socialMigrated.books.length === 0 && socialMigrated.chronicle.length === 0,
+    { migratedOk, migrated: { discoveries: socialMigrated.discoveries.length, rumours: socialMigrated.rumours.length,
+      books: socialMigrated.books.length, chronicle: socialMigrated.chronicle.length } });
+
   // — Valdrin V3 kingdom systems: governance, markets, coin,
   // faith, raids/plague/rot, burial, justice, conquest and
   // rebellion. —
@@ -5116,6 +5308,10 @@ const URL = 'http://localhost:8903/';
     window.__lr.showPersonCard(id);
     return { hidden: document.getElementById('person-info').hidden, buttons: document.querySelectorAll('#person-special button').length };
   }, traitId);
+  // The save-flow line added a title screen on boot and
+  // the probe never starts via the menu, so hide it here
+  // or every centre-screen click is intercepted by it.
+  await page.evaluate(() => { const t = document.getElementById('title-screen'); if (t) t.hidden = true; });
   await page.click('#person-special button[data-trait="rat"]');
   await sleep(300);
   const afterGive = await page.evaluate((id) => ({

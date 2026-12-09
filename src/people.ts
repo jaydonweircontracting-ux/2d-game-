@@ -93,6 +93,11 @@ export interface PeopleWorld {
   huntAnimal?(id:number, x:number, y:number): { food:number; species:string } | null;
   captureAnimal?(id:number, x:number, y:number, site:number, homeX:number, homeY:number): boolean;
   slaughterAnimal?(id:number, x:number, y:number, site:number): { food:number; species:string } | null;
+  /** A live danger near a tile (tornado, fire, lava, an
+   * erupting volcano) — the real world's disaster query.
+   * Optional: stub worlds in tests do not have it, and
+   * then nobody ever flees. */
+  dangerAt?(x: number, y: number): { kind: string; x: number; y: number } | null;
 }
 
 export type PersonState =
@@ -397,7 +402,7 @@ export interface Person {
   path: Array<{ x: number; y: number }>;
   pathI: number;
   /** Tree tile being chopped, or the walk destination. */
-  target: { x: number; y: number; flip?: boolean; tent?: boolean; animalId?: number; captureAnimal?: boolean } | null;
+  target: { x: number; y: number; flip?: boolean; tent?: boolean; animalId?: number; captureAnimal?: boolean; butcherAnimal?: boolean } | null;
   chopLeft: number;
   gatherLeft: number;
   buildLeft: number;
@@ -442,6 +447,12 @@ export interface Person {
   /** Emotional carry-over supplied by the daily social simulation. */
   stress?: number;
   attitude?: 'content'|'curious'|'afraid'|'stressed'|'lonely'|'hopeful'|'angry'|'sad';
+  /** The person's driving want (strongest want + reason,
+   * from the same daily mind model): decide() steers on
+   * it — fear flees, loneliness seeks company, stress
+   * rests, curiosity explores. Needs stay authoritative
+   * for survival; wants steer what happens next. */
+  want?: { name: string; urgency: number; reason: string };
   traits: Traits;
   /** Cumulative learning experience toward permanent cognitive growth. */
   learningXp: number;
@@ -1572,6 +1583,19 @@ export class People {
       this.decide(p);
       return;
     }
+    // A live danger on top of the person interrupts
+    // whatever they are doing too — unless they are
+    // already moving away from it. decide() flees when
+    // danger is near, so the interruption is the escape.
+    const dangerHere = this.dangerNear(p, 3);
+    if (dangerHere && !this.fleeingFrom(p, dangerHere)) {
+      if (p.target) this.claimed.delete(key(p.target.x, p.target.y));
+      p.target = null;
+      p.path = [];
+      p.pathI = 0;
+      this.decide(p);
+      return;
+    }
     // Following a path: one tile per step.
     if (p.pathI < p.path.length) {
       const next = p.path[p.pathI++];
@@ -2005,6 +2029,137 @@ export class People {
     this.version++;
   }
 
+  // — Wants steer the brain (NPC mind wiring): the daily
+  // mind model hands decide() the person's driving want,
+  // and the planner acts on it through the same actions
+  // everyone uses — no second brain beside the first.
+  // Needs above stay authoritative for survival; wants
+  // steer what the person does next within that. —
+
+  /** A live danger within `radius` tiles of the person
+   * (Chebyshev), or null. No danger query on this world
+   * (stubs) means no danger, ever. */
+  private dangerNear(p: Person, radius: number): { kind: string; x: number; y: number } | null {
+    if (!this.w.dangerAt) return null;
+    const d = this.w.dangerAt(p.x, p.y);
+    if (!d) return null;
+    return Math.max(Math.abs(d.x - p.x), Math.abs(d.y - p.y)) <= radius ? d : null;
+  }
+
+  /** Already moving away from this danger — the current
+   * target is farther from it than the person is. */
+  private fleeingFrom(p: Person, danger: { x: number; y: number }): boolean {
+    if (!p.target) return false;
+    const d0 = Math.hypot(p.x - danger.x, p.y - danger.y);
+    const d1 = Math.hypot(p.target.x - danger.x, p.target.y - danger.y);
+    return d1 > d0 + 1;
+  }
+
+  /** Flee a danger: home is safety when it lies farther
+   * from the danger than the person does, otherwise walk
+   * away from it. Returns false when no way out is found. */
+  private goFlee(p: Person, danger: { kind: string; x: number; y: number }): boolean {
+    const myDist = Math.hypot(p.x - danger.x, p.y - danger.y);
+    const homeDist = Math.hypot(p.homeX - danger.x, p.homeY - danger.y);
+    if (homeDist > myDist + 2) {
+      this.goHome(p);
+      return true;
+    }
+    let dx = p.x - danger.x;
+    let dy = p.y - danger.y;
+    if (dx === 0 && dy === 0) {
+      const a = this.rng() * Math.PI * 2;
+      dx = Math.cos(a);
+      dy = Math.sin(a);
+    }
+    const len = Math.hypot(dx, dy);
+    dx /= len;
+    dy /= len;
+    for (const dist of [10, 6, 14]) {
+      const spot = this.nearWalkable(Math.round(p.x + dx * dist), Math.round(p.y + dy * dist), 4);
+      if (!spot) continue;
+      const path = this.findPath({ x: p.x, y: p.y }, spot, 20000, p);
+      if (!path || path.length === 0) continue;
+      p.target = spot;
+      p.path = path;
+      p.pathI = 0;
+      p.state = 'walk';
+      p.wait = 4;
+      return true;
+    }
+    return false;
+  }
+
+  /** Anyone else of this settlement within `radius` tiles. */
+  private someoneNear(p: Person, radius: number): boolean {
+    return this.people.some((q) => q !== p && q.site === p.site && Math.max(Math.abs(q.x - p.x), Math.abs(q.y - p.y)) <= radius);
+  }
+
+  /** Walk to the nearest person at this settlement — the
+   * lonely person's answer to having nobody in reach.
+   * Returns false when nobody is close enough to walk to. */
+  private goSeekCompany(p: Person): boolean {
+    let best: Person | null = null;
+    let bestD = Infinity;
+    for (const q of this.people) {
+      if (q === p || q.site !== p.site) continue;
+      const d = Math.max(Math.abs(q.x - p.x), Math.abs(q.y - p.y));
+      if (d < bestD) {
+        bestD = d;
+        best = q;
+      }
+    }
+    if (!best || bestD > 40) return false;
+    if (bestD <= 2) {
+      p.state = 'idle';
+      p.wait = 4;
+      return true;
+    }
+    const dest = this.nearWalkable(best.x, best.y, 1) ?? { x: best.x, y: best.y };
+    const path = this.findPath({ x: p.x, y: p.y }, dest, 20000, p);
+    if (!path || path.length === 0) return false;
+    p.target = dest;
+    p.path = path;
+    p.pathI = 0;
+    p.state = 'walk';
+    p.wait = 4;
+    return true;
+  }
+
+  /** The urgent wants, in the same priority order as the
+   * needs above: safety, belonging, rest. Returns true
+   * when the person starts doing something about a want. */
+  private doWant(p: Person): boolean {
+    // Safety: a live danger nearby makes anyone flee; an
+    // afraid person with no danger in sight still seeks
+    // shelter at home instead of working in the open.
+    const danger = this.dangerNear(p, 8);
+    if (danger) {
+      if (this.goFlee(p, danger)) return true;
+    } else if (p.attitude === 'afraid' || (p.want?.name === 'safety' && (p.want.urgency ?? 0) >= 60)) {
+      if (p.state !== 'toHome' && p.state !== 'toRest' && p.state !== 'rest') {
+        this.goHome(p);
+        return true;
+      }
+    }
+    // Belonging: a lonely person with nobody in reach
+    // walks to the nearest person at their settlement —
+    // company is found, not waited for. (A courting
+    // person already seeks their partner; leave that be.)
+    if (p.courting === null
+      && (p.attitude === 'lonely' || (p.want?.name === 'belonging' && (p.want.urgency ?? 0) >= 55))
+      && !this.someoneNear(p, 3)) {
+      if (this.goSeekCompany(p)) return true;
+    }
+    // Rest: stress has built up and rest is the driving
+    // want — withdraw to recover instead of working on.
+    if (p.want?.name === 'rest' && (p.want.urgency ?? 0) >= 60) {
+      this.goRest(p);
+      return true;
+    }
+    return false;
+  }
+
   // — The brain: one general decision engine (Milestone 2) —
 
   /** Pick what to do next, by urgency: eat what you carry,
@@ -2050,6 +2205,11 @@ export class People {
       this.goRest(p);
       return;
     }
+    // Wants steer what happens next: fear flees danger,
+    // loneliness seeks company, built-up stress rests.
+    // (Needs above stay authoritative — a starving person
+    // still eats first.)
+    if (this.doWant(p)) return;
     // Jailed (Valdrin V3 justice): the prisoner still eats,
     // drinks and rests — the needs above come first — but
     // does no work and goes nowhere.
@@ -2168,7 +2328,11 @@ export class People {
         }
       }
     }
-    if (this.rng() < 0.45) {
+    // Curiosity: a person whose driving want is knowledge
+    // explores instead of standing idle — new places are
+    // where lessons live.
+    const curious = p.want?.name === 'knowledge' && (p.want.urgency ?? 0) >= 55;
+    if (curious || this.rng() < 0.45) {
       if (!this.wander(p)) {
         p.state = 'idle';
         p.wait = 4;
@@ -5716,9 +5880,11 @@ export class People {
   // calls these; they set up a state and let the real
   // systems run from there). —
 
-  setPersonPsychology(id:number,stress:number,attitude:'content'|'curious'|'afraid'|'stressed'|'lonely'|'hopeful'|'angry'|'sad'):boolean {
+  setPersonPsychology(id:number,stress:number,attitude:'content'|'curious'|'afraid'|'stressed'|'lonely'|'hopeful'|'angry'|'sad',topWant?:{name:string;urgency:number;reason:string}):boolean {
     const p=this.people.find(q=>q.id===id);if(!p)return false;
-    p.stress=Math.max(0,Math.min(100,stress));p.attitude=attitude;return true;
+    p.stress=Math.max(0,Math.min(100,stress));p.attitude=attitude;
+    if(topWant) p.want={name:topWant.name,urgency:Math.max(0,Math.min(100,topWant.urgency)),reason:topWant.reason};
+    return true;
   }
 
   setPersonNeeds(id: number, patch: Partial<Needs>): boolean {

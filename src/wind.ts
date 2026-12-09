@@ -68,7 +68,7 @@ export function windAt(seed: number, tSec: number): Wind {
   return { dir: dirBase + drift, speed, gust };
 }
 
-export type SwayKind = 'tree' | 'tuft' | 'bush' | 'flower' | 'cactus' | 'crop';
+export type SwayKind = 'tree' | 'tuft' | 'bush' | 'flower' | 'cactus' | 'crop' | 'berry' | 'mushroom';
 
 export interface Sway {
   /** Canopy offset in px at zoom 1, along the wind. */
@@ -97,10 +97,10 @@ export function swayAt(
 ): Sway {
   if (stage === 'dead' || wind.speed <= 0.01) return { dx: 0, dy: 0, lean: 0 };
   const amp: Record<SwayKind, number> = {
-    tree: 6, tuft: 3.5, bush: 3, flower: 3, cactus: 0.8, crop: 3,
+    tree: 6, tuft: 3.5, bush: 3, flower: 3, cactus: 0.8, crop: 3, berry: 3, mushroom: 0.8,
   };
   const leanMax: Record<SwayKind, number> = {
-    tree: 0.1, tuft: 0.22, bush: 0.16, flower: 0.16, cactus: 0.03, crop: 0.16,
+    tree: 0.1, tuft: 0.22, bush: 0.16, flower: 0.16, cactus: 0.03, crop: 0.16, berry: 0.16, mushroom: 0.03,
   };
   const stageMul = stage === 'seed' ? 0.3 : stage === 'growing' ? 0.7 : 1;
   const phase = hash2i(tx, ty, seed) * Math.PI * 2;
