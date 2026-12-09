@@ -4494,7 +4494,15 @@ function drawGlobeMap(): void {
 
 /** The globe's bake centre: the camera rounded to 32 tiles. */
 function planetBakeCentre(): { x: number; y: number } {
-  return { x: Math.floor(camera.x / 32) * 32, y: Math.floor(camera.y / 32) * 32 };
+  // Longitude can tolerate a wider bake interval because its
+  // horizontal residual is a small, stable screen translation.
+  // Latitude cannot: sliding a spherical texture vertically
+  // stretches it at the limb. Re-centre latitude in short steps
+  // so vertical drags rotate the sphere without white gaps.
+  return {
+    x: Math.floor(camera.x / 32) * 32,
+    y: Math.round(camera.y / 8) * 8,
+  };
 }
 
 /** The centre the planet's cached canvas was baked at. */
@@ -4636,7 +4644,7 @@ function drawPlanet(): void {
   // prepared; this avoids the globe shearing, clipping, or exposing
   // the white/blank backing during up/down drags.
   const verticalResidual = Math.abs(camera.y - planetBaked.y);
-  const residCap = Math.min(dragging ? 24 : PLANET_MAX_RESIDUAL, verticalResidual > 0 ? 5 : PLANET_MAX_RESIDUAL);
+  const residCap = dragging ? 8 : 8;
   // The finished surface for this centre, if one exists.
   let cv: HTMLCanvasElement | null = planetCache && planetCache.key === key ? planetCache.canvas : null;
   if (cv) {
