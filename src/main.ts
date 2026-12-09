@@ -2492,7 +2492,7 @@ function drawGroundPass(
       const ap = base(a.x, a.y);
       const growScale = animalScale(a.age, info.maturity);
       const pregScale = a.pregnant ? 1.12 : 1;
-      const size = Math.max(13, Math.min(46, 29 * zoom * growScale * pregScale));
+      const size = Math.max(7, Math.min(24, 16 * zoom * growScale * pregScale)); // roughly NPC height
       const aspect = sprite.naturalWidth / sprite.naturalHeight;
       const w = size * Math.min(1.35, aspect);
       const h = size / Math.max(0.75, aspect);
