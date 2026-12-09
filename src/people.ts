@@ -92,6 +92,7 @@ export interface PeopleWorld {
   animalsNear?(x: number, y: number, radius: number): Array<{ id:number; species:string; x:number; y:number; alive:boolean; domesticated:boolean; ownerSite:number|null }>;
   huntAnimal?(id:number, x:number, y:number): { food:number; species:string } | null;
   captureAnimal?(id:number, x:number, y:number, site:number, homeX:number, homeY:number): boolean;
+  slaughterAnimal?(id:number, x:number, y:number, site:number): { food:number; species:string } | null;
 }
 
 export type PersonState =
@@ -107,6 +108,7 @@ export type PersonState =
   | 'toAnimal'
   | 'huntAnimal'
   | 'captureAnimal'
+  | 'butcherAnimal'
   | 'gather'
   | 'toWater'
   | 'drink'
@@ -1686,7 +1688,7 @@ export class People {
       case 'toAnimal': {
         const animal = p.target?.animalId === undefined ? null : this.w.animalsNear?.(p.x, p.y, 3).find(a => a.id === p.target!.animalId) ?? null;
         if (!animal || !animal.alive) { p.target = null; this.decide(p); }
-        else p.state = p.target?.captureAnimal ? 'captureAnimal' : 'huntAnimal';
+        else p.state = p.target?.captureAnimal ? 'captureAnimal' : p.target?.butcherAnimal ? 'butcherAnimal' : 'huntAnimal';
         break;
       }
       case 'huntAnimal': {
@@ -1702,6 +1704,12 @@ export class People {
         p.target = null;
         this.decide(p);
         break;
+      }
+      case 'butcherAnimal': {
+        const id = p.target?.animalId;
+        const result = id === undefined ? null : this.w.slaughterAnimal?.(id, p.x, p.y, p.site) ?? null;
+        if (result) { p.food += result.food; this.gainSkill(p, 'farming', 12); p.knowledge.practice('animal-husbandry', 10); }
+        p.target = null; this.decide(p); break;
       }
       case 'captureAnimal': {
         const id = p.target?.animalId;
@@ -2031,6 +2039,7 @@ export class People {
     if (p.needs.hunger < 30) {
       if (this.goGather(p)) return;
       if (this.goHuntAnimal(p)) return;
+      if (this.goButcherAnimal(p)) return;
     }
     if (p.needs.warmth < 25) {
       if (this.goFire(p)) return;
@@ -2409,6 +2418,26 @@ export class People {
   private goHuntAnimal(p: Person): boolean {
     if (p.knowledge.levelOf('hunting') < 3 || (!p.tool || p.tool === 'none')) return false;
     return this.goAnimal(p,false);
+  }
+
+  private goButcherAnimal(p: Person): boolean {
+    if (p.knowledge.levelOf('animal-husbandry') < 3 || !this.w.animalsNear) return false;
+    const animals = this.w.animalsNear(p.x, p.y, FOOD_RADIUS).filter(a =>
+      a.alive && a.domesticated && a.ownerSite === p.site && ['rabbit','deer','boar','bird'].includes(a.species));
+    const herdCount = (species:string) => animals.filter(a=>a.species===species).length;
+    animals.sort((a,b)=>Math.hypot(a.x-p.x,a.y-p.y)-Math.hypot(b.x-p.x,b.y-p.y));
+    for (const animal of animals) {
+      if (herdCount(animal.species) <= 2) continue;
+      const dirs=[{x:1,y:0},{x:-1,y:0},{x:0,y:1},{x:0,y:-1}];
+      const targets=dirs.map(d=>({x:animal.x+d.x,y:animal.y+d.y})).filter(t=>this.walkable(t.x,t.y));
+      const hit=this.findFirstApproach({x:p.x,y:p.y},targets,20000,p,{seen:null});
+      if(!hit) continue;
+      p.target={x:animal.x,y:animal.y,animalId:animal.id,butcherAnimal:true};
+      p.path=hit.path;p.pathI=0;p.state='toAnimal';
+      if(hit.path.length===0) p.state='butcherAnimal';
+      return true;
+    }
+    return false;
   }
 
   private goCaptureAnimal(p: Person): boolean {
