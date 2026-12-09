@@ -10,6 +10,8 @@ export type AnimalState = 'forage' | 'drink' | 'flee' | 'hunt' | 'rest' | 'migra
 
 export interface Animal {
   id: number;
+  /** Shared by animals born into the same wild herd/flock/school. */
+  groupId: number;
   species: AnimalSpecies;
   x: number;
   y: number;
@@ -113,6 +115,7 @@ export class Wildlife {
   private animals = new Map<number, Animal>();
   private visuals = new Map<number, AnimalVisual>();
   private nextId = 1;
+  private nextGroupId = 1;
   private lastDay = 0;
   private births = 0;
   private deaths = 0;
@@ -131,10 +134,10 @@ export class Wildlife {
     return hash2(id * 17 + salt, day * 31 + salt * 7, this.seed ^ 0x71f15e);
   }
 
-  private create(species: AnimalSpecies, x: number, y: number, age = 0): Animal {
+  private create(species: AnimalSpecies, x: number, y: number, age = 0, groupId = this.nextGroupId++): Animal {
     const id = this.nextId++;
     const a: Animal = {
-      id, species, x: Math.round(x), y: Math.round(y), age,
+      id, groupId, species, x: Math.round(x), y: Math.round(y), age,
       hunger: 12 + this.random(id, 1) * 22,
       thirst: 10 + this.random(id, 2) * 22,
       health: 100, energy: 70 + this.random(id, 3) * 30,
@@ -156,38 +159,72 @@ export class Wildlife {
   }
 
   private populate(cx: number, cy: number): void {
-    const candidates: Array<{x:number;y:number;biome:string;terrain:string}> = [];
-    for (let y = cy - 36; y <= cy + 36; y += 2) {
-      for (let x = cx - 36; x <= cx + 36; x += 2) {
-        const terrain = this.world.terrainAt(x, y);
+    // Wildlife is sparse and distributed across a broad region rather
+    // than carpeting the player's starting area. Each spawn is a
+    // small, same-species herd/flock/school.
+    const radius = 240;
+    const spacing = 24;
+    const landCap = 18;
+    const fishCap = 8;
+    const insectCap = 8;
+    const speciesFor = (biome: string, r: number): AnimalSpecies | null => {
+      if (biome === 'desert' || biome === 'beach') return r < 0.65 ? 'bird' : null;
+      if (biome === 'snow' || biome === 'tundra') return r < 0.38 ? 'rabbit' : r < 0.68 ? 'wolf' : r < 0.9 ? 'deer' : null;
+      if (biome === 'mountain') return r < 0.35 ? 'bear' : r < 0.7 ? 'wolf' : null;
+      if (biome === 'wetland') return r < 0.3 ? 'boar' : r < 0.55 ? 'deer' : r < 0.8 ? 'bird' : 'rabbit';
+      return r < 0.27 ? 'rabbit' : r < 0.48 ? 'deer' : r < 0.62 ? 'boar'
+        : r < 0.75 ? 'fox' : r < 0.86 ? 'wolf' : r < 0.94 ? 'bird' : 'bear';
+    };
+
+    let landCount = 0;
+    for (let gy = -radius; gy <= radius && landCount < landCap; gy += spacing) {
+      for (let gx = -radius; gx <= radius && landCount < landCap; gx += spacing) {
+        const x = cx + gx + Math.floor(hash2(gx, gy, this.seed ^ 0x51a7) * 9) - 4;
+        const y = cy + gy + Math.floor(hash2(gx, gy, this.seed ^ 0x51a8) * 9) - 4;
+        if (hash2(gx, gy, this.seed ^ 0xa11a1) < 0.055) continue;
         const biome = this.world.biomeAt(x, y);
-        if (terrain !== 'water' && terrain !== 'shallow' && terrain !== 'rock') candidates.push({x,y,biome,terrain});
+        const species = speciesFor(biome, hash2(gx, gy, this.seed ^ 0xa11a2));
+        if (!species || !this.suitable(species, x, y)) continue;
+        const groupSize = 2 + Math.floor(hash2(gx, gy, this.seed ^ 0xa11a4) * 2);
+        const groupId = this.nextGroupId++;
+        for (let n = 0; n < groupSize && landCount < landCap; n++) {
+          const ox = n === 0 ? 0 : Math.round((hash2(gx + n, gy, this.seed ^ 0xa11a5) - 0.5) * 7);
+          const oy = n === 0 ? 0 : Math.round((hash2(gx, gy + n, this.seed ^ 0xa11a6) - 0.5) * 7);
+          const ax = x + ox, ay = y + oy;
+          if (!this.suitable(species, ax, ay)) continue;
+          const age = Math.floor(hash2(ax, ay, this.seed ^ 0xa11a3) * ANIMAL_SPECIES[species].maturity * 1.7);
+          this.create(species, ax, ay, age, groupId);
+          landCount++;
+        }
       }
     }
-    const selected = candidates.filter(p => hash2(p.x, p.y, this.seed ^ 0xa11a1) > 0.68);
-    for (const p of selected) {
-      const r = hash2(p.x, p.y, this.seed ^ 0xa11a2);
-      const species: AnimalSpecies = p.biome === 'desert' ? 'bird'
-        : p.biome === 'snow' || p.biome === 'tundra' ? (r < 0.45 ? 'rabbit' : r < 0.75 ? 'wolf' : 'deer')
-        : r < 0.30 ? 'rabbit' : r < 0.52 ? 'deer' : r < 0.64 ? 'bird'
-        : r < 0.76 ? 'boar' : r < 0.86 ? 'fox' : r < 0.95 ? 'wolf' : 'bear';
-      if (this.suitable(species, p.x, p.y) && this.animals.size < 42) {
-        const age = Math.floor(hash2(p.x, p.y, this.seed ^ 0xa11a3) * ANIMAL_SPECIES[species].maturity * 2);
-        this.create(species, p.x, p.y, age);
-      }
-    }
-    // Seed fish in nearby lakes/rivers/ocean shorelines.
-    for (let y = cy - 36; y <= cy + 36 && this.animals.size < 50; y += 3) {
-      for (let x = cx - 36; x <= cx + 36 && this.animals.size < 50; x += 3) {
+
+    let fishCount = 0;
+    for (let gy = -radius; gy <= radius && fishCount < fishCap; gy += 30) {
+      for (let gx = -radius; gx <= radius && fishCount < fishCap; gx += 30) {
+        const x = cx + gx, y = cy + gy;
         const t = this.world.terrainAt(x, y);
-        if ((t === 'water' || t === 'shallow') && hash2(x, y, this.seed ^ 0xf15) > 0.72) this.create('fish', x, y, 30);
+        if ((t !== 'water' && t !== 'shallow') || hash2(gx, gy, this.seed ^ 0xf15) < 0.9) continue;
+        const groupId = this.nextGroupId++;
+        const count = Math.min(2 + Math.floor(hash2(gx, gy, this.seed ^ 0xf16) * 2), fishCap - fishCount);
+        for (let n = 0; n < count; n++) {
+          const ax = x + n - 1, ay = y + (n % 2);
+          if (this.suitable('fish', ax, ay)) { this.create('fish', ax, ay, 30, groupId); fishCount++; }
+        }
       }
     }
-    // Insects are the base of the food web and are common in productive land biomes.
-    for (let y = cy - 32; y <= cy + 32 && this.animals.size < 60; y += 3) {
-      for (let x = cx - 32; x <= cx + 32 && this.animals.size < 60; x += 3) {
-        // Ladybugs are occasional sightings, not a carpet of insects.
-        if (this.suitable('insect', x, y) && hash2(x, y, this.seed ^ 0x1a5ec7) > 0.992 && this.animals.size < 62) this.create('insect', x, y, 3);
+
+    let insectCount = 0;
+    for (let gy = -radius; gy <= radius && insectCount < insectCap; gy += 32) {
+      for (let gx = -radius; gx <= radius && insectCount < insectCap; gx += 32) {
+        const x = cx + gx, y = cy + gy;
+        if (!this.suitable('insect', x, y) || hash2(gx, gy, this.seed ^ 0x1a5ec7) < 0.985) continue;
+        const groupId = this.nextGroupId++;
+        const count = Math.min(2, insectCap - insectCount);
+        for (let n = 0; n < count; n++) {
+          this.create('insect', x + n, y, 3, groupId);
+          insectCount++;
+        }
       }
     }
   }
@@ -294,7 +331,7 @@ export class Wildlife {
     // mating. The mother must still be alive and healthy
     // enough; a dead mother's pregnancy dies with her.
     if (a.alive && a.sex === 'female' && a.pregnant && day >= a.pregnant.dueDay && this.animals.size < 600) {
-      const child = this.create(a.species, a.x + (r < 0.5 ? 1 : -1), a.y + (r < 0.5 ? -1 : 1), 0);
+      const child = this.create(a.species, a.x + (r < 0.5 ? 1 : -1), a.y + (r < 0.5 ? -1 : 1), 0, a.groupId);
       child.hunger = 5; child.health = 100; child.energy = 80;
       a.pregnant = null; this.births++;
     }
