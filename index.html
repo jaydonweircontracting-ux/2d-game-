@@ -34,19 +34,6 @@
         display: none;
       }
       #map-btn:active { background: rgba(255, 255, 255, 0.3); }
-      /* The Elements toggle, moved out of the map panel onto
-         the main HUD (2026-12-05) so the overlay stays
-         reachable without the Map button. Tapping it opens
-         the world map with the overlay on; tapping again
-         toggles the overlay. */
-      #elements-hud-btn {
-        position: fixed; left: 10px; bottom: max(12px, env(safe-area-inset-bottom));
-        padding: 12px 16px; font-size: 16px; font-weight: 600; color: #fff;
-        background: rgba(0, 0, 0, 0.5); border: 2px solid rgba(255, 255, 255, 0.45);
-        border-radius: 10px; cursor: pointer; z-index: 10;
-      }
-      #elements-hud-btn:active { background: rgba(255, 255, 255, 0.3); }
-      #elements-hud-btn.active { background: rgba(255, 215, 120, 0.45); border-color: rgba(255, 215, 120, 0.9); }
       /* The top calendar bar (2026-12-05): one polished unit
          for time, date, season and the time-speed control —
          the old top-left clock pill, the bottom-right season
@@ -247,7 +234,6 @@
     <div id="clock-label"><span id="cal-time">☀️ 12:00</span><span class="cal-sep">·</span><span id="cal-date">Day 1 · Year 1</span><span class="cal-sep">·</span><button id="season-btn" title="Tap to change season">🌻 Summer</button><button id="time-btn">⏱ 1×</button><button class="time-skip" id="skip-1y" title="Advance one year">+1y</button><button class="time-skip" id="skip-100y" title="Advance 100 years">+100y</button><button class="time-skip" id="skip-1000y" title="Advance 1,000 years">+1,000y</button></div>
     <div id="event-toast"></div>
     <button id="map-btn">🗺️ Map</button>
-    <button id="elements-hud-btn" title="Elements overlay">⛏️</button>
     <button id="god-tools-btn">✨ God tools</button>
     <button id="society-btn">👑 Society</button>
     <button id="chronicle-btn">📖 Chronicle</button>
