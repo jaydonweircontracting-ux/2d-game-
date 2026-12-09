@@ -2125,61 +2125,64 @@ const URL = 'http://localhost:8903/';
   }, firstSite);
   check('chopping depletes real sim trees as huts appear', treesAfter.huts > treesBefore.huts && treesAfter.trees < treesBefore.trees, { treesBefore, treesAfter });
   // The hut renders: pan to it at 2x (clock paused, so the
-  // frame is still) and count thatch + wall pixels.
-  await page.evaluate((h) => { window.__lr.panTo(h.x, h.y); window.__lr.setZoom(2); window.__lr.setTimeScale(0); }, hutSeen);
-  await sleep(800);
-  const hutPx = await page.evaluate(() => {
-    const c = document.getElementById('game');
-    const ctx = c.getContext('2d');
-    const d = ctx.getImageData(0, 0, c.width, c.height).data;
-    let thatch = 0, wall = 0;
-    for (let i = 0; i < d.length; i += 4) {
-      const r = d[i], g = d[i + 1], b = d[i + 2];
-      if (Math.abs(r - 194) <= 14 && Math.abs(g - 154) <= 14 && Math.abs(b - 74) <= 14) thatch++;
-      if (Math.abs(r - 138) <= 14 && Math.abs(g - 106) <= 14 && Math.abs(b - 68) <= 14) wall++;
-    }
-    return { thatch, wall };
-  });
-  check('the hut renders: thatch roof and log walls on the ground', hutPx.thatch > 20 && hutPx.wall > 20, { hutPx });
-  // A person renders in their tunic colour: pan to the first
-  // person at 2x and count tunic-coloured pixels on screen.
-  const personSpot = await page.evaluate(() => {
-    const p = window.__lr.people()[0];
-    return { id: p.id, x: p.x, y: p.y };
-  });
-  await page.evaluate((s) => { window.__lr.panTo(s.x, s.y); window.__lr.setZoom(2); }, personSpot);
-  await sleep(800);
-  const personPx = await page.evaluate(() => {
-    const c = document.getElementById('game');
-    const ctx = c.getContext('2d');
-    const d = ctx.getImageData(0, 0, c.width, c.height).data;
-    const tunics = [[184, 68, 46], [46, 95, 184], [107, 63, 160], [201, 106, 30]];
-    let n = 0;
-    for (let i = 0; i < d.length; i += 4) {
-      const r = d[i], g = d[i + 1], b = d[i + 2];
-      for (const [tr, tg, tb] of tunics) {
-        if (Math.abs(r - tr) <= 14 && Math.abs(g - tg) <= 14 && Math.abs(b - tb) <= 14) { n++; break; }
+  // frame is still) and count thatch + wall pixels. Guarded:
+  // a missing hut is a failed check, not a crashed run.
+  if (hutSeen) {
+    await page.evaluate((h) => { window.__lr.panTo(h.x, h.y); window.__lr.setZoom(2); window.__lr.setTimeScale(0); }, hutSeen);
+    await sleep(800);
+    const hutPx = await page.evaluate(() => {
+      const c = document.getElementById('game');
+      const ctx = c.getContext('2d');
+      const d = ctx.getImageData(0, 0, c.width, c.height).data;
+      let thatch = 0, wall = 0;
+      for (let i = 0; i < d.length; i += 4) {
+        const r = d[i], g = d[i + 1], b = d[i + 2];
+        if (Math.abs(r - 194) <= 14 && Math.abs(g - 154) <= 14 && Math.abs(b - 74) <= 14) thatch++;
+        if (Math.abs(r - 138) <= 14 && Math.abs(g - 106) <= 14 && Math.abs(b - 68) <= 14) wall++;
       }
-    }
-    return { tunicPx: n };
-  });
-  check('people render: a tunic-coloured figure on the ground', personPx.tunicPx > 30, { personPx, personSpot });
-  // Huts show on the world map as brown dots.
-  await page.evaluate((h) => { window.__lr.panTo(h.x, h.y); window.__lr.openMap(); }, hutSeen);
-  await sleep(800);
-  const mapHutPx = await page.evaluate(() => {
-    const c = document.getElementById('map-canvas');
-    if (!c) return { hutDots: -1 };
-    const ctx = c.getContext('2d');
-    const d = ctx.getImageData(0, 0, c.width, c.height).data;
-    let n = 0;
-    for (let i = 0; i < d.length; i += 4) {
-      if (Math.abs(d[i] - 107) <= 14 && Math.abs(d[i + 1] - 74) <= 14 && Math.abs(d[i + 2] - 43) <= 14) n++;
-    }
-    return { hutDots: n };
-  });
-  check('huts show on the world map as brown dots', mapHutPx.hutDots > 5, { mapHutPx });
-  await page.evaluate(() => window.__lr.closeMap());
+      return { thatch, wall };
+    });
+    check('the hut renders: thatch roof and log walls on the ground', hutPx.thatch > 20 && hutPx.wall > 20, { hutPx });
+    // A person renders in their tunic colour: pan to the first
+    // person at 2x and count tunic-coloured pixels on screen.
+    const personSpot = await page.evaluate(() => {
+      const p = window.__lr.people()[0];
+      return { id: p.id, x: p.x, y: p.y };
+    });
+    await page.evaluate((s) => { window.__lr.panTo(s.x, s.y); window.__lr.setZoom(2); }, personSpot);
+    await sleep(800);
+    const personPx = await page.evaluate(() => {
+      const c = document.getElementById('game');
+      const ctx = c.getContext('2d');
+      const d = ctx.getImageData(0, 0, c.width, c.height).data;
+      const tunics = [[184, 68, 46], [46, 95, 184], [107, 63, 160], [201, 106, 30]];
+      let n = 0;
+      for (let i = 0; i < d.length; i += 4) {
+        const r = d[i], g = d[i + 1], b = d[i + 2];
+        for (const [tr, tg, tb] of tunics) {
+          if (Math.abs(r - tr) <= 14 && Math.abs(g - tg) <= 14 && Math.abs(b - tb) <= 14) { n++; break; }
+        }
+      }
+      return { tunicPx: n };
+    });
+    check('people render: a tunic-coloured figure on the ground', personPx.tunicPx > 30, { personPx, personSpot });
+    // Huts show on the world map as brown dots.
+    await page.evaluate((h) => { window.__lr.panTo(h.x, h.y); window.__lr.openMap(); }, hutSeen);
+    await sleep(800);
+    const mapHutPx = await page.evaluate(() => {
+      const c = document.getElementById('map-canvas');
+      if (!c) return { hutDots: -1 };
+      const ctx = c.getContext('2d');
+      const d = ctx.getImageData(0, 0, c.width, c.height).data;
+      let n = 0;
+      for (let i = 0; i < d.length; i += 4) {
+        if (Math.abs(d[i] - 107) <= 14 && Math.abs(d[i + 1] - 74) <= 14 && Math.abs(d[i + 2] - 43) <= 14) n++;
+      }
+      return { hutDots: n };
+    });
+    check('huts show on the world map as brown dots', mapHutPx.hutDots > 5, { mapHutPx });
+    await page.evaluate(() => window.__lr.closeMap());
+  } // end if (hutSeen) — the hut render/map checks need a hut
   // Trails: direct one person back and forth on grass and the
   // path wears in — the persistent version of Hollowvale's
   // grass trail.
