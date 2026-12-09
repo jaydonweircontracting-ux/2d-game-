@@ -249,6 +249,46 @@
         font-size: 14px; font-weight: 700; color: #1e40af;
         background: transparent; border: none; cursor: pointer;
       }
+    
+      /* Main menu is the only entry point for People, Library,
+         Chronicle, Society and God tools. Override legacy fixed
+         HUD positioning so these controls flow inside the drawer. */
+      #menu-btn {
+        position: fixed !important; left: 12px !important; right: auto !important;
+        top: auto !important; bottom: max(14px, env(safe-area-inset-bottom)) !important;
+        z-index: 60 !important; display: block !important;
+        min-width: 112px; min-height: 48px; padding: 12px 18px;
+        border-radius: 12px; color: #fff; background: rgba(20, 34, 54, .98);
+        border: 2px solid rgba(190, 215, 245, .8); font-size: 16px; font-weight: 700;
+        box-shadow: 0 5px 18px rgba(0,0,0,.45);
+      }
+      #main-menu-panel {
+        position: fixed !important; left: 12px !important; right: auto !important;
+        top: auto !important; bottom: calc(max(14px, env(safe-area-inset-bottom)) + 58px) !important;
+        z-index: 59 !important; width: min(250px, calc(100vw - 24px)) !important;
+        max-height: min(65vh, 480px) !important; overflow-y: auto !important;
+        display: flex !important; flex-direction: column !important; gap: 8px !important;
+        padding: 10px !important; box-sizing: border-box;
+        border-radius: 14px; background: rgba(9, 16, 29, .98);
+        border: 1px solid rgba(190, 215, 245, .7);
+        box-shadow: 0 12px 34px rgba(0,0,0,.6);
+      }
+      #main-menu-panel[hidden] { display: none !important; }
+      #main-menu-panel > #people-btn,
+      #main-menu-panel > #library-btn,
+      #main-menu-panel > #chronicle-btn,
+      #main-menu-panel > #society-btn,
+      #main-menu-panel > #god-tools-btn {
+        position: static !important; inset: auto !important;
+        left: auto !important; right: auto !important; top: auto !important; bottom: auto !important;
+        transform: none !important; display: block !important;
+        width: 100% !important; min-height: 46px; margin: 0 !important;
+        padding: 11px 13px !important; box-sizing: border-box;
+        text-align: left; border-radius: 9px; cursor: pointer;
+        font-size: 15px; font-weight: 700;
+      }
+      /* These legacy overlays were explicitly removed from the HUD. */
+      #hex-btn, #hex-panel, #hex-compass, #elements-hud-btn { display: none !important; }
     </style>
   </head>
   <body>
