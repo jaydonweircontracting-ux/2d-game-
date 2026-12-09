@@ -443,14 +443,22 @@ export class Wildlife {
         v.x = v.targetX; v.y = v.targetY;
         a.x = Math.round(v.x); a.y = Math.round(v.y);
         v.roamCounter++;
+        const herd = [...this.animals.values()].filter(other =>
+          other.alive && other.id !== a.id && other.groupId === a.groupId && other.species === a.species
+        );
+        const herdX = herd.length ? herd.reduce((sum, other) => sum + other.x, a.x) / (herd.length + 1) : a.x;
+        const herdY = herd.length ? herd.reduce((sum, other) => sum + other.y, a.y) / (herd.length + 1) : a.y;
         const choices: Array<{x:number;y:number;score:number}> = [];
         for (let oy = -3; oy <= 3; oy++) for (let ox = -3; ox <= 3; ox++) {
           const d = Math.hypot(ox, oy);
           if (d < 1 || d > 3 || !this.suitable(a.species, a.x + ox, a.y + oy)) continue;
-          const score = hash2(a.id + v.roamCounter * 17, ox * 31 + oy * 47, this.seed ^ 0x77a11);
+          const randomScore = hash2(a.id + v.roamCounter * 17, ox * 31 + oy * 47, this.seed ^ 0x77a11);
+          const herdDistance = Math.hypot(a.x + ox - herdX, a.y + oy - herdY);
+          // Prefer destinations close to the centre of the same-species group.
+          const score = randomScore - herdDistance * 0.16;
           choices.push({ x: a.x + ox, y: a.y + oy, score });
         }
-        choices.sort((p, q) => p.score - q.score);
+        choices.sort((p, q) => q.score - p.score);
         // A short pause at each destination makes movement look natural.
         if (choices.length && v.roamCounter % 3 !== 0) {
           const next = choices[Math.floor(this.random(a.id, v.roamCounter, 73) * choices.length)];
