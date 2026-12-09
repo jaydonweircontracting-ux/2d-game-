@@ -89,6 +89,9 @@ export interface PeopleWorld {
    * temperatureAt. Optional: stub worlds in tests do not
    * have it, and then 0.5 is assumed (warm enough to farm). */
   temperatureAt?(x: number, y: number): number;
+  animalsNear?(x: number, y: number, radius: number): Array<{ id:number; species:string; x:number; y:number; alive:boolean; domesticated:boolean; ownerSite:number|null }>;
+  huntAnimal?(id:number, x:number, y:number): { food:number; species:string } | null;
+  captureAnimal?(id:number, x:number, y:number, site:number): boolean;
 }
 
 export type PersonState =
@@ -101,6 +104,9 @@ export type PersonState =
   | 'walk'
   | 'guard'
   | 'toFood'
+  | 'toAnimal'
+  | 'huntAnimal'
+  | 'captureAnimal'
   | 'gather'
   | 'toWater'
   | 'drink'
@@ -389,7 +395,7 @@ export interface Person {
   path: Array<{ x: number; y: number }>;
   pathI: number;
   /** Tree tile being chopped, or the walk destination. */
-  target: { x: number; y: number; flip?: boolean; tent?: boolean } | null;
+  target: { x: number; y: number; flip?: boolean; tent?: boolean; animalId?: number } | null;
   chopLeft: number;
   gatherLeft: number;
   buildLeft: number;
@@ -1677,6 +1683,38 @@ export class People {
         this.pickFood(p);
         break;
       }
+      case 'toAnimal': {
+        const animal = p.target?.animalId === undefined ? null : this.w.animalsNear?.(p.x, p.y, 3).find(a => a.id === p.target!.animalId) ?? null;
+        if (!animal || !animal.alive) { p.target = null; this.decide(p); }
+        else p.state = p.knowledge.levelOf('animal-husbandry') >= 3 && !animal.domesticated ? 'captureAnimal' : 'huntAnimal';
+        break;
+      }
+      case 'huntAnimal': {
+        const id = p.target?.animalId;
+        const result = id === undefined ? null : this.w.huntAnimal?.(id, p.x, p.y) ?? null;
+        if (result) {
+          p.food += result.food;
+          this.gainSkill(p, 'gathering', 14);
+          p.knowledge.practice('hunting', 12);
+          p.knowledge.practice('animal-tracking', 8);
+          this.developMind(p, 8);
+        }
+        p.target = null;
+        this.decide(p);
+        break;
+      }
+      case 'captureAnimal': {
+        const id = p.target?.animalId;
+        const ok = id !== undefined && (this.w.captureAnimal?.(id, p.x, p.y, p.site) ?? false);
+        if (ok) {
+          p.carried = Math.max(0, p.carried - 1);
+          p.knowledge.practice('animal-husbandry', 12);
+          this.developMind(p, 10);
+        }
+        p.target = null;
+        this.decide(p);
+        break;
+      }
       case 'gather': {
         p.gatherLeft--;
         if (p.gatherLeft <= 0) this.finishGather(p);
@@ -1992,6 +2030,7 @@ export class People {
     }
     if (p.needs.hunger < 30) {
       if (this.goGather(p)) return;
+      if (this.goHuntAnimal(p)) return;
     }
     if (p.needs.warmth < 25) {
       if (this.goFire(p)) return;
@@ -2047,6 +2086,7 @@ export class People {
     // wait one decision. (tryLearn returns false unless a
     // lesson is actually open, so work still runs normally.)
     if (this.tryLearn(p)) return;
+    if (p.knowledge.levelOf('hunting') >= 3 && this.rng() < 0.22 && this.goHuntAnimal(p)) return;
     // A journey interrupted (hunger, a site-full move)
     // resumes its leg before anything else is chosen.
     if (this.resumeJourney(p)) return;
@@ -2158,6 +2198,7 @@ export class People {
     if (this.goSow(p)) return true;
     if (this.startField(p)) return true;
     if (this.goPlantOrchard(p)) return true;
+    if (p.knowledge.levelOf('animal-husbandry') >= 3 && this.goCaptureAnimal(p)) return true;
     return false;
   }
 
@@ -2341,6 +2382,37 @@ export class People {
       }
     }
     return false;
+  }
+
+  /** Walk to nearby wildlife for a learned hunt or capture. */
+  private goAnimal(p: Person, capture: boolean): boolean {
+    if (!this.w.animalsNear) return false;
+    const animals = this.w.animalsNear(p.x, p.y, capture ? 18 : FOOD_RADIUS)
+      .filter(a => a.alive && !a.domesticated && (capture
+        ? ['rabbit','deer','boar','bird'].includes(a.species)
+        : ['rabbit','deer','boar','bird','fish'].includes(a.species)));
+    animals.sort((a,b) => Math.hypot(a.x-p.x,a.y-p.y)-Math.hypot(b.x-p.x,b.y-p.y));
+    for (const animal of animals.slice(0,8)) {
+      const dirs=[{x:1,y:0},{x:-1,y:0},{x:0,y:1},{x:0,y:-1}];
+      const targets=dirs.map(d=>({x:animal.x+d.x,y:animal.y+d.y})).filter(t=>this.walkable(t.x,t.y));
+      const hit=this.findFirstApproach({x:p.x,y:p.y},targets,20000,p,{seen:null});
+      if(!hit) continue;
+      p.target={x:animal.x,y:animal.y,animalId:animal.id};
+      p.path=hit.path;p.pathI=0;p.state='toAnimal';
+      if(hit.path.length===0) p.state=capture?'captureAnimal':'huntAnimal';
+      return true;
+    }
+    return false;
+  }
+
+  private goHuntAnimal(p: Person): boolean {
+    if (p.knowledge.levelOf('hunting') < 3 || (!p.tool || p.tool === 'none')) return false;
+    return this.goAnimal(p,false);
+  }
+
+  private goCaptureAnimal(p: Person): boolean {
+    if (p.knowledge.levelOf('animal-husbandry') < 3 || p.carried < 1) return false;
+    return this.goAnimal(p,true);
   }
 
   /** Walk to the nearest edible plant and gather it —
@@ -2940,6 +3012,24 @@ export class People {
    * off to chop. */
   private tryLearn(p: Person): boolean {
     const fm = p.knowledge.levelOf('farming');
+    const nearbyAnimals = this.w.animalsNear?.(p.x, p.y, 5) ?? [];
+    const tracking = p.knowledge.levelOf('animal-tracking');
+    const hunting = p.knowledge.levelOf('hunting');
+    if (nearbyAnimals.some(a => a.alive && !a.domesticated)) {
+      if (tracking === 0) { p.observeProg++; if (p.observeProg >= this.observeThreshold(p)) { p.knowledge.observe('animal-tracking'); p.observeProg=0; } p.state='idle'; p.wait=1; return true; }
+      if (tracking <= 2 && this.rng() < this.experimentRate(p)) { this.runExperiment(p,'animal-tracking'); p.state='idle'; p.wait=1; return true; }
+      if (tracking >= 3 && hunting === 0) { p.observeProg++; if (p.observeProg >= this.observeThreshold(p)) { p.knowledge.observe('hunting'); p.observeProg=0; } p.state='idle'; p.wait=1; return true; }
+      if (tracking >= 3 && hunting <= 2 && this.rng() < this.experimentRate(p)) { this.runExperiment(p,'hunting'); p.state='idle'; p.wait=1; return true; }
+    }
+    const hasTame = nearbyAnimals.some(a => a.alive && a.domesticated && a.ownerSite === p.site);
+    const husbandry = p.knowledge.levelOf('animal-husbandry');
+    if (hasTame && hunting >= 3 && husbandry === 0) {
+      p.observeProg++; if (p.observeProg >= this.observeThreshold(p)) { p.knowledge.observe('animal-husbandry'); p.observeProg=0; }
+      p.state='idle'; p.wait=1; return true;
+    }
+    if (hasTame && husbandry >= 1 && husbandry <= 2 && p.carried >= 1 && this.rng() < this.experimentRate(p)) {
+      this.runExperiment(p,'animal-husbandry'); p.state='idle'; p.wait=1; return true;
+    }
     const nearCrop = this.adjacentPlant(p, 'crop');
     // Farming: notice wild grain, then try planting seed.
     if (nearCrop && fm === 0) {
@@ -3208,6 +3298,15 @@ export class People {
     } else if (disc === 'farming') {
       this.startField(p);
       p.knowledge.practice('farming', prac);
+    } else if (disc === 'animal-tracking') {
+      this.gainSkill(p, 'gathering', 8);
+      p.knowledge.practice('animal-tracking', prac);
+    } else if (disc === 'hunting') {
+      this.gainSkill(p, 'gathering', 12);
+      p.knowledge.practice('hunting', prac);
+    } else if (disc === 'animal-husbandry') {
+      p.carried = Math.max(0, p.carried - 1);
+      p.knowledge.practice('animal-husbandry', prac);
     } else if (disc === 'mining') {
       p.knowledge.practice('mining', prac);
     } else if (disc === 'smelting') {
@@ -3284,6 +3383,12 @@ export class People {
         break;
       }
       case 'toProject': { p.state='buildProject'; p.buildLeft=10; break; }
+      case 'toAnimal': {
+        const animal = p.target?.animalId === undefined ? null : this.w.animalsNear?.(p.x, p.y, 3).find(a => a.id === p.target!.animalId) ?? null;
+        if (!animal) { p.target = null; this.decide(p); }
+        else p.state = p.knowledge.levelOf('animal-husbandry') >= 3 && !animal.domesticated ? 'captureAnimal' : 'huntAnimal';
+        break;
+      }
       case 'toFood': {
         p.state = 'gather';
         p.gatherLeft = GATHER_STEPS_BY_TOOL[p.tool];
