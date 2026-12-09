@@ -4168,6 +4168,10 @@ export class People {
     if (!names) return;
     for (let idx = 0; idx < this.sites.length; idx++) {
       const site = this.sites[idx];
+      // Camps and early settlements remain unnamed. People only
+      // name a place after it has genuinely matured into a town
+      // (12 residents or 90 days under the current tier rules).
+      if (this.siteTier(idx, day) < 2) continue;
       const residents = this.people.filter(
         (p) => p.site === idx && Math.max(Math.abs(p.x - site.x), Math.abs(p.y - site.y)) <= 12,
       );
