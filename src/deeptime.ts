@@ -173,11 +173,23 @@ export function bridgeAndRiftEvents(
 ): Array<{ kind: 'bridge' | 'rift'; x: number; y: number }> {
   const out: Array<{ kind: 'bridge' | 'rift'; x: number; y: number }> = [];
   const flips = coastFlips(seed, yearsA, yearsB, x0, y0, x1, y1, 2000);
-  for (const f of [...flips.seaToLand, ...flips.landToSea]) {
-    if (out.length >= max) break;
-    const kind = classifyFlip(seed, f.x, f.y, yearsA, yearsB);
-    if (kind === 'shift') continue;
-    out.push({ kind, x: f.x, y: f.y });
+  // Alternate the two flip lists and cap each kind at half
+  // the total: the sea→land flips come first in scan order
+  // and cluster, so a plain first-N pass with a small cap
+  // returns six bridges and never reaches a rift. The
+  // result is a balanced sample of joins and splits.
+  const perKind = Math.ceil(max / 2);
+  const counts = { bridge: 0, rift: 0 };
+  const sea = flips.seaToLand;
+  const land = flips.landToSea;
+  for (let i = 0; i < Math.max(sea.length, land.length) && out.length < max; i++) {
+    for (const f of [sea[i], land[i]]) {
+      if (!f || out.length >= max) continue;
+      const kind = classifyFlip(seed, f.x, f.y, yearsA, yearsB);
+      if (kind === 'shift' || counts[kind] >= perKind) continue;
+      counts[kind]++;
+      out.push({ kind, x: f.x, y: f.y });
+    }
   }
   return out;
 }
