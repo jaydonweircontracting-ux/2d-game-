@@ -3886,7 +3886,10 @@ function drawMap(): void {
   // drawn BEFORE the huts, so a hut dot never hides under
   // the settlement's own name chip.
   for (const s of people.siteList()) {
-    if (!s.name) continue;
+    // Hide names for camps and early settlements. A place label
+    // becomes visible only once the simulation has produced a
+    // town (tier 2) or a more developed city/castle settlement.
+    if (!s.name || s.tier < 2) continue;
     if (s.x < ox || s.x > ox + tiles - 1 || s.y < oy || s.y > oy + tiles - 1) continue;
     chip(s.name, (s.x - ox) * scale, (s.y - oy) * scale, 'bold 11px Georgia, serif');
   }
