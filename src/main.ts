@@ -4629,16 +4629,26 @@ function drawPlanet(): void {
   // budgeted a few ms per frame (stepPlanetBake), so it can
   // never freeze the game mid-scroll the way the old
   // synchronous bake did.
-  const bakeMs = dragging ? 400 : PLANET_BAKE_MS;
-  const residCap = dragging ? 24 : PLANET_MAX_RESIDUAL;
+  const bakeMs = dragging ? 180 : PLANET_BAKE_MS;
+  // Vertical globe motion changes latitude, not a flat screen
+  // translation. Re-bake at smaller vertical offsets and keep the
+  // previous complete sphere centred while the new projection is
+  // prepared; this avoids the globe shearing, clipping, or exposing
+  // the white/blank backing during up/down drags.
+  const verticalResidual = Math.abs(camera.y - planetBaked.y);
+  const residCap = Math.min(dragging ? 24 : PLANET_MAX_RESIDUAL, verticalResidual > 0 ? 5 : PLANET_MAX_RESIDUAL);
   // The finished surface for this centre, if one exists.
   let cv: HTMLCanvasElement | null = planetCache && planetCache.key === key ? planetCache.canvas : null;
   if (cv) {
     planetBaked = bc;
     planetBakeJob = null;
   } else {
-    // A bake for an older centre is superseded: drop it.
-    if (planetBakeJob && planetBakeJob.key !== key) planetBakeJob = null;
+    // Never cancel a partially painted globe just because the
+    // camera crossed another bake centre. On a fast vertical drag
+    // that repeatedly restarted the 220px bake, the surface could
+    // never finish and the stale image slid off the planet.
+    // Finish the current bake, keep drawing the last complete one,
+    // then immediately queue the newest centre.
     if (!planetBakeJob) {
       const throttleOk = !planetCache || performance.now() - planetBakeAt >= bakeMs || residual > residCap;
       if (throttleOk) {
@@ -4666,7 +4676,10 @@ function drawPlanet(): void {
   // y does not (the projection's latitude sign).
   const pxPerTile = (D / 2) * (106 / 110) * (Math.PI / 2) / 256;
   const ox = -(camera.x - planetBaked.x) * pxPerTile;
-  const oy = (camera.y - planetBaked.y) * pxPerTile;
+  // Do not linearly slide a spherical texture north/south: that
+  // is the source of the vertical stretch and white gaps at the
+  // limb. Latitude is applied by the next orthographic bake.
+  const oy = 0;
   planetResidual = { x: ox, y: oy };
   const R = (D / 2) * (106 / 110);
   // The disc stays centred; only the surface inside it slides.
