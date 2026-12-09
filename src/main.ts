@@ -198,6 +198,7 @@ function makePeople(): People {
     animalsNear: (x, y, radius) => wildlife.nearby(x, y, radius),
     huntAnimal: (id, x, y) => wildlife.hunt(id, x, y),
     captureAnimal: (id, x, y, site, homeX, homeY) => wildlife.capture(id, x, y, site, homeX, homeY),
+    slaughterAnimal: (id, x, y, site) => wildlife.slaughter(id, x, y, site),
   }, start.x, start.y, !testMode, true);
   // People create the place-names (settling, travelling,
   // gossip) — the registry belongs to this seed's Names.
