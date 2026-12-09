@@ -1444,10 +1444,9 @@ export class People {
       p.bob += Math.hypot(p.rx - ox, p.ry - oy);
     }
     // Settlements get named by the people living in them —
-    // founders naming their home, within the first day of
-    // sim time — and residents learn the name on arrival.
-    // Runs even when the clock is paused out below: naming
-    // is a settlement event, not a step.
+    // Mature towns may name their home; camps and villages
+    // stay unnamed until the population or age threshold is met.
+    // Runs even when the clock is paused: naming is a settlement event.
     this.nameSettlements(day);
     if (gameMinutesPerSecond <= 0) return;
     for (const p of this.people) {
@@ -4159,10 +4158,10 @@ export class People {
 
   /** Settlements are named by the people living in them:
    * the residents name their settlement (and the chunk,
-   * area and continent around it) as they settle — within
-   * the first day of sim time — and anyone living there
-   * learns the name. Residents are the people whose home is
-   * this site and who are standing within 12 tiles of it. */
+   * area and continent around it) once a town is established.
+   * Camps and early villages remain unnamed. Residents are
+   * the people whose home is this site and who are standing
+   * within 12 tiles of it. */
   private nameSettlements(day: number): void {
     const names = this.names;
     if (!names) return;
