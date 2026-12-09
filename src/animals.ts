@@ -13,6 +13,10 @@ export interface Animal {
   /** Shared by animals born into the same wild herd/flock/school. */
   groupId: number;
   species: AnimalSpecies;
+  domesticated: boolean;
+  ownerSite: number | null;
+  homeX: number;
+  homeY: number;
   x: number;
   y: number;
   age: number;
@@ -137,7 +141,7 @@ export class Wildlife {
   private create(species: AnimalSpecies, x: number, y: number, age = 0, groupId = this.nextGroupId++): Animal {
     const id = this.nextId++;
     const a: Animal = {
-      id, groupId, species, x: Math.round(x), y: Math.round(y), age,
+      id, groupId, species, domesticated: false, ownerSite: null, homeX: Math.round(x), homeY: Math.round(y), x: Math.round(x), y: Math.round(y), age,
       hunger: 12 + this.random(id, 1) * 22,
       thirst: 10 + this.random(id, 2) * 22,
       health: 100, energy: 70 + this.random(id, 3) * 30,
@@ -245,6 +249,7 @@ export class Wildlife {
         if (Math.abs(dx) + Math.abs(dy) > info.speed) continue;
         const x = a.x + dx, y = a.y + dy;
         if (!this.suitable(a.species, x, y)) continue;
+        if (a.domesticated && Math.hypot(x - a.homeX, y - a.homeY) > 9) continue;
         const dist = Math.hypot(tx - x, ty - y);
         const score = -dist + this.random(a.id, day, dx * 13 + dy * 29) * 1.5;
         if (score > best) { best = score; bestX = x; bestY = y; }
@@ -332,6 +337,7 @@ export class Wildlife {
     // enough; a dead mother's pregnancy dies with her.
     if (a.alive && a.sex === 'female' && a.pregnant && day >= a.pregnant.dueDay && this.animals.size < 600) {
       const child = this.create(a.species, a.x + (r < 0.5 ? 1 : -1), a.y + (r < 0.5 ? -1 : 1), 0, a.groupId);
+      child.domesticated = a.domesticated; child.ownerSite = a.ownerSite; child.homeX = a.homeX; child.homeY = a.homeY;
       child.hunger = 5; child.health = 100; child.energy = 80;
       a.pregnant = null; this.births++;
     }
@@ -408,6 +414,40 @@ export class Wildlife {
     a.pregnant = { dueDay, fatherId: -1 };
     a.mateCooldown = 180;
     return { dueDay };
+  }
+
+  /** Nearby living wildlife, used by the NPC learning and hunting systems. */
+  nearby(x: number, y: number, radius: number): Animal[] {
+    return [...this.animals.values()]
+      .filter(a => a.alive && Math.hypot(a.x - x, a.y - y) <= radius)
+      .map(a => ({ ...a }));
+  }
+
+  /** A successful hunt kills one nearby animal and returns real meat. */
+  hunt(id: number, x: number, y: number): { food: number; species: AnimalSpecies } | null {
+    const a = this.animals.get(id);
+    if (!a || !a.alive || a.domesticated || Math.hypot(a.x - x, a.y - y) > 2.2) return null;
+    const meat: Partial<Record<AnimalSpecies, number>> = {
+      rabbit: 3, deer: 9, boar: 8, fox: 2, wolf: 2, bear: 10, bird: 1, fish: 2,
+    };
+    const food = meat[a.species] ?? 0;
+    if (!food) return null;
+    this.die(a, false, false);
+    return { food, species: a.species };
+  }
+
+  /** Capture a small, non-dangerous wild animal for a settlement's herd. */
+  capture(id: number, x: number, y: number, site: number): boolean {
+    const a = this.animals.get(id);
+    if (!a || !a.alive || a.domesticated || Math.hypot(a.x - x, a.y - y) > 2.2) return false;
+    if (!['rabbit', 'deer', 'boar', 'bird'].includes(a.species)) return false;
+    a.domesticated = true;
+    a.ownerSite = site;
+    a.homeX = x;
+    a.homeY = y;
+    a.groupId = -Math.max(1, site + 1);
+    a.state = 'rest';
+    return true;
   }
 
   healAt(x: number, y: number): boolean {
