@@ -1719,7 +1719,7 @@ function driveNaming(seed) {
   // remain unnamed. Advance to day 90 to test town naming.
   for (let i = 0; i < 60; i++) pp.update(1, 6, 1, 720 + i * 6);
   const earlySites = pp.siteList();
-  pp.update(1, 6, 90, 90 * 1440);
+  pp.update(1, 6, 100, 100 * 1440);
   return { snapshot: nm.snapshot(), sites: pp.siteList(), earlySites, before };
 }
 const named42a = driveNaming(42);
