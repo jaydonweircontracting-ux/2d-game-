@@ -978,7 +978,6 @@ window.addEventListener('resize', resize);
 resize();
 
 function showSeed(): void {
-  // The chunk name appears once the place is named by people
   // Keep the world-generation readout neutral: geography is
   // unnamed until people establish and name real settlements.
   seedLabel.textContent = `Seed ${world.seed} — ${SEASON_NAMES[season]} — drag to pan`;
@@ -4260,6 +4259,7 @@ function drawGlobeMap(): void {
   // No continent or region labels on the globe at world start.
   // The planet stays a natural, unclaimed landscape until the
   // simulation creates named settlements.
+  const globeR = Math.min(mapCanvas.width, mapCanvas.height) / 2 - 6;
   // Volcano cones on the visible face: small red dots, same
   // orthographic projection as the continent names above.
   for (const v of world.volcanoes()) {
