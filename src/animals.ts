@@ -199,9 +199,14 @@ export class Wildlife {
     }
     // Fish and insects are solitary too, with wider separation than a swarm.
     let fishCount=0;
-    for (const spot of candidates) {
+    const waterSpots: Array<{x:number;y:number;rank:number}> = [];
+    for (let gy=-radius; gy<=radius; gy+=6) for (let gx=-radius; gx<=radius; gx+=6) {
+      const x=cx+gx, y=cy+gy;
+      if (this.suitable('fish',x,y)) waterSpots.push({x,y,rank:hash2(gx,gy,this.seed ^ regionX ^ regionY ^ 0xf15)});
+    }
+    waterSpots.sort((a,b)=>a.rank-b.rank);
+    for (const spot of waterSpots) {
       if (fishCount>=4) break;
-      if (!this.suitable('fish',spot.x,spot.y)) continue;
       if ([...this.animals.values()].some(o=>o.alive && Math.hypot(o.x-spot.x,o.y-spot.y)<18)) continue;
       this.create('fish',spot.x,spot.y,30,this.nextGroupId++); fishCount++;
     }
