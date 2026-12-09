@@ -4758,7 +4758,7 @@ function closeMap(): void {
 function setElementsOverlay(on: boolean): void {
   showElements = on;
   elementsBtn.textContent = on ? '⛏️ Elements: On' : '⛏️ Elements: Off';
-  elementsHudBtn.classList.toggle('active', on);
+  elementsHudBtn?.classList.toggle('active', on);
   mapInfoTouched = false;
   if (!mapPanel.hidden) drawMap();
 }
