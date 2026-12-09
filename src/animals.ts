@@ -32,6 +32,20 @@ export interface Animal {
   courting: number | null;
 }
 
+export interface AnimalRender extends Animal {
+  walking: boolean;
+  heading: number;
+  walkPhase: number;
+}
+
+interface AnimalVisual {
+  x: number;
+  y: number;
+  heading: number;
+  walkPhase: number;
+  walking: boolean;
+}
+
 export interface AnimalWorld {
   terrainAt(x: number, y: number): string;
   biomeAt(x: number, y: number): string;
@@ -94,6 +108,7 @@ export function animalScale(age: number, maturity: number): number {
 
 export class Wildlife {
   private animals = new Map<number, Animal>();
+  private visuals = new Map<number, AnimalVisual>();
   private nextId = 1;
   private lastDay = 0;
   private births = 0;
@@ -125,6 +140,7 @@ export class Wildlife {
       pregnant: null, courting: null,
     };
     this.animals.set(id, a);
+    this.visuals.set(id, { x: a.x, y: a.y, heading: 0, walkPhase: this.random(id, 0, 77) * Math.PI * 2, walking: false });
     return a;
   }
 
@@ -337,6 +353,7 @@ export class Wildlife {
     const a = this.animals.get(id);
     if (!a || !a.alive || !this.suitable(a.species, Math.round(x), Math.round(y))) return false;
     a.x = Math.round(x); a.y = Math.round(y);
+    this.visuals.set(id, { x: a.x, y: a.y, heading: 0, walkPhase: 0, walking: false });
     return true;
   }
 
@@ -359,6 +376,45 @@ export class Wildlife {
     if (!stored) return false;
     stored.health = 100; stored.hunger = Math.min(stored.hunger, 20); stored.thirst = Math.min(stored.thirst, 20);
     return true;
+  }
+
+  /** Advance smooth render positions every animation frame. The simulation
+   * still chooses destinations on its normal day ticks; this interpolates
+   * travel between tiles so wildlife visibly walks instead of teleporting. */
+  updateVisuals(dt: number): void {
+    const stepTime = Math.max(0, Math.min(0.1, dt));
+    for (const a of this.animals.values()) {
+      if (!a.alive) { this.visuals.delete(a.id); continue; }
+      let v = this.visuals.get(a.id);
+      if (!v) {
+        v = { x: a.x, y: a.y, heading: 0, walkPhase: 0, walking: false };
+        this.visuals.set(a.id, v);
+      }
+      const dx = a.x - v.x;
+      const dy = a.y - v.y;
+      const distance = Math.hypot(dx, dy);
+      v.walking = distance > 0.035;
+      if (v.walking) {
+        v.heading = Math.atan2(dy, dx);
+        const speed = 1.35 * (ANIMAL_SPECIES[a.species].speed / 3);
+        const travel = Math.min(distance, speed * stepTime);
+        v.x += dx / distance * travel;
+        v.y += dy / distance * travel;
+        v.walkPhase += travel * 7.5;
+      } else {
+        v.x = a.x;
+        v.y = a.y;
+      }
+    }
+  }
+
+  renderList(): AnimalRender[] {
+    return [...this.animals.values()].filter(a => a.alive).map(a => {
+      const v = this.visuals.get(a.id);
+      return { ...a, x: v?.x ?? a.x, y: v?.y ?? a.y,
+        walking: v?.walking ?? false, heading: v?.heading ?? 0,
+        walkPhase: v?.walkPhase ?? 0 };
+    });
   }
 
   list(): Animal[] {
