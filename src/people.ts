@@ -1372,8 +1372,19 @@ export class People {
               p.prevX = p.x; p.prevY = p.y; p.rx = p.x; p.ry = p.y;
             }
           } else {
+            // Orphaned children do not run the adult step/brain loop.
+            // Their needs and survival damage must still advance daily.
             p.needs.hunger = Math.max(0, p.needs.hunger - 0.8 * elapsed);
             p.needs.thirst = Math.max(0, p.needs.thirst - 0.8 * elapsed);
+            let childDamage = 0;
+            if (p.needs.hunger <= 0) childDamage += HEALTH_STARVE_PER_HOUR * 24;
+            if (p.needs.thirst <= 0) childDamage += HEALTH_STARVE_PER_HOUR * 24;
+            if (p.needs.warmth <= 0) childDamage += HEALTH_FREEZE_PER_HOUR * 24;
+            p.needs.health = Math.max(0, p.needs.health - childDamage * elapsed);
+          }
+          if (p.needs.health <= 0) {
+            this.die(p);
+            continue;
           }
           if (p.ageDays >= 13 * 120) { p.state = 'idle'; p.timer = STEP_MINUTES; }
         }
