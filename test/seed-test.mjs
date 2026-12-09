@@ -1905,6 +1905,63 @@ if (astTile) {
 }
 check('a forced asteroid strike craters the land, destroys plants and is logged', astOk, astDetail);
 
+// --- Plant divergence (Specieon, stage 3) ---
+// An isolated stressed tree diverges into a named variant
+// within 260 days, the variant seedling grows where the
+// wild species stalls, and the same seed diverges the
+// same way twice.
+const divSim = new S.Sim(42);
+const iso = divSim.findIsolatedTree(-160, -160, 160, 160, 1);
+let divOk = false;
+let divDetail = { iso };
+let divRec = null;
+let divSeedling = null;
+if (iso) {
+  divSim.advanceToDay(260, iso.x, iso.y);
+  divRec = divSim.evolutionTree().flatMap((t) => t.variants).find((v) => v.x === iso.x && v.y === iso.y && v.parentId === null) ?? null;
+  if (divRec) {
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        if (!dx && !dy) continue;
+        const q = divSim.plantAt(iso.x + dx, iso.y + dy);
+        if (q && q.variant === divRec.id) divSeedling = { x: iso.x + dx, y: iso.y + dy, growth: +q.growth.toFixed(3) };
+      }
+    }
+  }
+  divOk = !!divRec && divRec.tempShift < 0 && !!divSeedling && divSeedling.growth > 0.05 && (divSim.variantCounts()[divRec.id] ?? 0) >= 1;
+  divDetail = { ...divDetail, variant: divRec?.id, label: divRec?.label, bornDay: divRec?.bornDay, tempShift: divRec?.tempShift, seedling: divSeedling };
+}
+check('an isolated stressed tree diverges into a named cold-hardy variant within 260 days, and the variant seedling grows', divOk, divDetail);
+let detOk = false;
+let detDetail = { iso2: null };
+if (iso) {
+  const divSim2 = new S.Sim(42);
+  const iso2 = divSim2.findIsolatedTree(-160, -160, 160, 160, 1);
+  divSim2.advanceToDay(260, iso2?.x ?? 0, iso2?.y ?? 0);
+  detOk = !!iso2 && iso2.x === iso.x && iso2.y === iso.y && iso2.species === iso.species
+    && JSON.stringify(divSim2.evolutionTree()) === JSON.stringify(divSim.evolutionTree());
+  detDetail = { iso2, sameTree: JSON.stringify(divSim2.evolutionTree()) === JSON.stringify(divSim.evolutionTree()) };
+}
+check('divergence is deterministic: same seed, same advance, same variants', detOk, detDetail);
+let gen2Ok = false;
+let gen2Detail = {};
+if (divOk && divSeedling) {
+  // Grow the variant seedling to maturity by hand (the
+  // live reference — the sim owns the state, the test
+  // only fast-forwards it) and let it diverge again.
+  const sp = divSim.plantAt(divSeedling.x, divSeedling.y);
+  sp.stage = 'mature';
+  sp.growth = 1;
+  sp.adaptDays = 239;
+  divSim.advanceToDay(330, iso.x, iso.y);
+  const tree2 = divSim.evolutionTree();
+  const child = tree2.flatMap((t) => t.variants).find((v) => v.parentId === divRec.id);
+  const root = tree2.flatMap((t) => t.variants).find((v) => v.id === divRec.id);
+  gen2Ok = !!child && child.tempShift < divRec.tempShift && !!root && root.children.some((c) => c.id === child.id);
+  gen2Detail = { child: child?.id, childTempShift: child?.tempShift, parentTempShift: divRec.tempShift, rootChildren: root?.children.map((c) => c.id) };
+}
+check('a variant branches again: second-generation variant with the first as parent, hardier still', gen2Ok, gen2Detail);
+
 // — 16. Emergent naming in People: settlements name
 // themselves as people settle, travellers name the land
 // they walk, and gossip spreads names. Same seed + same

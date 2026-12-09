@@ -45,6 +45,7 @@ import {
   geoRegionAt,
 } from './world';
 import type { Biome, TreeSpecies, RockLayer, GeoRegion } from './world';
+import { impactDim, landComponent } from './deeptime';
 
 export type PlantKind = 'tree' | 'bush' | 'berry' | 'mushroom' | 'flower' | 'grass' | 'crop';
 export type PlantStage = 'seed' | 'growing' | 'mature' | 'dead';
@@ -89,6 +90,15 @@ export interface PlantState {
    * regrows after ~25 days, so one tree cannot be stripped
    * daily). 0 = never picked. */
   lastPickDay: number;
+  /** Evolution variant this plant belongs to (Specieon):
+   * null = the wild species as worldgen made it. A variant
+   * id names a diverged population with its own habitat
+   * needs — see VariantRecord in this file. Old saves have
+   * no variant: read it as null (defensive, like lastPickDay). */
+  variant: string | null;
+  /** Days this plant has spent isolated and stressed (the
+   * adaptation clock — 240 of them seeds a variant). */
+  adaptDays: number;
 }
 
 export interface SoilState {
@@ -276,7 +286,7 @@ function initialPlant(x: number, y: number, seed: number): PlantState | null {
     // Wild grain is mostly wheat, some barley — the two
     // varieties people learn to tell apart (Milestone 5).
     const variety: CropVariety | null = kind === 'crop' ? (hash2(x, y, seed ^ 0xba91) < 0.7 ? 'wheat' : 'barley') : null;
-    return { kind, stage, species, growth, age: Math.floor(hash2(x, y, seed ^ 0xa6e) * 5), dryDays: 0, deadDays: 0, lifespan, cultivated: false, variety, lastPickDay: 0 };
+    return { kind, stage, species, growth, age: Math.floor(hash2(x, y, seed ^ 0xa6e) * 5), dryDays: 0, deadDays: 0, lifespan, cultivated: false, variety, lastPickDay: 0, variant: null, adaptDays: 0 };
   };
   if (isTreeTile(x, y, seed)) {
     return mk('tree', treeSpeciesAt(x, y, seed));
@@ -341,6 +351,36 @@ interface ChunkSim {
   rainDays: number;
 }
 
+/** A diverged plant population (Specieon). One record per
+ * variant: the species it branched from, the parent variant
+ * (null for a first branch off the wild species), where and
+ * when it was born, and how its habitat needs shifted —
+ * tempShift lowers (or raises) the cold floor it needs,
+ * droughtShift lowers the moisture line it can survive on.
+ * The registry lives on the Sim (one registry, no parallel
+ * evolution sim) and is the single source the Evolution
+ * panel reads. */
+export interface VariantRecord {
+  id: string;
+  species: TreeSpecies;
+  parentId: string | null;
+  bornDay: number;
+  x: number;
+  y: number;
+  tempShift: number;
+  droughtShift: number;
+  label: string;
+}
+
+/** Days a mature tree must spend isolated and stressed
+ * before it seeds a variant (240 = two game years). */
+export const ADAPT_DAYS = 240;
+/** How far a variant's cold floor can move (°C, negative =
+ * colder-tolerant). */
+export const VARIANT_TEMP_RANGE = 0.08;
+/** How far a variant's drought line can move (moisture). */
+export const VARIANT_DROUGHT_RANGE = 0.06;
+
 const idx = (tx: number, ty: number): number => ty * CHUNK_TILES + tx;
 
 export class Sim {
@@ -381,6 +421,230 @@ export class Sim {
   /** Is this chunk's sim state built? */
   chunkReady(cx: number, cy: number): boolean {
     return this.chunks.has(this.chunkKey(cx, cy));
+  }
+
+  /** The diverged populations born so far (Specieon) — the
+   * one registry the Evolution panel reads. */
+  private variants = new Map<string, VariantRecord>();
+
+  /** The branching tree: one root per species that has
+   * variants, each node carrying its children (variants
+   * whose parentId is that node), children ordered by
+   * birth day. The panel renders exactly this. */
+  evolutionTree(): Array<{ species: TreeSpecies; variants: Array<VariantRecord & { children: VariantRecord[] }> }> {
+    const bySpecies = new Map<TreeSpecies, VariantRecord[]>();
+    for (const v of this.variants.values()) {
+      const list = bySpecies.get(v.species) ?? [];
+      list.push(v);
+      bySpecies.set(v.species, list);
+    }
+    const out: Array<{ species: TreeSpecies; variants: Array<VariantRecord & { children: VariantRecord[] }> }> = [];
+    for (const [species, list] of [...bySpecies.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+      const sorted = [...list].sort((a, b) => a.bornDay - b.bornDay);
+      const nodes = sorted.map((v) => ({ ...v, children: sorted.filter((c) => c.parentId === v.id) }));
+      out.push({ species, variants: nodes });
+    }
+    return out;
+  }
+
+  /** Live plant counts per variant across the sim's built
+   * chunks (what the panel shows as "12 growing"). */
+  variantCounts(): Record<string, number> {
+    const counts: Record<string, number> = {};
+    for (const c of this.chunks.values()) {
+      for (const p of c.plants.values()) {
+        if (p.variant) counts[p.variant] = (counts[p.variant] ?? 0) + 1;
+      }
+    }
+    return counts;
+  }
+
+  /** Find a mature wild tree in a region that is isolated
+   * (no other tree of its species on its landmass) and
+   * stressed (colder than its species likes) — the probe
+   * and the tests use this to watch divergence happen
+   * instead of waiting for luck. Returns null when none. */
+  findIsolatedTree(x0: number, y0: number, x1: number, y1: number, day: number): { x: number; y: number; species: TreeSpecies } | null {
+    const years = Math.floor((day - 1) / 120);
+    for (let y = y0; y <= y1; y++) {
+      for (let x = x0; x <= x1; x++) {
+        const p = this.plantAt(x, y);
+        if (!p || p.kind !== 'tree' || p.stage !== 'mature' || !p.species || p.cultivated) continue;
+        if (temperatureAt(x, y, this.seed, years) >= MIN_TEMP.tree + 0.12) continue;
+        if (!this.isolatedSpecies(x, y, p.species, years, p.variant ?? null)) continue;
+        return { x, y, species: p.species };
+      }
+    }
+    return null;
+  }
+
+  /** Is this tree the only living one of its species on its
+   * landmass? Small landmasses complete the flood fill
+   * fast; big ones hit the cap and are not isolated. A
+   * tree counts only while it lives — a dead oak does not
+   * keep a population company — and a plant's own lineage
+   * never breaks its isolation: a variant's wild parent
+   * (and its parent variant) is family, not a foreign
+   * population, so variants can branch again. A wild tree,
+   * though, has no lineage exemption: any other living
+   * wild oak on the island means it is not isolated.
+   * Determinism matters here: inside the tree's own chunk
+   * the living plants decide (that chunk's state is fixed
+   * during its tick), but a far chunk's live state depends
+   * on visit order, so there the static tree field decides
+   * — a same-species tree tile counts as occupied. */
+  private isolatedSpecies(x: number, y: number, species: TreeSpecies, years: number, variantId: string | null): boolean {
+    const comp = landComponent(this.seed, x, y, years, 200);
+    if (comp.tiles.size === 0 || comp.tiles.size >= 200) return false;
+    const allowed = new Set<string | null>();
+    let cur = variantId;
+    while (cur) {
+      const rec = this.variants.get(cur);
+      if (!rec) break;
+      allowed.add(rec.parentId);
+      cur = rec.parentId;
+    }
+    const ccx = Math.floor(x / CHUNK_TILES);
+    const ccy = Math.floor(y / CHUNK_TILES);
+    for (const k of comp.tiles) {
+      const comma = k.indexOf(',');
+      const tx = Number(k.slice(0, comma));
+      const ty = Number(k.slice(comma + 1));
+      if (tx === x && ty === y) continue;
+      if (treeSpeciesAt(tx, ty, this.seed) !== species) continue;
+      if (Math.floor(tx / CHUNK_TILES) === ccx && Math.floor(ty / CHUNK_TILES) === ccy) {
+        const other = this.plantAt(tx, ty);
+        if (!other || other.kind !== 'tree') continue;
+        const otherVariant = other.variant ?? null;
+        if (variantId !== null && otherVariant === variantId) continue;
+        if (variantId !== null && allowed.has(otherVariant)) continue;
+        return false;
+      }
+      return false;
+    }
+    return true;
+  }
+
+  /** Try to diverge one mature tree (Specieon). Only runs
+   * on the tree's staggered check day (~1 in 30). Draws no
+   * rng — every choice is hash-based — so the shared stream
+   * and every existing sim pin are untouched. */
+  private tryDiverge(
+    c: ChunkSim,
+    x: number,
+    y: number,
+    p: PlantState,
+    newborns: Array<[number, PlantState]>,
+    day: number,
+    years: number,
+  ): void {
+    const species = p.species!;
+    const temp = temperatureAt(x, y, this.seed, years);
+    const stressed = temp < MIN_TEMP.tree + 0.12;
+    if (!stressed || !this.isolatedSpecies(x, y, species, years, p.variant ?? null)) {
+      p.adaptDays = 0;
+      return;
+    }
+    // Each staggered check stands for the 30 days since the
+    // last one, so the clock counts real days, not checks —
+    // 240 days (two game years) of isolation and stress
+    // seeds a variant.
+    p.adaptDays = (p.adaptDays ?? 0) + 30;
+    if (p.adaptDays < ADAPT_DAYS) return;
+    // The variant is named for the landmass it was born on
+    // (deterministic anchor = the component's lowest tile)
+    // and its habitat shifts are hashed from that anchor —
+    // the same island always grows the same variant. A
+    // variant that diverges again branches off its own id.
+    const anchor = landComponent(this.seed, x, y, years, 200).anchor;
+    const parentId = p.variant ?? null;
+    const id = parentId ? `${parentId}·${anchor.x},${anchor.y}` : `${species}-${anchor.x}-${anchor.y}`;
+    let rec = this.variants.get(id);
+    if (!rec) {
+      let ph = 0;
+      if (parentId) for (const ch of parentId) ph = (Math.imul(ph, 31) + ch.charCodeAt(0)) | 0;
+      const parentRec = parentId ? this.variants.get(parentId) : undefined;
+      const tempShift = (parentRec?.tempShift ?? 0) - hash2(anchor.x, anchor.y, this.seed ^ 0x7a9 ^ ph) * VARIANT_TEMP_RANGE;
+      const droughtShift = (parentRec?.droughtShift ?? 0) + hash2(anchor.x, anchor.y, this.seed ^ 0xd907 ^ ph) * VARIANT_DROUGHT_RANGE;
+      const bits: string[] = [];
+      if (tempShift < -0.02) bits.push('cold-hardy');
+      if (droughtShift > 0.02) bits.push('drought-tough');
+      if (bits.length === 0) bits.push('island');
+      rec = {
+        id,
+        species,
+        parentId,
+        bornDay: day,
+        x,
+        y,
+        tempShift,
+        droughtShift,
+        label: `${species} (${bits.join(', ')})`,
+      };
+      this.variants.set(id, rec);
+    }
+    // Seed the variant on the best empty neighbour — the
+    // one the variant itself could survive on — first by
+    // hash order, so the choice is deterministic. A variant
+    // is always at least as hardy as its parent, so a
+    // suitable neighbour exists wherever the wild tree grows.
+    const tx = x - c.cx * CHUNK_TILES;
+    const ty = y - c.cy * CHUNK_TILES;
+    const neighbours: Array<[number, number]> = [];
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        if (dx === 0 && dy === 0) continue;
+        neighbours.push([tx + dx, ty + dy]);
+      }
+    }
+    neighbours.sort(
+      (a, b) =>
+        hash2(x + a[0], y + a[1], this.seed ^ day ^ 0x9e1d) - hash2(x + b[0], y + b[1], this.seed ^ day ^ 0x9e1d),
+    );
+    for (const [ntx, nty] of neighbours) {
+      if (ntx < 0 || ntx >= CHUNK_TILES || nty < 0 || nty >= CHUNK_TILES) continue;
+      const ni = idx(ntx, nty);
+      if (c.plants.has(ni) || newborns.some(([j]) => j === ni)) continue;
+      const sx = c.cx * CHUNK_TILES + ntx;
+      const sy = c.cy * CHUNK_TILES + nty;
+      if (!this.suitableForVariant(sx, sy, rec, c.moisture[ni], years)) continue;
+      const [lo, hi] = LIFESPAN.tree;
+      newborns.push([
+        ni,
+        {
+          kind: 'tree',
+          stage: 'seed',
+          species,
+          growth: 0.05,
+          age: 0,
+          dryDays: 0,
+          deadDays: 0,
+          lifespan: Math.round(lo + hash2(sx, sy, this.seed ^ 0x11fe) * (hi - lo)),
+          cultivated: false,
+          variety: null,
+          lastPickDay: 0,
+          variant: id,
+          adaptDays: 0,
+        },
+      ]);
+      p.adaptDays = 0;
+      return;
+    }
+    // No room to seed yet — keep the clock full and retry
+    // on the next staggered check.
+  }
+
+  /** Can a variant seedling take root here? The biome
+   * must fit (the shared suitableFor), and the tile must
+   * be inside the variant's own shifted cold floor and
+   * drought line — the variant grows where the wild
+   * species stalls. */
+  private suitableForVariant(x: number, y: number, rec: VariantRecord, moisture: number, years: number): boolean {
+    if (!this.suitableFor(x, y, 'tree', rec.species, years)) return false;
+    const temp = temperatureAt(x, y, this.seed, years);
+    if (temp < MIN_TEMP.tree + rec.tempShift) return false;
+    if (moisture < DROUGHT_LINE.tree - rec.droughtShift) return false;
+    return true;
   }
 
   /** Rain on a given day for a chunk — a pure function, so tests
@@ -456,6 +720,10 @@ export class Sim {
     const rain = this.rainOn(day, c.cx, c.cy);
     if (rain) c.rainDays++;
     const light = SEASON_LIGHT[season];
+    // Impact winter (Specieon): an asteroid strike dims
+    // growth and cools the world for 180 days after it.
+    const dim = impactDim(seed, day);
+    const ashCool = (1 - dim) * 0.25;
     const x0 = c.cx * CHUNK_TILES;
     const y0 = c.cy * CHUNK_TILES;
 
@@ -469,7 +737,7 @@ export class Sim {
         if (e < SEA_LEVEL) continue; // water tiles stay wet
         let m = c.moisture[i];
         if (rain) m += 0.35;
-        const temp = temperatureAt(x, y, seed, years);
+        const temp = temperatureAt(x, y, seed, years) - ashCool;
         // Evaporation is moisture-limited: dry soil loses water
         // much slower than wet soil, so a rainless spell thins
         // moisture out over weeks instead of crashing it to zero
@@ -516,11 +784,14 @@ export class Sim {
       }
       p.age++;
       const soil = { moisture: c.moisture[i], fertility: c.fertility[i] };
+      // A variant's habitat needs (Specieon): its cold floor
+      // and drought line shift from the wild species'.
+      const vr = p.variant ? this.variants.get(p.variant) : undefined;
       // Drink and eat.
       c.moisture[i] = clamp01(c.moisture[i] - DRINK[p.stage]);
       c.fertility[i] = clamp01(c.fertility[i] - EAT[p.stage]);
       // Drought: dry days in a row kill (woody plants last longer).
-      if (soil.moisture < DROUGHT_LINE[p.kind]) {
+      if (soil.moisture < DROUGHT_LINE[p.kind] - (vr?.droughtShift ?? 0)) {
         p.dryDays++;
         if (p.dryDays >= DROUGHT_DAYS[p.kind]) {
           p.stage = 'dead';
@@ -542,22 +813,32 @@ export class Sim {
       }
       // Grow — only while seed or growing. Barley grows
       // faster than wheat; a tended (cultivated) tree grows
-      // faster than a wild one.
+      // faster than a wild one. A variant grows on its own
+      // shifted cold floor, and the impact winter dims the
+      // light it grows by.
       if (p.stage !== 'mature') {
-        const temp = temperatureAt(x, y, seed, years);
+        const temp = temperatureAt(x, y, seed, years) - ashCool;
         const waterF = smoothstep(0.1, 0.5, soil.moisture);
         const fertF = 0.3 + 0.7 * soil.fertility;
-        const tempF = clamp01((temp - MIN_TEMP[p.kind]) / 0.3);
+        const tempF = clamp01((temp - (MIN_TEMP[p.kind] + (vr?.tempShift ?? 0))) / 0.3);
         let rate = GROWTH_RATE[p.kind];
         if (p.kind === 'crop' && p.variety === 'barley') rate *= 1.2;
         if (p.kind === 'tree' && p.cultivated) rate *= 1.5;
-        p.growth += rate * waterF * fertF * light * tempF;
+        p.growth += rate * waterF * fertF * light * dim * tempF;
         if (p.growth >= 1) {
           p.growth = 1;
           p.stage = 'mature';
         } else if (p.growth >= 0.25 && p.stage === 'seed') {
           p.stage = 'growing';
         }
+      }
+      // Adaptation (Specieon): a mature wild tree that is
+      // isolated on its landmass and colder than its species
+      // likes slowly adapts. Staggered by tile hash so only
+      // ~1 in 30 trees is checked per day.
+      if (p.kind === 'tree' && p.stage === 'mature' && !p.cultivated && p.species) {
+        const off = Math.floor(hash2(x, y, seed ^ 0xd1e9) * 30);
+        if ((day + off) % 30 === 0) this.tryDiverge(c, x, y, p, newborns, day, years);
       }
       // Spread: a mature plant seeds one neighbour.
       if (p.stage === 'mature' && rng() < SPREAD_CHANCE[p.kind]) {
@@ -587,6 +868,9 @@ export class Sim {
                     cultivated: false,
                     variety: p.kind === 'crop' ? (rng() < 0.7 ? 'wheat' : 'barley') : null,
                     lastPickDay: 0,
+                    // A variant's seedlings are the variant too.
+                    variant: p.variant ?? null,
+                    adaptDays: 0,
                   },
                 ]);
               }
@@ -630,6 +914,8 @@ export class Sim {
           cultivated: false,
           variety: kind === 'crop' ? (rng() < 0.7 ? 'wheat' : 'barley') : null,
           lastPickDay: 0,
+          variant: null,
+          adaptDays: 0,
         });
       }
     }
@@ -841,6 +1127,8 @@ export class Sim {
       cultivated: opts?.cultivated ?? false,
       variety: kind === 'crop' ? (opts?.variety ?? 'wheat') : null,
       lastPickDay: 0,
+      variant: null,
+      adaptDays: 0,
     };
     c.plants.set(i, p);
     return p;
