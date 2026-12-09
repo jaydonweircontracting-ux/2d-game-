@@ -33,7 +33,7 @@ export interface KingdomRecord {
   warsWon:number;warsLost:number;
   companies:MilitaryCompany[];training:number;readiness:number;weaponed:number;armoured:number;rations:number;supply:number;
 }
-export interface SocietyEvent {day:number;kind:'family'|'birth'|'death'|'kingdom'|'diplomacy'|'succession'|'military'|'expansion'|'market'|'faith'|'law'|'plague'|'raid'|'burial'|'justice'|'conquest'|'rebellion'|'landing'|'challenge'|'empire'|'goal'|'voyage'|'journey';title:string;detail:string}
+export interface SocietyEvent {day:number;kind:'family'|'birth'|'death'|'kingdom'|'diplomacy'|'succession'|'military'|'expansion'|'market'|'faith'|'law'|'plague'|'raid'|'burial'|'justice'|'conquest'|'rebellion'|'landing'|'challenge'|'empire'|'goal'|'voyage'|'journey'|'divergence'|'bridge'|'rift'|'impact';title:string;detail:string}
 export interface SocietySnapshot {
   day:number;families:FamilyRecord[];kingdoms:KingdomRecord[];events:SocietyEvent[];
   population:number;births:number;deaths:number;
@@ -76,6 +76,11 @@ export interface SocietySave {
   courtships:Courtship[];pregnancies:Pregnancy[];relationships?:RelationshipRecord[];
   /** Conquest/rebellion overrides (Valdrin V3). */
   siteRealm?:Array<[number,number|null]>;
+  /** Settlement divergence (Specieon): site -> its own
+   * dialect name once it has drifted apart, and the last
+   * contact day for every pair of settlements. */
+  dialects?:Array<[number,string]>;
+  contacts?:Array<[string,number]>;
 }
 const clamp=(v:number,min=0,max=100)=>Math.max(min,Math.min(max,v));
 const aliveCitizenById=(citizens:SocietyCitizen[],id:number):SocietyCitizen|undefined=>citizens.find(p=>p.id===id);
@@ -102,6 +107,16 @@ export class Society {
    * the realm it now answers to (null = independent).
    * Re-applied after every realm update; saved. */
   private siteRealm=new Map<number,number|null>();
+  /** Settlement divergence (Specieon): last contact day
+   * for every pair of settlements (a journey arrival
+   * counts as contact — see noteContact), the sites seen
+   * so far, each site's own dialect once it has drifted
+   * apart, and what each site knows (rebuilt every day
+   * from its citizens' knowledge). */
+  private contacts=new Map<string,number>();
+  private knownSites=new Set<number>();
+  private dialects=new Map<number,string>();
+  private siteKnowledge=new Map<number,Set<string>>();
   private events:SocietyEvent[]=[];
   private births=0;
   private deaths=0;
@@ -118,6 +133,109 @@ export class Society {
    * merged chronicle shows them. */
   recordKingdomEvent(day:number,kind:SocietyEvent['kind'],title:string,detail:string):void {
     this.event(day,kind,title,detail);
+  }
+  /** Days of isolation before a settlement is fully
+   * diverged from another (a year of no contact). */
+  static DIVERGENCE_DAYS = 360;
+  /** Divergence at which a cut-off settlement names its
+   * own dialect (half a year with no contact at all). */
+  static DIALECT_THRESHOLD = 0.5;
+  /** Record contact between two settlements (a traveller
+   * arrived — main.ts drains People.journeyArrivals into
+   * here). Contact resets the pair's isolation clock. */
+  noteContact(a:number,b:number,day:number):void {
+    if(a===b)return;
+    this.contacts.set(this.pairKey(a,b),day);
+  }
+  /** How far two settlements have drifted apart: 0 just
+   * after contact, 1 after DIVERGENCE_DAYS with none. A
+   * pair that never met counts from the founding (day 1)
+   * — the first settlers were one people. */
+  divergence(a:number,b:number,day:number):number {
+    if(a===b)return 0;
+    const last=this.contacts.get(this.pairKey(a,b))??1;
+    return Math.min(1,Math.max(0,day-last)/Society.DIVERGENCE_DAYS);
+  }
+  /** How far one settlement has drifted from everyone: the
+   * smallest pairwise divergence. A site in daily contact
+   * with any neighbour has not diverged at all, however
+   * far the other settlements are. */
+  siteDivergence(site:number,day:number):number {
+    let min=1;
+    let any=false;
+    for(const other of this.knownSites){
+      if(other===site)continue;
+      any=true;
+      min=Math.min(min,this.divergence(site,other,day));
+    }
+    return any?min:0;
+  }
+  /** How different two settlements' knowledge is (Jaccard
+   * distance over what their people know): 0 when they
+   * know the same things, 1 when they share nothing.
+   * Isolation stops the teaching that keeps knowledge
+   * alike, so this is the measurement of the divergence. */
+  knowledgeDivergence(a:number,b:number):number {
+    const ka=this.siteKnowledge.get(a)??new Set<string>();
+    const kb=this.siteKnowledge.get(b)??new Set<string>();
+    if(ka.size===0&&kb.size===0)return 0;
+    let shared=0;
+    for(const k of ka)if(kb.has(k))shared++;
+    return 1-shared/(ka.size+kb.size-shared);
+  }
+  /** The dialects named so far: site -> dialect name.
+   * A site with no entry speaks the common tongue. */
+  dialectsMap():Map<number,string> {
+    return new Map(this.dialects);
+  }
+  /** The dialect of one settlement, if it has drifted
+   * into its own. */
+  dialectOf(site:number):string|null {
+    return this.dialects.get(site)??null;
+  }
+  /** A settlement's dialect name, deterministic per seed
+   * and site: the settlement's own name with a speech
+   * suffix, so the same cut-off settlement always grows
+   * the same dialect. */
+  private dialectNameFor(site:number,settlements:SocietySettlement[]):string {
+    const base=settlements[site]?.name??`Settlement ${site+1}`;
+    const suffixes=['tongue','speech','cant','drawl','brogue','lilt','patter','talk'];
+    const suffix=suffixes[Math.floor(hash(this.seed,site,0x1a1ec7)*suffixes.length)%suffixes.length];
+    return `${base} ${suffix}`;
+  }
+  /** Divergence, once a day: register new settlements
+   * (a new site starts in contact with everyone — its
+   * founders just walked there), rebuild what each site
+   * knows, and name a dialect for any settlement cut off
+   * from every other for half a year. A dialect, once
+   * named, stays — a language split does not un-split
+   * the day a traveller arrives. */
+  private updateDivergence(day:number,settlements:SocietySettlement[],citizens:SocietyCitizen[]):void {
+    for(let i=0;i<settlements.length;i++){
+      if(this.knownSites.has(i))continue;
+      this.knownSites.add(i);
+      for(const other of this.knownSites){
+        if(other===i)continue;
+        this.contacts.set(this.pairKey(i,other),day);
+      }
+    }
+    this.siteKnowledge=new Map();
+    for(const p of citizens){
+      if(!p.knowledge)continue;
+      let set=this.siteKnowledge.get(p.site);
+      if(!set){set=new Set();this.siteKnowledge.set(p.site,set);}
+      for(const k of p.knowledge)if(k.level>=1)set.add(k.id);
+    }
+    for(const site of this.knownSites){
+      if(this.dialects.has(site))continue;
+      if(!citizens.some(p=>p.site===site))continue;
+      if(this.siteDivergence(site,day)<Society.DIALECT_THRESHOLD)continue;
+      const name=this.dialectNameFor(site,settlements);
+      this.dialects.set(site,name);
+      const siteName=settlements[site]?.name??`Settlement ${site+1}`;
+      this.event(day,'divergence',`${siteName} now speaks its own ${name}`,
+        `Cut off from every other settlement for half a year, the people of ${siteName} no longer sound like their neighbours — their words have drifted into ${name}.`);
+    }
   }
   /** Conquest / rebellion (Valdrin V3): move a settlement
    * from one realm to another (toId null = it breaks away
@@ -264,6 +382,7 @@ export class Society {
       if(currentSite)family.site=currentSite[0];
     }
     this.updateKingdoms(day,citizens,settlements,elapsed,damageCitizen,unrest);
+    this.updateDivergence(day,settlements,citizens);
     return this.snapshot();
   }
   private startCourtship(day:number,a:SocietyCitizen,b:SocietyCitizen,notify?:SocietyNotify):void {
@@ -640,7 +759,9 @@ export class Society {
       courtships:[...this.courtships.values()].map(c=>({...c})),
       pregnancies:[...this.pregnancies.values()].map(p=>({...p})),
       relationships:[...this.relationships.values()].map(r=>({...r})),
-      siteRealm:[...this.siteRealm.entries()]};
+      siteRealm:[...this.siteRealm.entries()],
+      dialects:[...this.dialects.entries()],
+      contacts:[...this.contacts.entries()]};
   }
 
   /** Restore a saved society. People who no longer exist in
@@ -695,6 +816,21 @@ export class Society {
     this.births=save.births;this.deaths=save.deaths;
     this.recordedDeaths=new Set(save.recordedDeaths);
     this.siteRealm=new Map(save.siteRealm??[]);
+    // Divergence (Specieon): dialects and contact days
+    // come back too; the known sites are rebuilt from
+    // them, so a resumed session does not treat every
+    // settlement as newly founded (which would reset
+    // every isolation clock to today). Saves written
+    // before divergence have neither field — both default
+    // empty, and the next update registers the sites.
+    this.dialects=new Map(save.dialects??[]);
+    this.contacts=new Map(save.contacts??[]);
+    this.knownSites=new Set<number>();
+    for(const site of this.dialects.keys())this.knownSites.add(site);
+    for(const key of this.contacts.keys()){
+      const [a,b]=key.split(':').map(Number);
+      this.knownSites.add(a);this.knownSites.add(b);
+    }
     this.lastDay=day;
   }
   familyOf(personId:number):FamilyRecord|null {const id=this.familyByPerson.get(personId);const f=id===undefined?null:this.families.get(id);return f?{...f,members:f.members.map(m=>({...m})),parents:[...f.parents]}:null;}

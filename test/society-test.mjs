@@ -146,3 +146,53 @@ console.log('PASS: same seed and daily inputs produce identical society history'
 console.log('PASS: a rival who outshines the leader takes the throne in a recorded challenge');
 console.log('PASS: a realm of 80+ people across 4 settlements becomes a chronicled empire');
 console.log('PASS: nearby independent kingdoms develop border wars and battles injure actual levy members');
+// Specieon — settlement divergence: settlements cut off
+// from each other drift apart, name their own dialect,
+// and diverge in knowledge; contact resets the clock.
+{
+  const society = new Society(4242);
+  const mkTraits = () => ({ ambition: 65, cooperation: 72, sociability: 78, intelligence: 66, memory: 70 });
+  const people = [];
+  for (let site = 0; site < 2; site++) {
+    for (let i = 0; i < 10; i++) {
+      const id = site * 100 + i;
+      people.push({ id, name: `Citizen${id}`, site, x: site * 1000, y: 0, ageDays: 25 * 120, sex: i % 2 === 0 ? 'female' : 'male',
+        motherId: null, fatherId: null, state: 'idle', needs: { hunger: 75, thirst: 75, energy: 80, warmth: 80, health: 100 },
+        traits: mkTraits(), tool: 'stone', weapon: 'none', armor: 'none', rations: 2,
+        knowledge: site === 0 ? [{ id: 'farming', level: 3 }] : [{ id: 'mining', level: 3 }] });
+    }
+  }
+  const settlements = [
+    { x: 0, y: 0, name: 'First Vale', population: 10 },
+    { x: 1000, y: 0, name: 'Far Meadow', population: 10 },
+  ];
+  // 400 days with no contact at all: both sites diverge
+  // past the dialect threshold and name their own speech.
+  for (let day = 1; day <= 400; day++) society.update(day, people, settlements, () => null);
+  if (society.divergence(0, 1, 400) < 0.99) throw new Error(`two settlements with no contact for 400 days should be fully diverged, got ${society.divergence(0, 1, 400)}`);
+  if (society.divergence(0, 1, 100) < 0.27 || society.divergence(0, 1, 100) > 0.28) throw new Error(`divergence should grow at one year per full split, got ${society.divergence(0, 1, 100)} at day 100`);
+  const dialects = society.dialectsMap();
+  if (dialects.size !== 2) throw new Error(`both cut-off settlements should name a dialect, got ${dialects.size}`);
+  if (![...dialects.values()].every((d) => d.includes('First Vale') || d.includes('Far Meadow'))) throw new Error('dialect names should carry their settlement name');
+  if (!society.snapshot().events.some((e) => e.kind === 'divergence')) throw new Error('the dialect split must be chronicled');
+  // Knowledge: the two sites know different things, and
+  // the measurement says so.
+  if (society.knowledgeDivergence(0, 1) < 0.99) throw new Error(`sites that know different discoveries should diverge in knowledge, got ${society.knowledgeDivergence(0, 1)}`);
+  // Contact resets the clock: a traveller arrives on day 400.
+  society.noteContact(0, 1, 400);
+  if (society.divergence(0, 1, 400) !== 0) throw new Error('contact should reset divergence to zero');
+  if (society.divergence(0, 1, 580) < 0.49 || society.divergence(0, 1, 580) > 0.51) throw new Error(`divergence should regrow after contact, got ${society.divergence(0, 1, 580)} at day 580`);
+  // Dialects stay after contact — a split does not un-split.
+  if (society.dialectsMap().size !== 2) throw new Error('dialects must survive resumed contact');
+  // Save/restore keeps dialects and contact history.
+  const saved = society.serialize();
+  const restored = new Society(4242);
+  restored.restore(saved, new Set(people.map((p) => p.id)), 580);
+  if (restored.dialectsMap().size !== 2) throw new Error('dialects must survive save and restore');
+  if (restored.divergence(0, 1, 580) < 0.49) throw new Error('contact history must survive save and restore');
+  // Determinism: same seed, same days, same dialects.
+  const society2 = new Society(4242);
+  for (let day = 1; day <= 400; day++) society2.update(day, people, settlements, () => null);
+  if (JSON.stringify([...society2.dialectsMap().entries()]) !== JSON.stringify([...dialects.entries()])) throw new Error('dialect naming must be deterministic per seed');
+}
+console.log('PASS: isolated settlements diverge, name dialects, and diverge in knowledge; contact resets the clock');

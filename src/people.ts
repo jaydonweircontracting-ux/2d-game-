@@ -800,6 +800,16 @@ export class People {
    * (main.ts) once a day. The brain reads it; it never
    * orders anyone directly. */
   private governance = new Map<number, SiteGovernance>();
+  /** Dialects by settlement (Specieon): set by main.ts
+   * from Society each day. A site with no entry speaks
+   * the common tongue; a site with its own dialect
+   * teaches and gossips less freely with outsiders. */
+  private dialects = new Map<number, string>();
+  /** Journey arrivals since the last drain (Specieon):
+   * a traveller reaching a new settlement is contact
+   * between two settlements — main.ts drains these into
+   * Society.noteContact. */
+  private journeyArrivals: Array<{ fromSite: number; toSite: number; day: number }> = [];
   /** Empty Island — palisade walls, per site: the set of
    * built wall tiles (keys "x,y"). barrierTiles is the
    * union of wall tiles and castle keeps — walkable()
@@ -837,6 +847,27 @@ export class People {
   /** The governance of one settlement, if it has any. */
   governanceAt(site: number): SiteGovernance | null {
     return this.governance.get(site) ?? null;
+  }
+
+  /** Set the day's dialects for every settlement
+   * (Specieon): called by main.ts after the society
+   * layer updates. */
+  setDialects(map: Map<number, string>): void {
+    this.dialects = map;
+  }
+
+  /** The dialect of one settlement, if it has drifted
+   * into its own. */
+  dialectAt(site: number): string | null {
+    return this.dialects.get(site) ?? null;
+  }
+
+  /** Journey arrivals since the last drain (Specieon):
+   * returns them and clears the list. */
+  drainJourneyArrivals(): Array<{ fromSite: number; toSite: number; day: number }> {
+    const out = this.journeyArrivals;
+    this.journeyArrivals = [];
+    return out;
   }
 
   constructor(seed: number, world: PeopleWorld, startX: number, startY: number, enabled: boolean, teenageFounders = false) {
@@ -2472,6 +2503,14 @@ export class People {
     // Cross-faith wariness (Valdrin V3): people of rival
     // beliefs teach and gossip less freely (x0.8).
     const crossFaith = p.faith !== null && nb.faith !== null && p.faith !== nb.faith ? 0.8 : 1;
+    // Cross-dialect distance (Specieon): people whose
+    // settlements have drifted into different dialects
+    // teach and gossip less freely (x0.8) — the same
+    // penalty as a rival faith, because the words themselves
+    // have grown apart.
+    const pDialect = this.dialects.get(p.site);
+    const nbDialect = this.dialects.get(nb.site);
+    const crossDialect = pDialect !== undefined && nbDialect !== undefined && pDialect !== nbDialect ? 0.8 : 1;
     // Share food with a hungry neighbour (cooperation).
     if (p.food >= 2 && nb.needs.hunger < 20 && p.traits.cooperation >= 40 && this.rng() < p.traits.cooperation / 200) {
       p.food -= 1;
@@ -2485,7 +2524,7 @@ export class People {
     // Special traits: a scarred teacher is far more likely
     // to be the one teaching, and their lessons reach one
     // knowledge level higher than the normal teach cap.
-    if (this.rng() < (p.traits.sociability / 100) * 0.5 * crossRace * crossFaith + teachChanceBonus(p.special)) {
+    if (this.rng() < (p.traits.sociability / 100) * 0.5 * crossRace * crossFaith * crossDialect + teachChanceBonus(p.special)) {
       for (const def of DISCOVERIES) {
         const mine = p.knowledge.levelOf(def.id);
         if (mine < def.teachMin) continue;
@@ -2505,7 +2544,7 @@ export class People {
     // yet. Names spread person to person, like knowledge —
     // a lone explorer's name only shows on the map once
     // they have told someone.
-    if (this.names && this.rng() < (p.traits.sociability / 100) * 0.5 * crossRace * crossFaith) {
+    if (this.names && this.rng() < (p.traits.sociability / 100) * 0.5 * crossRace * crossFaith * crossDialect) {
       if (this.names.gossip(p.id, nb.id, this.rng) !== null) {
         p.state = 'idle';
         p.wait = 2;
@@ -5408,6 +5447,10 @@ export class People {
       this.boostPath(p.path);
       if (j.cargoGrain > 0) { this.farm.store(j.destSite, 'grain', j.cargoGrain); j.cargoGrain = 0; }
       if (j.cargoBread > 0) { this.farm.store(j.destSite, 'bread', j.cargoBread); j.cargoBread = 0; }
+      // Contact (Specieon): a traveller arriving is the
+      // moment two settlements touch — the isolation clock
+      // between them resets in Society.
+      this.journeyArrivals.push({ fromSite: j.homeSite, toSite: j.destSite, day: this.lastDay });
       p.site = j.destSite;
       j.phase = 'visit';
       p.state = 'visit';

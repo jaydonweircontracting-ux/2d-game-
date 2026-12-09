@@ -5266,6 +5266,10 @@ function frameBody(now: number): void {
       ...site, population:societyCitizens.filter(p => p.site === index).length,
     }));
     const previousSocietyEventCount = society.snapshot().events.length;
+    // Settlement contact (Specieon): travellers who
+    // arrived since yesterday reset the isolation clock
+    // between their home and the settlement they reached.
+    for (const a of people.drainJourneyArrivals()) society.noteContact(a.fromSite, a.toSite, a.day);
     // Wounds from battles, raids and plague: one shared
     // callback — Society and the kingdom layer both use it.
     const damageCitizenCb = (id: number, damage: number): 'fallen' | 'wounded' | null => {
@@ -5286,6 +5290,10 @@ function frameBody(now: number): void {
       societyCitizens.push(societyChild);
       return societyChild;
     },damageCitizenCb, societyNotify, lastKingdomUnrest);
+    // Dialects (Specieon): what Society named this day
+    // reaches the people, so cross-dialect teaching and
+    // gossip slow between settlements that drifted apart.
+    people.setDialects(society.dialectsMap());
     for(const item of people.drainConstructionEvents()){
       const q=item.project,siteName=societySites[q.site]?.name??`Settlement ${q.site+1}`;
       if(item.event==='approved') society.recordKingdomEvent(day,'kingdom',`${siteName} approves a ${q.kind}`,`Residents discussed the proposal: ${q.votesFor} votes for, ${q.votesAgainst} against. Reason: ${q.reason} Meeting participants: ${q.discussedBy.join(', ')}. Materials required: ${q.woodRequired} wood and ${q.stoneRequired} stone.`);
@@ -5508,6 +5516,9 @@ function advanceDays(n: number): void {
   people.update(0, 0, day, minutesOfDay);
   wildlife.advanceToDay(day);
   disasters.update(day, minutesOfDay);
+  // Settlement contact (Specieon): same drain as the
+  // day-change block — a jump can complete journeys too.
+  for (const a of people.drainJourneyArrivals()) society.noteContact(a.fromSite, a.toSite, a.day);
   // Catch up the family/relationship ledger once after a large jump.
   // People remains the sole owner of citizens; Society only records links.
   society.update(day, societyCitizensNow(), societySitesNow(), (motherId, fatherId, birthDay) => {
@@ -5519,6 +5530,8 @@ function advanceDays(n: number): void {
       knowledge:child.knowledge.summary().map(k=>({id:k.id,level:k.level})), tool:child.tool, weapon:child.weapon, armor:child.armor,
       rations:child.food+child.bread, skills:(Object.keys(child.skills) as Array<keyof typeof child.skills>).map(id=>({id,level:Math.floor(child.skills[id]/100)})) };
   }, undefined, societyNotify, lastKingdomUnrest);
+  // Dialects (Specieon): same push as the day-change block.
+  people.setDialects(society.dialectsMap());
   updateClockText();
   if (societyPanel && !societyPanel.hidden) renderSocietyPanel();
 }
