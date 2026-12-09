@@ -2484,7 +2484,7 @@ function drawGroundPass(
   // Load and draw the individual transparent SVG animal art assets.
   // The browser caches each image; no emoji or placeholder glyphs are used.
   if (wildlifeVisible && zoom >= PLANET_ZOOM) {
-    for (const a of wildlife.list()) {
+    for (const a of wildlife.renderList()) {
       if (a.x < x0 || a.x > x1 || a.y < y0 || a.y > y1) continue;
       const sprite = animalSprites[a.species];
       if (!sprite.complete || sprite.naturalWidth === 0) continue;
@@ -2496,11 +2496,15 @@ function drawGroundPass(
       const aspect = sprite.naturalWidth / sprite.naturalHeight;
       const w = size * Math.min(1.35, aspect);
       const h = size / Math.max(0.75, aspect);
+      const bob = a.walking ? Math.abs(Math.sin(a.walkPhase)) * Math.max(0.6, size * 0.07) : 0;
       gameCtx.save();
+      gameCtx.translate(ap.x, ap.y - 0.32 * s - bob);
+      // A subtle lean and bounce make travel read as walking at this scale.
+      if (a.walking) gameCtx.rotate(Math.sin(a.walkPhase) * 0.055);
       gameCtx.shadowColor = 'rgba(0,0,0,.42)';
       gameCtx.shadowBlur = Math.max(1, size * 0.08);
       gameCtx.shadowOffsetY = Math.max(1, size * 0.035);
-      gameCtx.drawImage(sprite, ap.x - w / 2, ap.y - 0.32 * s - h / 2, w, h);
+      gameCtx.drawImage(sprite, -w / 2, -h / 2, w, h);
       gameCtx.restore();
     }
   }
@@ -4910,6 +4914,7 @@ function frameBody(now: number): void {
   // catch-up never stalls a frame.
   sim.sync(day, camera.x, camera.y);
   wildlife.advanceToDay(day);
+  wildlife.updateVisuals(dt);
   if (wildlifeCountsEl && frameCount % 30 === 0) {
     const w = wildlife.stats();
     wildlifeCountsEl.textContent = `Alive: ${w.total} · Rabbits ${w.bySpecies.rabbit} · Deer ${w.bySpecies.deer} · Predators ${w.bySpecies.fox + w.bySpecies.wolf + w.bySpecies.bear}`;
