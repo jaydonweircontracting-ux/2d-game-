@@ -249,7 +249,7 @@ export class Wildlife {
         if (Math.abs(dx) + Math.abs(dy) > info.speed) continue;
         const x = a.x + dx, y = a.y + dy;
         if (!this.suitable(a.species, x, y)) continue;
-        if (a.domesticated && Math.hypot(x - a.homeX, y - a.homeY) > 9) continue;
+        if (a.domesticated && Math.hypot(x - a.homeX, y - a.homeY) > 9 && Math.hypot(a.x - a.homeX, a.y - a.homeY) <= Math.hypot(x - a.homeX, y - a.homeY)) continue;
         const dist = Math.hypot(tx - x, ty - y);
         const score = -dist + this.random(a.id, day, dx * 13 + dy * 29) * 1.5;
         if (score > best) { best = score; bestX = x; bestY = y; }
@@ -280,6 +280,8 @@ export class Wildlife {
     if ((temp < 0.08 && a.species !== 'wolf' && a.species !== 'bear') || (temp > 0.96 && a.species === 'rabbit')) a.health -= 2;
     if (a.hunger >= 100 || a.thirst >= 100) a.health -= 8;
     if (a.health <= 0 || a.age > info.lifespan) { this.die(a, false, a.hunger >= 90); return; }
+    // Captured livestock gradually return to the settlement's grazing range.
+    if (a.domesticated && Math.hypot(a.x - a.homeX, a.y - a.homeY) > 8) this.move(a, a.homeX, a.homeY, day);
 
     // Predators select the closest eligible prey in their hunting radius.
     let huntedToday = false;
@@ -437,14 +439,14 @@ export class Wildlife {
   }
 
   /** Capture a small, non-dangerous wild animal for a settlement's herd. */
-  capture(id: number, x: number, y: number, site: number): boolean {
+  capture(id: number, x: number, y: number, site: number, homeX = x, homeY = y): boolean {
     const a = this.animals.get(id);
     if (!a || !a.alive || a.domesticated || Math.hypot(a.x - x, a.y - y) > 2.2) return false;
     if (!['rabbit', 'deer', 'boar', 'bird'].includes(a.species)) return false;
     a.domesticated = true;
     a.ownerSite = site;
-    a.homeX = x;
-    a.homeY = y;
+    a.homeX = Math.round(homeX);
+    a.homeY = Math.round(homeY);
     a.groupId = -Math.max(1, site + 1);
     a.state = 'rest';
     return true;
@@ -475,6 +477,9 @@ export class Wildlife {
       // decision take priority over the current idle-wander destination.
       if (Math.hypot(a.x - v.x, a.y - v.y) > 4) {
         v.targetX = a.x; v.targetY = a.y;
+      }
+      if (a.domesticated && Math.hypot(v.x - a.homeX, v.y - a.homeY) > 8) {
+        v.targetX = a.homeX; v.targetY = a.homeY;
       }
       let dx = v.targetX - v.x;
       let dy = v.targetY - v.y;
