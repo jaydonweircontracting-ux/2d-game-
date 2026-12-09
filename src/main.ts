@@ -1452,7 +1452,7 @@ function drawFurnaceFigure(baseX: number, baseY: number, furnace: { lit: boolean
 /** Resolve the sprite for a plant at a tile, given its kind,
  * species and growth stage. */
 function plantSprite(
-  kind: 'tree' | 'tuft' | 'bush' | 'flower' | 'cactus' | 'crop',
+  kind: 'tree' | 'tuft' | 'bush' | 'flower' | 'cactus' | 'crop' | 'berry' | 'mushroom',
   species: TreeSpecies | null,
   stage: PlantStage,
   tx: number,
@@ -1947,7 +1947,7 @@ function collectPlants(
       }
       const ccx = Math.floor(tx / CHUNK_TILES);
       const ccy = Math.floor(ty / CHUNK_TILES);
-      let kind: 'tree' | 'tuft' | 'bush' | 'flower' | 'cactus' | 'crop' | null = null;
+      let kind: 'tree' | 'tuft' | 'bush' | 'flower' | 'cactus' | 'crop' | 'berry' | 'mushroom' | null = null;
       let species: TreeSpecies | null = null;
       let stage: PlantStage = 'mature';
       let fruiting = false;
@@ -1960,6 +1960,8 @@ function collectPlants(
           else if (plant.kind === 'grass') kind = 'tuft';
           else if (plant.kind === 'flower') kind = 'flower';
           else if (plant.kind === 'crop') kind = 'crop';
+          else if (plant.kind === 'berry') kind = 'berry';
+          else if (plant.kind === 'mushroom') kind = 'mushroom';
           else kind = biomeAt(tx, ty, world.seed) === 'desert' ? 'cactus' : 'bush';
           // Fruit on a fruiting tree: dots on the canopy, so a
           // fruiting orchard reads at a glance. Only in its
