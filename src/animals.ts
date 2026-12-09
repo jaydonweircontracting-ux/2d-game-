@@ -44,6 +44,9 @@ interface AnimalVisual {
   heading: number;
   walkPhase: number;
   walking: boolean;
+  targetX: number;
+  targetY: number;
+  roamCounter: number;
 }
 
 export interface AnimalWorld {
@@ -140,7 +143,7 @@ export class Wildlife {
       pregnant: null, courting: null,
     };
     this.animals.set(id, a);
-    this.visuals.set(id, { x: a.x, y: a.y, heading: 0, walkPhase: this.random(id, 0, 77) * Math.PI * 2, walking: false });
+    this.visuals.set(id, { x: a.x, y: a.y, heading: 0, walkPhase: this.random(id, 0, 77) * Math.PI * 2, walking: false, targetX: a.x, targetY: a.y, roamCounter: 0 });
     return a;
   }
 
@@ -168,21 +171,21 @@ export class Wildlife {
         : p.biome === 'snow' || p.biome === 'tundra' ? (r < 0.45 ? 'rabbit' : r < 0.75 ? 'wolf' : 'deer')
         : r < 0.30 ? 'rabbit' : r < 0.52 ? 'deer' : r < 0.64 ? 'bird'
         : r < 0.76 ? 'boar' : r < 0.86 ? 'fox' : r < 0.95 ? 'wolf' : 'bear';
-      if (this.suitable(species, p.x, p.y) && this.animals.size < 110) {
+      if (this.suitable(species, p.x, p.y) && this.animals.size < 42) {
         const age = Math.floor(hash2(p.x, p.y, this.seed ^ 0xa11a3) * ANIMAL_SPECIES[species].maturity * 2);
         this.create(species, p.x, p.y, age);
       }
     }
     // Seed fish in nearby lakes/rivers/ocean shorelines.
-    for (let y = cy - 36; y <= cy + 36 && this.animals.size < 130; y += 3) {
-      for (let x = cx - 36; x <= cx + 36 && this.animals.size < 130; x += 3) {
+    for (let y = cy - 36; y <= cy + 36 && this.animals.size < 50; y += 3) {
+      for (let x = cx - 36; x <= cx + 36 && this.animals.size < 50; x += 3) {
         const t = this.world.terrainAt(x, y);
         if ((t === 'water' || t === 'shallow') && hash2(x, y, this.seed ^ 0xf15) > 0.72) this.create('fish', x, y, 30);
       }
     }
     // Insects are the base of the food web and are common in productive land biomes.
-    for (let y = cy - 32; y <= cy + 32 && this.animals.size < 180; y += 3) {
-      for (let x = cx - 32; x <= cx + 32 && this.animals.size < 180; x += 3) {
+    for (let y = cy - 32; y <= cy + 32 && this.animals.size < 60; y += 3) {
+      for (let x = cx - 32; x <= cx + 32 && this.animals.size < 60; x += 3) {
         if (this.suitable('insect', x, y) && hash2(x, y, this.seed ^ 0x1a5ec7) > 0.55) this.create('insect', x, y, 3);
       }
     }
@@ -353,7 +356,7 @@ export class Wildlife {
     const a = this.animals.get(id);
     if (!a || !a.alive || !this.suitable(a.species, Math.round(x), Math.round(y))) return false;
     a.x = Math.round(x); a.y = Math.round(y);
-    this.visuals.set(id, { x: a.x, y: a.y, heading: 0, walkPhase: 0, walking: false });
+    this.visuals.set(id, { x: a.x, y: a.y, heading: 0, walkPhase: 0, walking: false, targetX: a.x, targetY: a.y, roamCounter: 0 });
     return true;
   }
 
@@ -378,32 +381,55 @@ export class Wildlife {
     return true;
   }
 
-  /** Advance smooth render positions every animation frame. The simulation
-   * still chooses destinations on its normal day ticks; this interpolates
-   * travel between tiles so wildlife visibly walks instead of teleporting. */
+  /** Animate continuous, low-speed wandering between simulation day ticks.
+   * Animals choose short, biome-valid destinations and keep roaming even
+   * while the world clock is paused. Daily needs/predation remain day-stepped. */
   updateVisuals(dt: number): void {
     const stepTime = Math.max(0, Math.min(0.1, dt));
     for (const a of this.animals.values()) {
       if (!a.alive) { this.visuals.delete(a.id); continue; }
       let v = this.visuals.get(a.id);
       if (!v) {
-        v = { x: a.x, y: a.y, heading: 0, walkPhase: 0, walking: false };
+        v = { x: a.x, y: a.y, heading: 0, walkPhase: 0, walking: false, targetX: a.x, targetY: a.y, roamCounter: 0 };
         this.visuals.set(a.id, v);
       }
-      const dx = a.x - v.x;
-      const dy = a.y - v.y;
-      const distance = Math.hypot(dx, dy);
+      // If the day simulation selected a distant destination, let that
+      // decision take priority over the current idle-wander destination.
+      if (Math.hypot(a.x - v.x, a.y - v.y) > 4) {
+        v.targetX = a.x; v.targetY = a.y;
+      }
+      let dx = v.targetX - v.x;
+      let dy = v.targetY - v.y;
+      let distance = Math.hypot(dx, dy);
+      if (distance < 0.06) {
+        v.x = v.targetX; v.y = v.targetY;
+        a.x = Math.round(v.x); a.y = Math.round(v.y);
+        v.roamCounter++;
+        const choices: Array<{x:number;y:number;score:number}> = [];
+        for (let oy = -3; oy <= 3; oy++) for (let ox = -3; ox <= 3; ox++) {
+          const d = Math.hypot(ox, oy);
+          if (d < 1 || d > 3 || !this.suitable(a.species, a.x + ox, a.y + oy)) continue;
+          const score = hash2(a.id + v.roamCounter * 17, ox * 31 + oy * 47, this.seed ^ 0x77a11);
+          choices.push({ x: a.x + ox, y: a.y + oy, score });
+        }
+        choices.sort((p, q) => p.score - q.score);
+        // A short pause at each destination makes movement look natural.
+        if (choices.length && v.roamCounter % 3 !== 0) {
+          const next = choices[Math.floor(this.random(a.id, v.roamCounter, 73) * choices.length)];
+          v.targetX = next.x; v.targetY = next.y;
+        } else {
+          v.targetX = v.x; v.targetY = v.y;
+        }
+        dx = v.targetX - v.x; dy = v.targetY - v.y; distance = Math.hypot(dx, dy);
+      }
       v.walking = distance > 0.035;
       if (v.walking) {
         v.heading = Math.atan2(dy, dx);
-        const speed = 1.35 * (ANIMAL_SPECIES[a.species].speed / 3);
+        const speed = 0.48 * (ANIMAL_SPECIES[a.species].speed / 3);
         const travel = Math.min(distance, speed * stepTime);
         v.x += dx / distance * travel;
         v.y += dy / distance * travel;
         v.walkPhase += travel * 7.5;
-      } else {
-        v.x = a.x;
-        v.y = a.y;
       }
     }
   }
