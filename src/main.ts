@@ -272,6 +272,19 @@ const libraryReaderSelect = document.getElementById('library-reader-select') as 
 const libraryKnowledgeSelect = document.getElementById('library-knowledge-select') as HTMLSelectElement | null;
 const libraryStudyStatus = document.getElementById('library-study-status') as HTMLParagraphElement | null;
 const libraryStudyButton = document.getElementById('library-study-btn') as HTMLButtonElement | null;
+const menuButton = document.getElementById('menu-btn') as HTMLButtonElement | null;
+const mainMenuPanel = document.getElementById('main-menu-panel') as HTMLElement | null;
+menuButton?.addEventListener('click', () => {
+  if (!mainMenuPanel) return;
+  mainMenuPanel.hidden = !mainMenuPanel.hidden;
+  menuButton.setAttribute('aria-expanded', String(!mainMenuPanel.hidden));
+});
+mainMenuPanel?.addEventListener('click', (event) => {
+  if ((event.target as HTMLElement).closest('button')) {
+    mainMenuPanel.hidden = true;
+    menuButton?.setAttribute('aria-expanded', 'false');
+  }
+});
 document.getElementById('society-btn')?.addEventListener('click', () => {
   if (societyPanel) societyPanel.hidden = !societyPanel.hidden;
   renderSocietyPanel();
