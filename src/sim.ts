@@ -46,7 +46,7 @@ import {
 } from './world';
 import type { Biome, TreeSpecies, RockLayer, GeoRegion } from './world';
 
-export type PlantKind = 'tree' | 'bush' | 'flower' | 'grass' | 'crop';
+export type PlantKind = 'tree' | 'bush' | 'berry' | 'mushroom' | 'flower' | 'grass' | 'crop';
 export type PlantStage = 'seed' | 'growing' | 'mature' | 'dead';
 /** Grain variety on a crop plant (Milestone 5). */
 export type CropVariety = 'wheat' | 'barley';
@@ -127,6 +127,8 @@ const SEASON_RAIN = [1.0, 0.75, 1.1, 0.55];
 const GROWTH_RATE: Record<PlantKind, number> = {
   tree: 0.05,
   bush: 0.12,
+  berry: 0.08,
+  mushroom: 0.22,
   flower: 0.2,
   grass: 0.3,
   crop: 0.25,
@@ -135,6 +137,8 @@ const GROWTH_RATE: Record<PlantKind, number> = {
 const SPREAD_CHANCE: Record<PlantKind, number> = {
   tree: 0.015,
   bush: 0.04,
+  berry: 0.025,
+  mushroom: 0.018,
   flower: 0.06,
   grass: 0.1,
   crop: 0.05,
@@ -143,6 +147,8 @@ const SPREAD_CHANCE: Record<PlantKind, number> = {
 const LIFESPAN: Record<PlantKind, [number, number]> = {
   tree: [240, 600],
   bush: [60, 140],
+  berry: [180, 420],
+  mushroom: [12, 35],
   flower: [30, 90],
   grass: [20, 60],
   crop: [30, 30],
@@ -155,6 +161,8 @@ const EAT: Record<PlantStage, number> = { seed: 0.001, growing: 0.002, mature: 0
 const MIN_TEMP: Record<PlantKind, number> = {
   tree: 0.12,
   bush: 0.15,
+  berry: 0.18,
+  mushroom: 0.12,
   flower: 0.25,
   grass: 0.1,
   crop: 0.3,
@@ -172,6 +180,8 @@ const DEAD_DAYS = 5;
 const DROUGHT_LINE: Record<PlantKind, number> = {
   tree: 0.08,
   bush: 0.05,
+  berry: 0.06,
+  mushroom: 0.08,
   flower: 0.12,
   grass: 0.12,
   crop: 0.12,
@@ -179,6 +189,8 @@ const DROUGHT_LINE: Record<PlantKind, number> = {
 const DROUGHT_DAYS: Record<PlantKind, number> = {
   tree: 7,
   bush: 10,
+  berry: 12,
+  mushroom: 5,
   flower: 3,
   grass: 3,
   crop: 3,
@@ -270,8 +282,10 @@ function initialPlant(x: number, y: number, seed: number): PlantState | null {
     return mk('tree', treeSpeciesAt(x, y, seed));
   }
   const deco = decorationAt(x, y, seed);
-  if (deco === 'bush' || deco === 'cactus') return mk('bush', null);
+  if (deco === 'bush' || deco === 'cactus') return mk(hash2(x, y, seed ^ 0xbe221) < 0.34 ? 'berry' : 'bush', null);
   if (deco === 'flower') return mk('flower', null);
+  // Edible wild mushrooms favour damp forest floors and are patchy, not carpeted.
+  if ((biomeAt(x, y, seed) === 'forest' || biomeAt(x, y, seed) === 'denseForest' || biomeAt(x, y, seed) === 'wetland') && hash2(x, y, seed ^ 0x6d057) < 0.012) return mk('mushroom', null);
   if (deco === 'tuft') return mk('grass', null);
   // Wild grain: a few grassland tiles grow crops on their own.
   if (biomeAt(x, y, seed) === 'grassland' && hash2(x, y, seed ^ 0xc90) < 0.04) {
@@ -302,6 +316,10 @@ export function plantYield(p: PlantState): { wood: number; food: number; fibre: 
     }
     case 'bush':
       return { wood: 0, food: Math.round(2 * half), fibre: Math.round(3 * half), kind: p.kind, variety: null };
+    case 'berry':
+      return { wood: 0, food: Math.round(5 * half), fibre: Math.round(2 * half), kind: p.kind, variety: null };
+    case 'mushroom':
+      return { wood: 0, food: Math.round(3 * half), fibre: 0, kind: p.kind, variety: null };
     case 'flower':
       return { wood: 0, food: 0, fibre: Math.round(1 * half), kind: p.kind, variety: null };
     case 'grass':
@@ -591,9 +609,9 @@ export class Sim {
         if (rng() >= 0.0015) continue;
         const biome = biomeAt(x, y, seed);
         let kind: PlantKind | null = null;
-        if (biome === 'forest' || biome === 'denseForest') kind = rng() < 0.5 ? 'tree' : 'grass';
-        else if (biome === 'grassland') kind = rng() < 0.5 ? 'grass' : 'crop';
-        else if (biome === 'wetland') kind = 'grass';
+        if (biome === 'forest' || biome === 'denseForest') kind = rng() < 0.36 ? 'tree' : rng() < 0.12 ? 'mushroom' : rng() < 0.18 ? 'berry' : 'grass';
+        else if (biome === 'grassland') kind = rng() < 0.48 ? 'grass' : rng() < 0.12 ? 'berry' : 'crop';
+        else if (biome === 'wetland') kind = rng() < 0.15 ? 'mushroom' : 'grass';
         else if (biome === 'desert') kind = 'bush';
         else if (biome === 'tundra' || biome === 'snow') kind = 'grass';
         if (!kind) continue;
@@ -639,6 +657,8 @@ export class Sim {
       return biome === 'forest' || biome === 'denseForest' || biome === 'grassland' || biome === 'wetland' || biome === 'tundra' || biome === 'snow' || biome === 'beach' || biome === 'mountain' || biome === 'desert';
     }
     if (kind === 'crop') return biome === 'grassland' || biome === 'wetland';
+    if (kind === 'berry') return biome === 'forest' || biome === 'denseForest' || biome === 'grassland' || biome === 'wetland';
+    if (kind === 'mushroom') return biome === 'forest' || biome === 'denseForest' || biome === 'wetland';
     if (kind === 'flower') return biome !== 'desert' && biome !== 'snow' && biome !== 'mountain';
     return true;
   }
@@ -859,7 +879,7 @@ export class Sim {
   stats(x0: number, y0: number, x1: number, y1: number): SimStats {
     this.touch(x0, y0, x1, y1);
     const plants: Record<PlantStage, number> = { seed: 0, growing: 0, mature: 0, dead: 0 };
-    const kinds: Record<PlantKind, number> = { tree: 0, bush: 0, flower: 0, grass: 0, crop: 0 };
+    const kinds: Record<PlantKind, number> = { tree: 0, bush: 0, berry: 0, mushroom: 0, flower: 0, grass: 0, crop: 0 };
     let moistureSum = 0;
     let fertilitySum = 0;
     let landTiles = 0;
