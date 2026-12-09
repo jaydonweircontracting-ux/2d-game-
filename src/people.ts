@@ -91,7 +91,7 @@ export interface PeopleWorld {
   temperatureAt?(x: number, y: number): number;
   animalsNear?(x: number, y: number, radius: number): Array<{ id:number; species:string; x:number; y:number; alive:boolean; domesticated:boolean; ownerSite:number|null }>;
   huntAnimal?(id:number, x:number, y:number): { food:number; species:string } | null;
-  captureAnimal?(id:number, x:number, y:number, site:number): boolean;
+  captureAnimal?(id:number, x:number, y:number, site:number, homeX:number, homeY:number): boolean;
 }
 
 export type PersonState =
@@ -1705,7 +1705,7 @@ export class People {
       }
       case 'captureAnimal': {
         const id = p.target?.animalId;
-        const ok = id !== undefined && (this.w.captureAnimal?.(id, p.x, p.y, p.site) ?? false);
+        const ok = id !== undefined && (this.w.captureAnimal?.(id, p.x, p.y, p.site, p.homeX, p.homeY) ?? false);
         if (ok) {
           p.carried = Math.max(0, p.carried - 1);
           p.knowledge.practice('animal-husbandry', 12);
@@ -2102,8 +2102,8 @@ export class People {
     // Highest wage first; a decree puts its own trade at
     // the front of the queue. Milling, baking and fruit
     // stay after the trades, as before.
-    if (this.doWork(p)) return;
     if (p.knowledge.levelOf('animal-husbandry') >= 3 && this.goCaptureAnimal(p)) return;
+    if (this.doWork(p)) return;
     // Walls and castles (Empty Island): after the day's
     // work, surplus wood and stone go to the settlement's
     // defences — a palisade tile, or the keep.
