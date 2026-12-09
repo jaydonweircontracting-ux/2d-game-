@@ -438,6 +438,19 @@ export class Wildlife {
     return { food, species: a.species };
   }
 
+  /** Harvest surplus settlement livestock while preserving a breeding group. */
+  slaughter(id: number, x: number, y: number, site: number): { food: number; species: AnimalSpecies } | null {
+    const a = this.animals.get(id);
+    if (!a || !a.alive || !a.domesticated || a.ownerSite !== site || Math.hypot(a.x - x, a.y - y) > 2.2) return null;
+    const herd = [...this.animals.values()].filter(o => o.alive && o.domesticated && o.ownerSite === site && o.species === a.species);
+    if (herd.length <= 2) return null; // keep a breeding pair
+    const meat: Partial<Record<AnimalSpecies, number>> = { rabbit: 3, deer: 9, boar: 8, bird: 1 };
+    const food = meat[a.species] ?? 0;
+    if (!food) return null;
+    this.die(a, false, false);
+    return { food, species: a.species };
+  }
+
   /** Capture a small, non-dangerous wild animal for a settlement's herd. */
   capture(id: number, x: number, y: number, site: number, homeX = x, homeY = y): boolean {
     const a = this.animals.get(id);
