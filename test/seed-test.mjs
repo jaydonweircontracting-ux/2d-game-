@@ -1301,8 +1301,20 @@ check('an animal pregnancy ends in a birth on the due day, not before',
 // Courtship: over 60 days some male approaches a female
 // (state 'court', courting id points at a real female
 // within 12 tiles), identically on the same seed.
+// Solitary spawning keeps wild animals >=24 tiles apart,
+// so a natural meeting in 60 days is not guaranteed in
+// the stub world. Set the observation up the way the
+// probe does: teleport one adult male next to an adult
+// female of the same species (teleportAnimal exists for
+// exactly this — setting up courtship observations).
 function courtDigest(seed) {
   const w = new A.Wildlife(seed, stubAnimalWorld(), 0, 0);
+  const males = w.list().filter((a) => a.sex === 'male' && a.age >= A.ANIMAL_SPECIES[a.species].maturity);
+  const pair = males.map((m) => {
+    const f = w.list().find((o) => o.species === m.species && o.sex === 'female' && o.age >= A.ANIMAL_SPECIES[o.species].maturity);
+    return f ? { m, f } : null;
+  }).find(Boolean);
+  if (pair) w.teleportAnimal(pair.m.id, pair.f.x + 3, pair.f.y);
   const events = [];
   for (let d = 1; d <= 60; d++) {
     w.advanceToDay(d);
