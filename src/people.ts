@@ -1424,7 +1424,16 @@ export class People {
         if (!p.journey && p.jailedUntil < day && !p.militaryPost && p.pregnant === null && p.courting === null && this.sites.length > 1) {
           const roll = this.rng();
           const curious = p.traits.curiosity / 100;
-          if (roll < 0.005 + 0.02 * curious) this.startJourney(p, this.nearestOtherSite(p.site), false);
+          // Recent experiences shape willingness to explore:
+          // curiosity and hope encourage travel; fear and stress
+          // make people stay closer to familiar, safer places.
+          const moodTravel = p.attitude === 'curious' || p.attitude === 'hopeful' ? 1.65
+            : p.attitude === 'afraid' || p.attitude === 'sad' || p.attitude === 'stressed' ? 0.3
+            : p.attitude === 'angry' ? 0.7 : 1;
+          const stressTravel = Math.max(0.25, 1 - (p.stress ?? 0) / 130);
+          if (roll < (0.005 + 0.02 * curious) * moodTravel * stressTravel) {
+            this.startJourney(p, this.nearestOtherSite(p.site), false);
+          }
         }
       }
     }
@@ -2870,10 +2879,20 @@ export class People {
     // Special traits: a miracle-born person tries things
     // more often, a zombie less — the same rate the brain
     // already rolls against.
-    return Math.max(
+    // Mood changes the willingness to take intellectual risks.
+    // Curious or hopeful people experiment more; fear, sadness and
+    // stress make uncertain attempts less appealing.
+    const moodFactor = p.attitude === 'curious' ? 1.35
+      : p.attitude === 'hopeful' ? 1.15
+      : p.attitude === 'afraid' ? 0.55
+      : p.attitude === 'sad' ? 0.7
+      : p.attitude === 'stressed' ? 0.65
+      : p.attitude === 'angry' ? 0.85 : 1;
+    const stressFactor = Math.max(0.35, 1 - (p.stress ?? 0) / 160);
+    return Math.min(0.95, Math.max(
       0.05,
       ((p.traits.curiosity + p.traits.ambition) / 200) * (1 - p.traits.caution / 200),
-    ) * learnRateMul(p.special);
+    ) * moodFactor * stressFactor * learnRateMul(p.special));
   }
 
   /** Is any tile adjacent to the person this terrain? */
