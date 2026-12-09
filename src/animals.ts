@@ -10,7 +10,7 @@ export type AnimalState = 'forage' | 'drink' | 'flee' | 'hunt' | 'rest' | 'migra
 
 export interface Animal {
   id: number;
-  /** Shared by animals born into the same wild herd/flock/school. */
+  /** Individual identity group; wild animals are solitary unless temporarily mating or hunting. */
   groupId: number;
   species: AnimalSpecies;
   domesticated: boolean;
@@ -344,7 +344,7 @@ export class Wildlife {
     // mating. The mother must still be alive and healthy
     // enough; a dead mother's pregnancy dies with her.
     if (a.alive && a.sex === 'female' && a.pregnant && day >= a.pregnant.dueDay && this.animals.size < 600) {
-      const child = this.create(a.species, a.x + (r < 0.5 ? 1 : -1), a.y + (r < 0.5 ? -1 : 1), 0, a.groupId);
+      const child = this.create(a.species, a.x + (r < 0.5 ? 1 : -1), a.y + (r < 0.5 ? -1 : 1), 0, this.nextGroupId++);
       child.domesticated = a.domesticated; child.ownerSite = a.ownerSite; child.homeX = a.homeX; child.homeY = a.homeY;
       child.hunger = 5; child.health = 100; child.energy = 80;
       a.pregnant = null; this.births++;
