@@ -435,6 +435,8 @@ export interface Person {
   stress?: number;
   attitude?: 'content'|'curious'|'afraid'|'stressed'|'lonely'|'hopeful'|'angry'|'sad';
   traits: Traits;
+  /** Cumulative learning experience toward permanent cognitive growth. */
+  learningXp: number;
   /** Special traits (WorldBox traits): rare flags with
    * real effects — learning, needs, speed, water, and
    * settlement leadership. Follow the person, not the
@@ -923,6 +925,7 @@ export class People {
       // arrive as settlers, not as the starving.
       needs: { hunger: 70, thirst: 70, energy: 90, warmth: 80, health: 100 },
       traits: makeTraits(mulberry32(this.seed ^ (id * 40503 + 7))),
+      learningXp: 0,
       special: [],
       skills: { gathering: 0, woodworking: 0, toolmaking: 0, cooking: 0, farming: 0, mining: 0, smelting: 0, smithing: 0 },
       knowledge: new Knowledge(),
@@ -1027,6 +1030,7 @@ export class People {
       inheritedTraits[trait] = Math.max(0, Math.min(100, Math.round((mother.traits[trait] + father.traits[trait]) / 2 + mutation)));
     }
     child.traits = inheritedTraits;
+    child.learningXp = 0;
     // Special traits (WorldBox traits): a rare birth gift
     // — about 1 birth in 9 carries one, miracle-born the
     // commonest. Deterministic per seed + child id, through
@@ -2265,6 +2269,8 @@ export class People {
         const res = nb.knowledge.teachFrom(p.knowledge, def.id, nb.traits.memory, this.rng, teachGivesBonus(p.special));
         if (res.taught) {
           p.teaches++;
+          this.developMind(p, 2);
+          this.developMind(nb, 8);
           p.state = 'idle';
           p.wait = 2;
           return true;
@@ -3117,10 +3123,26 @@ export class People {
   /** Trade affinities (Valdrin V2): elves learn woodcraft
    * and gathering faster; humans learn farming, cooking
    * and metalcraft faster. Real XP multipliers, not labels. */
+  /** Experience changes the person, not just a skill number. Repeated
+   * work, experiments and study gradually develop intelligence. The
+   * growth is slow, capped, and inherited by future children through
+   * the normal genetic trait roll. */
+  private developMind(p: Person, experience: number): void {
+    if (experience <= 0) return;
+    const curiosityFactor = 0.65 + p.traits.curiosity / 200;
+    p.learningXp += experience * curiosityFactor;
+    while (p.learningXp >= 100) {
+      p.learningXp -= 100;
+      p.traits.intelligence = Math.min(99, p.traits.intelligence + 1);
+    }
+  }
+
   private gainSkill(p: Person, id: SkillId, xp: number): void {
     // Special traits: a miracle-born person learns much
     // faster, a zombie slower — through the one skill path.
-    p.skills[id] += Math.round(xp * (SKILL_AFFINITY[p.race][id] ?? 1) * learnRateMul(p.special));
+    const earned = Math.round(xp * (SKILL_AFFINITY[p.race][id] ?? 1) * learnRateMul(p.special));
+    p.skills[id] += earned;
+    this.developMind(p, earned * 0.75);
   }
 
   private observeThreshold(p: Person): number {
@@ -3146,6 +3168,7 @@ export class People {
     const res = p.knowledge.attempt(disc, p.traits, skillLevel(p.skills.toolmaking), this.rng);
     p.experimentsAttempted++;
     this.gainSkill(p, 'toolmaking', 5);
+    this.developMind(p, res.success ? 12 : 3);
     if (!res.success) return res;
     // Special traits: practice lands harder for a
     // miracle-born person, lighter for a zombie.
@@ -5418,6 +5441,7 @@ export class People {
     profession: string;
     needs: Needs;
     traits: Traits;
+    learningXp: number;
     skills: Array<{ id: SkillId; xp: number; level: number }>;
     knowledge: Array<{ id: string; name: string; level: number; levelName: string }>;
     chopLeft: number;
@@ -5493,6 +5517,7 @@ export class People {
       profession: this.professionOf(p),
       needs: { ...p.needs },
       traits: { ...p.traits },
+      learningXp: p.learningXp,
       skills: (Object.keys(p.skills) as SkillId[]).map((sid) => ({ id: sid, xp: p.skills[sid], level: skillLevel(p.skills[sid]) })),
       knowledge: p.knowledge.summary(),
       chopLeft: p.chopLeft,
@@ -5869,16 +5894,18 @@ export class People {
     }
     if(def.prereq&&p.knowledge.levelOf(def.prereq.id)<def.prereq.level)return {status:'blocked',level};
     if(level===0){
-      p.knowledge.observe(discoveryId);this.version++;
+      p.knowledge.observe(discoveryId);this.developMind(p, 4);this.version++;
       return {status:'observed',level:1};
     }
     if(level===1||level===2){
       const result=p.knowledge.attempt(discoveryId,p.traits,skillLevel(p.skills.toolmaking),()=>this.rng());
+      this.developMind(p, result.success ? 14 : 4);
       this.version++;
       return {status:result.success?'discovered':'experimented',level:result.level};
     }
     if(level===3||level===4){
       const next=p.knowledge.practice(discoveryId,50+p.traits.memory*0.4);
+      this.developMind(p, 12);
       this.version++;
       return {status:next>level?(next>=5?'mastered':'practiced'):'practiced',level:next};
     }
