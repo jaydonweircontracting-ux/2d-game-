@@ -167,72 +167,51 @@ export class Wildlife {
    * world seed and region coordinates, so travelling far from the
    * starting area reveals new local ecosystems without duplicates. */
   private populateRegion(regionX: number, regionY: number): void {
-    const cx = regionX * 480;
-    const cy = regionY * 480;
-    const radius = 232;
-    const spacing = 24;
-    const landCap = 12;
-    const fishCap = 4;
-    const insectCap = 4;
+    const cx = regionX * 480, cy = regionY * 480, radius = 224;
     const speciesFor = (biome: string, r: number): AnimalSpecies | null => {
-      if (biome === 'desert' || biome === 'beach') return r < 0.65 ? 'bird' : null;
-      if (biome === 'snow' || biome === 'tundra') return r < 0.38 ? 'rabbit' : r < 0.68 ? 'wolf' : r < 0.9 ? 'deer' : null;
-      if (biome === 'mountain') return r < 0.35 ? 'bear' : r < 0.7 ? 'wolf' : null;
-      if (biome === 'wetland') return r < 0.3 ? 'boar' : r < 0.55 ? 'deer' : r < 0.8 ? 'bird' : 'rabbit';
-      return r < 0.27 ? 'rabbit' : r < 0.48 ? 'deer' : r < 0.62 ? 'boar'
-        : r < 0.75 ? 'fox' : r < 0.86 ? 'wolf' : r < 0.94 ? 'bird' : 'bear';
+      if (biome === 'desert' || biome === 'beach') return r < 0.8 ? 'bird' : null;
+      if (biome === 'snow' || biome === 'tundra') return r < 0.22 ? 'rabbit' : r < 0.48 ? 'wolf' : r < 0.76 ? 'deer' : null;
+      if (biome === 'mountain') return r < 0.42 ? 'bear' : r < 0.78 ? 'wolf' : null;
+      if (biome === 'wetland') return r < 0.25 ? 'boar' : r < 0.5 ? 'deer' : r < 0.75 ? 'bird' : 'rabbit';
+      return r < 0.2 ? 'rabbit' : r < 0.39 ? 'deer' : r < 0.56 ? 'boar' : r < 0.7 ? 'fox' : r < 0.82 ? 'wolf' : r < 0.92 ? 'bird' : 'bear';
     };
-
-    let landCount = 0;
-    for (let gy = -radius; gy <= radius && landCount < landCap; gy += spacing) {
-      for (let gx = -radius; gx <= radius && landCount < landCap; gx += spacing) {
-        const x = cx + gx + Math.floor(hash2(gx, gy, this.seed ^ regionX ^ 0x51a7) * 9) - 4;
-        const y = cy + gy + Math.floor(hash2(gx, gy, this.seed ^ regionY ^ 0x51a8) * 9) - 4;
-        if (hash2(gx, gy, this.seed ^ regionX ^ regionY ^ 0xa11a1) < 0.055) continue;
-        const biome = this.world.biomeAt(x, y);
-        const species = speciesFor(biome, hash2(gx, gy, this.seed ^ regionX ^ regionY ^ 0xa11a2));
-        if (!species || !this.suitable(species, x, y)) continue;
-        const groupSize = 2 + Math.floor(hash2(gx, gy, this.seed ^ regionX ^ regionY ^ 0xa11a4) * 2);
-        const groupId = this.nextGroupId++;
-        for (let n = 0; n < groupSize && landCount < landCap; n++) {
-          const ox = n === 0 ? 0 : Math.round((hash2(gx + n, gy, this.seed ^ 0xa11a5) - 0.5) * 7);
-          const oy = n === 0 ? 0 : Math.round((hash2(gx, gy + n, this.seed ^ 0xa11a6) - 0.5) * 7);
-          const ax = x + ox, ay = y + oy;
-          if (!this.suitable(species, ax, ay)) continue;
-          const age = Math.floor(hash2(ax, ay, this.seed ^ 0xa11a3) * ANIMAL_SPECIES[species].maturity * 1.7);
-          this.create(species, ax, ay, age, groupId);
-          landCount++;
-        }
-      }
+    // Hash-shuffled candidate tiles distribute solitary animals throughout
+    // the whole region rather than spawning a herd at the region edge.
+    const candidates: Array<{x:number;y:number;rank:number}> = [];
+    for (let gy=-radius; gy<=radius; gy+=32) for (let gx=-radius; gx<=radius; gx+=32) {
+      candidates.push({
+        x: cx + gx + Math.floor(hash2(gx,gy,this.seed ^ regionX ^ 0x51a7)*19)-9,
+        y: cy + gy + Math.floor(hash2(gx,gy,this.seed ^ regionY ^ 0x51a8)*19)-9,
+        rank: hash2(gx,gy,this.seed ^ regionX ^ regionY ^ 0xa11a2),
+      });
     }
-
-    let fishCount = 0;
-    for (let gy = -radius; gy <= radius && fishCount < fishCap; gy += 30) {
-      for (let gx = -radius; gx <= radius && fishCount < fishCap; gx += 30) {
-        const x = cx + gx, y = cy + gy;
-        const t = this.world.terrainAt(x, y);
-        if ((t !== 'water' && t !== 'shallow') || hash2(gx, gy, this.seed ^ regionX ^ regionY ^ 0xf15) < 0.9) continue;
-        const groupId = this.nextGroupId++;
-        const count = Math.min(2 + Math.floor(hash2(gx, gy, this.seed ^ 0xf16) * 2), fishCap - fishCount);
-        for (let n = 0; n < count; n++) {
-          const ax = x + n - 1, ay = y + (n % 2);
-          if (this.suitable('fish', ax, ay)) { this.create('fish', ax, ay, 30, groupId); fishCount++; }
-        }
-      }
+    candidates.sort((a,b)=>a.rank-b.rank);
+    let landCount=0;
+    for (const spot of candidates) {
+      if (landCount>=12) break;
+      const biome=this.world.biomeAt(spot.x,spot.y);
+      const species=speciesFor(biome,hash2(spot.x,spot.y,this.seed ^ regionX ^ regionY ^ 0xa11a3));
+      if (!species || !this.suitable(species,spot.x,spot.y)) continue;
+      if ([...this.animals.values()].some(o=>o.alive && Math.hypot(o.x-spot.x,o.y-spot.y)<24)) continue;
+      const age=Math.floor(hash2(spot.x,spot.y,this.seed ^ 0xa11a4)*ANIMAL_SPECIES[species].maturity*1.7);
+      this.create(species,spot.x,spot.y,age,this.nextGroupId++);
+      landCount++;
     }
-
-    let insectCount = 0;
-    for (let gy = -radius; gy <= radius && insectCount < insectCap; gy += 32) {
-      for (let gx = -radius; gx <= radius && insectCount < insectCap; gx += 32) {
-        const x = cx + gx, y = cy + gy;
-        if (!this.suitable('insect', x, y) || hash2(gx, gy, this.seed ^ regionX ^ regionY ^ 0x1a5ec7) < 0.985) continue;
-        const groupId = this.nextGroupId++;
-        const count = Math.min(2, insectCap - insectCount);
-        for (let n = 0; n < count; n++) {
-          this.create('insect', x + n, y, 3, groupId);
-          insectCount++;
-        }
-      }
+    // Fish and insects are solitary too, with wider separation than a swarm.
+    let fishCount=0;
+    for (const spot of candidates) {
+      if (fishCount>=4) break;
+      if (!this.suitable('fish',spot.x,spot.y)) continue;
+      if ([...this.animals.values()].some(o=>o.alive && Math.hypot(o.x-spot.x,o.y-spot.y)<18)) continue;
+      this.create('fish',spot.x,spot.y,30,this.nextGroupId++); fishCount++;
+    }
+    let insectCount=0;
+    for (const spot of candidates) {
+      if (insectCount>=2) break;
+      if (!this.suitable('insect',spot.x,spot.y)) continue;
+      if (hash2(spot.x,spot.y,this.seed ^ regionX ^ regionY ^ 0x1a5ec7)<0.985) continue;
+      if ([...this.animals.values()].some(o=>o.alive && Math.hypot(o.x-spot.x,o.y-spot.y)<12)) continue;
+      this.create('insect',spot.x,spot.y,3,this.nextGroupId++); insectCount++;
     }
   }
 
@@ -272,7 +251,13 @@ export class Wildlife {
         if (!this.suitable(a.species, x, y)) continue;
         if (a.domesticated && Math.hypot(x - a.homeX, y - a.homeY) > 9 && Math.hypot(a.x - a.homeX, a.y - a.homeY) <= Math.hypot(x - a.homeX, y - a.homeY)) continue;
         const dist = Math.hypot(tx - x, ty - y);
-        const score = -dist + this.random(a.id, day, dx * 13 + dy * 29) * 1.5;
+        let separationPenalty = 0;
+        for (const other of this.animals.values()) {
+          if (!other.alive || other.id === a.id) continue;
+          const separation = Math.hypot(x - other.x, y - other.y);
+          if (separation < 7) separationPenalty += (7 - separation) * 1.1;
+        }
+        const score = -dist + this.random(a.id, day, dx * 13 + dy * 29) * 1.5 - separationPenalty;
         if (score > best) { best = score; bestX = x; bestY = y; }
       }
     }
@@ -522,20 +507,20 @@ export class Wildlife {
         v.x = v.targetX; v.y = v.targetY;
         a.x = Math.round(v.x); a.y = Math.round(v.y);
         v.roamCounter++;
-        const herd = [...this.animals.values()].filter(other =>
-          other.alive && other.id !== a.id && other.groupId === a.groupId && other.species === a.species
-        );
-        const herdX = herd.length ? herd.reduce((sum, other) => sum + other.x, a.x) / (herd.length + 1) : a.x;
-        const herdY = herd.length ? herd.reduce((sum, other) => sum + other.y, a.y) / (herd.length + 1) : a.y;
         const choices: Array<{x:number;y:number;score:number}> = [];
         for (let oy = -3; oy <= 3; oy++) for (let ox = -3; ox <= 3; ox++) {
           const d = Math.hypot(ox, oy);
           if (d < 1 || d > 3 || !this.suitable(a.species, a.x + ox, a.y + oy)) continue;
           if (a.domesticated && Math.hypot(a.x + ox - a.homeX, a.y + oy - a.homeY) > 9) continue;
           const randomScore = hash2(a.id + v.roamCounter * 17, ox * 31 + oy * 47, this.seed ^ 0x77a11);
-          const herdDistance = Math.hypot(a.x + ox - herdX, a.y + oy - herdY);
-          // Prefer destinations close to the centre of the same-species group.
-          const score = randomScore - herdDistance * 0.16;
+          // Solitary wild animals naturally give nearby creatures space.
+          let separationPenalty = 0;
+          for (const other of this.animals.values()) {
+            if (!other.alive || other.id === a.id) continue;
+            const separation = Math.hypot(a.x + ox - other.x, a.y + oy - other.y);
+            if (separation < 10) separationPenalty += (10 - separation) * 0.9;
+          }
+          const score = randomScore - separationPenalty;
           choices.push({ x: a.x + ox, y: a.y + oy, score });
         }
         choices.sort((p, q) => q.score - p.score);
