@@ -2487,24 +2487,48 @@ function drawGroundPass(
     for (const a of wildlife.renderList()) {
       if (a.x < x0 || a.x > x1 || a.y < y0 || a.y > y1) continue;
       const sprite = animalSprites[a.species];
-      if (!sprite.complete || sprite.naturalWidth === 0) continue;
       const info = ANIMAL_SPECIES[a.species];
       const ap = base(a.x, a.y);
       const growScale = animalScale(a.age, info.maturity);
       const pregScale = a.pregnant ? 1.12 : 1;
-      const size = Math.max(7, Math.min(24, 16 * zoom * growScale * pregScale)); // roughly NPC height
-      const aspect = sprite.naturalWidth / sprite.naturalHeight;
-      const w = size * Math.min(1.35, aspect);
-      const h = size / Math.max(0.75, aspect);
-      const bob = a.walking ? Math.abs(Math.sin(a.walkPhase)) * Math.max(0.6, size * 0.07) : 0;
+      // Keep wildlife close to NPC scale, but never let it collapse
+      // to a handful of pixels at the normal playing zoom.
+      const size = Math.max(12, Math.min(30, 20 * zoom * growScale * pregScale));
+      const bob = a.walking ? Math.abs(Math.sin(a.walkPhase)) * Math.max(0.8, size * 0.07) : 0;
       gameCtx.save();
       gameCtx.translate(ap.x, ap.y - 0.32 * s - bob);
-      // A subtle lean and bounce make travel read as walking at this scale.
       if (a.walking) gameCtx.rotate(Math.sin(a.walkPhase) * 0.055);
-      gameCtx.shadowColor = 'rgba(0,0,0,.42)';
-      gameCtx.shadowBlur = Math.max(1, size * 0.08);
-      gameCtx.shadowOffsetY = Math.max(1, size * 0.035);
-      gameCtx.drawImage(sprite, -w / 2, -h / 2, w, h);
+      gameCtx.shadowColor = 'rgba(0,0,0,.5)';
+      gameCtx.shadowBlur = Math.max(1.5, size * 0.1);
+      gameCtx.shadowOffsetY = Math.max(1, size * 0.04);
+      if (sprite.complete && sprite.naturalWidth > 0) {
+        const aspect = sprite.naturalWidth / sprite.naturalHeight;
+        const w = size * Math.min(1.35, aspect);
+        const h = size / Math.max(0.75, aspect);
+        gameCtx.drawImage(sprite, -w / 2, -h / 2, w, h);
+      } else {
+        // Always show wildlife while the SVG loads, or if a host
+        // blocks a particular asset. The species silhouette is a
+        // visible fallback, never an invisible skipped animal.
+        gameCtx.fillStyle = info.color;
+        gameCtx.strokeStyle = 'rgba(28,22,17,.9)';
+        gameCtx.lineWidth = Math.max(1, size * 0.07);
+        gameCtx.beginPath();
+        gameCtx.ellipse(0, size * 0.08, size * 0.34, size * 0.2, 0, 0, Math.PI * 2);
+        gameCtx.fill(); gameCtx.stroke();
+        gameCtx.beginPath();
+        gameCtx.arc(size * 0.25, -size * 0.04, size * 0.13, 0, Math.PI * 2);
+        gameCtx.fill(); gameCtx.stroke();
+        if (a.species === 'rabbit' || a.species === 'deer' || a.species === 'wolf' || a.species === 'fox') {
+          gameCtx.beginPath();
+          gameCtx.moveTo(size * 0.2, -size * 0.13);
+          gameCtx.lineTo(size * 0.16, -size * 0.42);
+          gameCtx.lineTo(size * 0.3, -size * 0.15);
+          gameCtx.closePath(); gameCtx.fill(); gameCtx.stroke();
+        }
+        gameCtx.fillStyle = '#17130f';
+        gameCtx.beginPath(); gameCtx.arc(size * 0.3, -size * 0.07, Math.max(1, size * 0.025), 0, Math.PI * 2); gameCtx.fill();
+      }
       gameCtx.restore();
     }
   }
