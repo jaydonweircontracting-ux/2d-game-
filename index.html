@@ -289,6 +289,51 @@
       }
       /* These legacy overlays were explicitly removed from the HUD. */
       #hex-btn, #hex-panel, #hex-compass, #elements-hud-btn { display: none !important; }
+    
+      /* FINAL mobile HUD cleanup: the menu is the sole bottom control.
+         Legacy fixed-position rules must not override the drawer. */
+      #menu-btn {
+        display:block !important; position:fixed !important;
+        left:12px !important; right:auto !important; top:auto !important;
+        bottom:max(14px,env(safe-area-inset-bottom)) !important;
+        z-index:1000 !important; min-width:112px; min-height:48px;
+        padding:12px 18px; border-radius:12px; color:#fff;
+        background:rgba(20,34,54,.98); border:2px solid rgba(190,215,245,.85);
+        font-size:16px; font-weight:800; box-shadow:0 5px 18px rgba(0,0,0,.5);
+      }
+      #main-menu-panel {
+        display:flex !important; flex-direction:column !important;
+        position:fixed !important; left:12px !important; right:auto !important;
+        top:auto !important; bottom:calc(max(14px,env(safe-area-inset-bottom)) + 60px) !important;
+        z-index:999 !important; width:min(260px,calc(100vw - 24px)) !important;
+        max-height:65vh !important; overflow-y:auto !important; gap:8px !important;
+        padding:12px !important; box-sizing:border-box;
+        background:rgba(9,16,29,.98); border:1px solid rgba(190,215,245,.8);
+        border-radius:14px; box-shadow:0 12px 34px rgba(0,0,0,.65);
+      }
+      #main-menu-panel[hidden] { display:none !important; }
+      #main-menu-panel > button {
+        display:block !important; position:static !important; inset:auto !important;
+        transform:none !important; width:100% !important; min-height:48px;
+        margin:0 !important; padding:12px !important; text-align:left;
+        border-radius:9px; font-size:15px; font-weight:700;
+      }
+      /* Retire old map/hex/pickaxe and separate action buttons from the HUD. */
+      #map-btn, #hex-btn, #hex-panel, #hex-compass, #elements-hud-btn,
+      #people-btn:not(#main-menu-panel #people-btn),
+      #library-btn:not(#main-menu-panel #library-btn),
+      #chronicle-btn:not(#main-menu-panel #chronicle-btn),
+      #society-btn:not(#main-menu-panel #society-btn),
+      #god-tools-btn:not(#main-menu-panel #god-tools-btn) { display:none !important; }
+      #zoom-in, #zoom-out { display:none !important; }
+      #main-menu-panel #people-btn, #main-menu-panel #library-btn,
+      #main-menu-panel #chronicle-btn, #main-menu-panel #society-btn,
+      #main-menu-panel #god-tools-btn {
+        display:block !important; position:static !important; inset:auto !important;
+        transform:none !important; width:100% !important;
+      }
+      #god-tools-panel { z-index:1001 !important; max-height:65vh; overflow:auto; }
+
     </style>
   </head>
   <body>
