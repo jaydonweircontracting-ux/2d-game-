@@ -1715,23 +1715,26 @@ function driveNaming(seed) {
   const pp = new P.People(seed, stubWorld(seed), 0, 0, true);
   pp.setNames(nm);
   const before = nm.snapshot().length;
-  // 60 updates x 6 game-minutes = 360 game-minutes (6 hours)
-  // of settling, walking and talking on day 1.
+  // Six hours of day one: camps and early settlements must
+  // remain unnamed. Advance to day 90 to test town naming.
   for (let i = 0; i < 60; i++) pp.update(1, 6, 1, 720 + i * 6);
-  return { snapshot: nm.snapshot(), sites: pp.siteList(), before };
+  const earlySites = pp.siteList();
+  pp.update(1, 6, 90, 90 * 1440);
+  return { snapshot: nm.snapshot(), sites: pp.siteList(), earlySites, before };
 }
 const named42a = driveNaming(42);
 const named42b = driveNaming(42);
 const named99 = driveNaming(99);
 const namedKinds = new Set(named42a.snapshot.map((g) => g.kind));
 check('nothing is named before the first update (day 1 start)', named42a.before === 0, { before: named42a.before });
-check('settlements name themselves as people settle (day 1)', named42a.sites.length >= 1 && named42a.sites.some((s) => s.name && s.name.length >= 3), { sites: named42a.sites.map((s) => s.name) });
+check('camps and early settlements stay unnamed on day 1', named42a.earlySites.length >= 1 && named42a.earlySites.every((s) => !s.name), { sites: named42a.earlySites.map((s) => s.name) });
+check('mature towns can name themselves after reaching town age', named42a.sites.some((s) => s.tier >= 2 && s.name && s.name.length >= 3), { sites: named42a.sites.map((s) => ({ name: s.name, tier: s.tier })) });
 check('travellers name the land they walk: chunk, area and continent names exist', namedKinds.has('chunk') && namedKinds.has('area') && namedKinds.has('continent'), { kinds: [...namedKinds], named: named42a.snapshot.length });
 check('same seed + same fixed-dt drive = same names', JSON.stringify(named42a.snapshot) === JSON.stringify(named42b.snapshot) && JSON.stringify(named42a.sites) === JSON.stringify(named42b.sites), { named: named42a.snapshot.length });
 const siteNames42 = new Set(named42a.sites.map((s) => s.name).filter(Boolean));
 const siteNames99 = new Set(named99.sites.map((s) => s.name).filter(Boolean));
 const siteDiff = [...siteNames42].filter((n) => !siteNames99.has(n)).length;
-check('different seeds name their settlements differently', siteDiff >= 1, { siteNames42: [...siteNames42], siteNames99: [...siteNames99] });
+check('different seeds name their mature settlements differently', siteDiff >= 1, { siteNames42: [...siteNames42], siteNames99: [...siteNames99] });
 // Gossip: one person tells another a name they know.
 const gos = new N.Names(42, sc42.x, sc42.y);
 gos.namePlace('chunk', 'chunk:9:9', 4, [7]);
