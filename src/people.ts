@@ -2103,6 +2103,7 @@ export class People {
     // the front of the queue. Milling, baking and fruit
     // stay after the trades, as before.
     if (this.doWork(p)) return;
+    if (p.knowledge.levelOf('animal-husbandry') >= 3 && this.goCaptureAnimal(p)) return;
     // Walls and castles (Empty Island): after the day's
     // work, surplus wood and stone go to the settlement's
     // defences — a palisade tile, or the keep.
