@@ -2615,14 +2615,17 @@ function drawGroundPass(
       const pregScale = a.pregnant ? 1.12 : 1;
       // Keep wildlife close to NPC scale, but never let it collapse
       // to a handful of pixels at the normal playing zoom.
-      const size = Math.max(12, Math.min(30, 20 * zoom * growScale * pregScale));
-      const bob = a.walking ? Math.abs(Math.sin(a.walkPhase)) * Math.max(0.8, size * 0.07) : 0;
+      const isLadybug = a.species === 'insect';
+      const size = isLadybug
+        ? Math.max(2.4, Math.min(5.2, 3.8 * zoom * growScale))
+        : Math.max(12, Math.min(30, 20 * zoom * growScale * pregScale));
+      const bob = a.walking ? Math.abs(Math.sin(a.walkPhase)) * Math.max(0.25, size * 0.07) : 0;
       gameCtx.save();
       gameCtx.translate(ap.x, ap.y - 0.32 * s - bob);
-      if (a.walking) gameCtx.rotate(Math.sin(a.walkPhase) * 0.055);
-      gameCtx.shadowColor = 'rgba(0,0,0,.5)';
-      gameCtx.shadowBlur = Math.max(1.5, size * 0.1);
-      gameCtx.shadowOffsetY = Math.max(1, size * 0.04);
+      if (a.walking) gameCtx.rotate(Math.sin(a.walkPhase) * (isLadybug ? 0.02 : 0.055));
+      gameCtx.shadowColor = 'rgba(0,0,0,.42)';
+      gameCtx.shadowBlur = isLadybug ? 0.4 : Math.max(1.5, size * 0.1);
+      gameCtx.shadowOffsetY = isLadybug ? 0 : Math.max(1, size * 0.04);
       if (sprite.complete && sprite.naturalWidth > 0) {
         const aspect = sprite.naturalWidth / sprite.naturalHeight;
         const w = size * Math.min(1.35, aspect);
