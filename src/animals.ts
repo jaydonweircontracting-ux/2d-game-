@@ -492,6 +492,7 @@ export class Wildlife {
         for (let oy = -3; oy <= 3; oy++) for (let ox = -3; ox <= 3; ox++) {
           const d = Math.hypot(ox, oy);
           if (d < 1 || d > 3 || !this.suitable(a.species, a.x + ox, a.y + oy)) continue;
+          if (a.domesticated && Math.hypot(a.x + ox - a.homeX, a.y + oy - a.homeY) > 9) continue;
           const randomScore = hash2(a.id + v.roamCounter * 17, ox * 31 + oy * 47, this.seed ^ 0x77a11);
           const herdDistance = Math.hypot(a.x + ox - herdX, a.y + oy - herdY);
           // Prefer destinations close to the centre of the same-species group.
