@@ -1876,6 +1876,34 @@ check('asteroids are rare (a handful per 10,000 days) and deterministic', ast42.
 const firstAst = ast42[0];
 const dimOk = firstAst && DT.impactDim(42, firstAst.day) === 0.4 && DT.impactDim(42, firstAst.day + 100) === 0.4 && DT.impactDim(42, firstAst.day + 200) === 1 && DT.impactDim(42, 1) === 1;
 check('impact winter dims growth for 180 days after a strike, then clears', !!dimOk, { firstStrike: firstAst?.day, dimAtStrike: firstAst ? DT.impactDim(42, firstAst.day) : null });
+check('the schedule names the strike day and no other day', D.scheduleForDay(42, 2700).asteroid !== null && D.scheduleForDay(42, 2700).asteroid.day === 2700 && D.scheduleForDay(42, 1).asteroid === null, { strikeDay: D.scheduleForDay(42, 2700).asteroid?.day });
+// A forced strike leaves a real crater: rock floor, sunk
+// elevation, plants destroyed, and a log entry.
+let astTile = null;
+outerA: for (let y = -96; y <= 96; y++) {
+  for (let x = -96; x <= 96; x++) {
+    const p = dsim.plantAt(x, y);
+    if (p && p.kind === 'tree' && p.stage === 'mature') { astTile = { x, y }; break outerA; }
+  }
+}
+let astOk = false;
+let astDetail = { astTile };
+if (astTile) {
+  const countPlants = (cx, cy, r) => {
+    let n = 0;
+    for (let y = cy - r; y <= cy + r; y++) for (let x = cx - r; x <= cx + r; x++) if (Math.hypot(x - cx, y - cy) <= r && dsim.plantAt(x, y)) n++;
+    return n;
+  };
+  const plantsBefore = countPlants(astTile.x, astTile.y, 8);
+  const elevBefore = dw.elevation(astTile.x, astTile.y);
+  dis.forceAsteroid(astTile.x, astTile.y);
+  const plantsAfter = countPlants(astTile.x, astTile.y, 8);
+  astOk = plantsBefore > 0 && plantsAfter < plantsBefore && dw.tileAt(astTile.x, astTile.y) === 'rock'
+    && dw.elevation(astTile.x, astTile.y) < elevBefore && dis.log.some((e) => e.kind === 'asteroid')
+    && dis.impacts().length === 1 && dis.impacts()[0].x === astTile.x;
+  astDetail = { ...astDetail, plantsBefore, plantsAfter, terrain: dw.tileAt(astTile.x, astTile.y), elevBefore: +elevBefore.toFixed(3), elevAfter: +dw.elevation(astTile.x, astTile.y).toFixed(3), impacts: dis.impacts().length };
+}
+check('a forced asteroid strike craters the land, destroys plants and is logged', astOk, astDetail);
 
 // — 16. Emergent naming in People: settlements name
 // themselves as people settle, travellers name the land

@@ -26,6 +26,8 @@ import type { RockLayer, Terrain, TileOverride } from './world';
 import type { PlantState, SoilState } from './sim';
 import { volcanoes, eruptionOnDay } from './plates';
 import type { Volcano } from './plates';
+import { asteroidOnDay } from './deeptime';
+import type { AsteroidSpec } from './deeptime';
 
 export type DisasterKind =
   | 'storm'
@@ -34,7 +36,8 @@ export type DisasterKind =
   | 'tsunami'
   | 'fire'
   | 'mudslide'
-  | 'quake';
+  | 'quake'
+  | 'asteroid';
 
 export interface StormCell {
   /** Day the storm starts. */
@@ -198,13 +201,17 @@ export function eruptionsOnDay(seed: number, day: number): Volcano[] {
 }
 
 /** The full schedule for a day — what the seed test compares
- * across same-seed runs (and across seeds for difference). */
+ * across same-seed runs (and across seeds for difference).
+ * Asteroids are on the schedule too: rare, so most days
+ * read null, and the rare strike day is identical on every
+ * replay. */
 export function scheduleForDay(seed: number, day: number): {
   storms: StormCell[];
   tornado: TornadoSpec | null;
   quake: QuakeSpec | null;
   lightning: boolean;
   eruptions: Array<{ x: number; y: number; name: string }>;
+  asteroid: AsteroidSpec | null;
 } {
   return {
     storms: stormsOnDay(seed, day),
@@ -212,6 +219,7 @@ export function scheduleForDay(seed: number, day: number): {
     quake: quakeOnDay(seed, day),
     lightning: lightningOnDay(seed, day),
     eruptions: eruptionsOnDay(seed, day).map((v) => ({ x: v.x, y: v.y, name: v.name })),
+    asteroid: asteroidOnDay(seed, day),
   };
 }
 
@@ -233,6 +241,9 @@ export class Disasters {
   private floods = new Map<string, { x: number; y: number; untilDay: number }>();
   private chars = new Map<string, { x: number; y: number; untilDay: number }>();
   private eruptions = new Map<string, { x: number; y: number; untilDay: number }>();
+  /** Asteroid strikes applied (day, place, crater size) —
+   * the Timeline panel and the probe read the real history. */
+  private asteroidImpacts: Array<{ day: number; x: number; y: number; radius: number }> = [];
   private shake: { day: number; untilMinute: number } | null = null;
   private tornadoes: TornadoSpec[] = [];
 
@@ -274,6 +285,8 @@ export class Disasters {
       this.applyTornado(d, tor);
     }
     for (const v of eruptionsOnDay(this.seed, d)) this.applyEruption(d, v);
+    const ast = asteroidOnDay(this.seed, d);
+    if (ast) this.applyImpact(d, ast);
     const q = quakeOnDay(this.seed, d);
     if (q) this.applyQuake(d, q);
     if (storms.length > 0 && lightningOnDay(this.seed, d)) this.applyLightning(d, storms[0]);
@@ -473,6 +486,61 @@ export class Disasters {
   }
 
   // — Earthquakes and tsunamis —
+
+  /** An asteroid strike (Specieon): a crater bowl sunk
+   * into the land, plants destroyed at the impact, fires
+   * at the rim, and an ash blanket that feeds the soil
+   * for two radii out. The crater is a permanent scar
+   * (elevationDelta + rock floor) — the land remembers
+   * the strike — and the impact winter that follows dims
+   * plant growth for 180 days (see impactDim). */
+  private applyImpact(d: number, a: AsteroidSpec): void {
+    const { env } = this;
+    const r = a.radius;
+    let killed = 0;
+    let craterTiles = 0;
+    for (let dy = -r * 2; dy <= r * 2; dy++) {
+      for (let dx = -r * 2; dx <= r * 2; dx++) {
+        const dist = Math.hypot(dx, dy);
+        const tx = a.x + dx;
+        const ty = a.y + dy;
+        if (env.isWater(tx, ty)) continue;
+        if (dist <= r) {
+          const depth = -0.12 * (1 - dist / (r + 1));
+          const patch: TileOverride =
+            dist <= r * 0.5 ? { terrain: 'rock', elevationDelta: depth } : { elevationDelta: depth };
+          env.setTerrain(tx, ty, patch);
+          if (env.killPlant(tx, ty)) killed++;
+          craterTiles++;
+          if (dist > r * 0.5) this.ignite(d, tx, ty, false);
+          env.invalidateGround(tx, ty);
+        } else if (dist <= r * 2) {
+          env.adjustSoil(tx, ty, 0.05, 0.2);
+          env.invalidateGround(tx, ty);
+        }
+      }
+    }
+    this.asteroidImpacts.push({ day: d, x: a.x, y: a.y, radius: r });
+    this.logEvent(
+      'asteroid',
+      `An asteroid strikes the land — a crater ${r * 2} tiles wide, ${killed} plants destroyed, ash feeding the ground for seasons`,
+      a.x,
+      a.y,
+    );
+  }
+
+  /** Every asteroid strike applied so far, in order. */
+  impacts(): Array<{ day: number; x: number; y: number; radius: number }> {
+    return this.asteroidImpacts.map((i) => ({ ...i }));
+  }
+
+  /** Force an asteroid strike at a point (probe/debug):
+   * the same impact the schedule would apply, on demand. */
+  forceAsteroid(x: number, y: number): AsteroidSpec {
+    const spec: AsteroidSpec = { day: this.day, x, y, radius: 8 };
+    this.applyImpact(this.day, spec);
+    return spec;
+  }
 
   private applyQuake(d: number, q: QuakeSpec): void {
     // The ground shakes for the first six game-hours of the day.
@@ -879,6 +947,7 @@ export class Disasters {
       fire: 0,
       mudslide: 0,
       quake: 0,
+      asteroid: 0,
     };
     for (const e of this.log) counts[e.kind]++;
     return {
