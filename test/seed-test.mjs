@@ -1006,6 +1006,16 @@ const before = ppD.personDetail(0)?.needs;
 for (let f = 0; f < 600; f++) ppD.update(1 / 60, 6, 1, 12 * 60);
 const after = ppD.personDetail(0)?.needs;
 check('needs fall over game time and nobody starves in an hour', after && before && after.hunger < before.hunger && after.thirst < before.thirst && after.health > 90 && ppD.bones.length === 0, { before, after, bones: ppD.bones.length });
+const ppMind = new P.People(314, stubWorld(314), 0, 0, true);
+const mindPerson = ppMind.people[0];
+const intelligenceBeforePractice = mindPerson.traits.intelligence;
+ppMind['gainSkill'](mindPerson, 'gathering', 300);
+const mindAfterPractice = ppMind.personDetail(mindPerson.id);
+check('repeated practical experience develops intelligence over a lifetime',
+  mindAfterPractice && mindAfterPractice.traits.intelligence > intelligenceBeforePractice
+    && mindAfterPractice.learningXp >= 0 && mindAfterPractice.learningXp < 100,
+  { before: intelligenceBeforePractice, after: mindAfterPractice?.traits.intelligence, learningXp: mindAfterPractice?.learningXp });
+
 // Farming respects temperature: a farmer on warm ground
 // tills a field, a farmer on freezing ground does not waste
 // seed — the field spot needs 0.4 or warmer.
