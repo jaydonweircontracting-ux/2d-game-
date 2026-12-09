@@ -186,7 +186,8 @@ export class Wildlife {
     // Insects are the base of the food web and are common in productive land biomes.
     for (let y = cy - 32; y <= cy + 32 && this.animals.size < 60; y += 3) {
       for (let x = cx - 32; x <= cx + 32 && this.animals.size < 60; x += 3) {
-        if (this.suitable('insect', x, y) && hash2(x, y, this.seed ^ 0x1a5ec7) > 0.55) this.create('insect', x, y, 3);
+        // Ladybugs are occasional sightings, not a carpet of insects.
+        if (this.suitable('insect', x, y) && hash2(x, y, this.seed ^ 0x1a5ec7) > 0.992 && this.animals.size < 62) this.create('insect', x, y, 3);
       }
     }
   }
