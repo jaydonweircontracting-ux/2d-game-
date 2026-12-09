@@ -151,6 +151,17 @@ function makeWildlife(): Wildlife {
     plantAt: (x, y) => sim.plantAt(x, y),
   }, camera.x, camera.y);
 }
+const animalSprites = (() => {
+  const species: AnimalSpecies[] = ['rabbit', 'deer', 'boar', 'fox', 'wolf', 'bear', 'bird', 'fish', 'insect'];
+  const sprites = {} as Record<AnimalSpecies, HTMLImageElement>;
+  for (const name of species) {
+    const image = new Image();
+    image.src = `./assets/animals/${name}.svg`;
+    sprites[name] = image;
+  }
+  return sprites;
+})();
+
 let wildlife = makeWildlife();
 let wildlifeVisible = true;
 let activeAnimalSpawn: AnimalSpecies | null = null;
@@ -2470,30 +2481,26 @@ function drawGroundPass(
     }
   }
 
-  // Individual wildlife use distinct, full animal glyph sprites rather than
-  // generic coloured blobs. Each species has a recognizable silhouette;
-  // size scales with zoom, age and pregnancy.
+  // Load and draw the individual transparent SVG animal art assets.
+  // The browser caches each image; no emoji or placeholder glyphs are used.
   if (wildlifeVisible && zoom >= PLANET_ZOOM) {
-    const animalGlyph: Record<AnimalSpecies, string> = {
-      rabbit: '🐇', deer: '🦌', boar: '🐗', fox: '🦊', wolf: '🐺',
-      bear: '🐻', bird: '🐦', fish: '🐟', insect: '🐞',
-    };
     for (const a of wildlife.list()) {
       if (a.x < x0 || a.x > x1 || a.y < y0 || a.y > y1) continue;
+      const sprite = animalSprites[a.species];
+      if (!sprite.complete || sprite.naturalWidth === 0) continue;
       const info = ANIMAL_SPECIES[a.species];
       const ap = base(a.x, a.y);
       const growScale = animalScale(a.age, info.maturity);
       const pregScale = a.pregnant ? 1.12 : 1;
-      const px = Math.max(12, Math.min(42, 22 * zoom * growScale * pregScale));
+      const size = Math.max(13, Math.min(46, 29 * zoom * growScale * pregScale));
+      const aspect = sprite.naturalWidth / sprite.naturalHeight;
+      const w = size * Math.min(1.35, aspect);
+      const h = size / Math.max(0.75, aspect);
       gameCtx.save();
-      gameCtx.translate(ap.x, ap.y - 0.32 * s);
-      gameCtx.textAlign = 'center';
-      gameCtx.textBaseline = 'middle';
-      gameCtx.font = `${px}px "Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif`;
-      gameCtx.shadowColor = 'rgba(0,0,0,.8)';
-      gameCtx.shadowBlur = Math.max(2, px * 0.14);
-      gameCtx.shadowOffsetY = Math.max(1, px * 0.06);
-      gameCtx.fillText(animalGlyph[a.species], 0, 0);
+      gameCtx.shadowColor = 'rgba(0,0,0,.42)';
+      gameCtx.shadowBlur = Math.max(1, size * 0.08);
+      gameCtx.shadowOffsetY = Math.max(1, size * 0.035);
+      gameCtx.drawImage(sprite, ap.x - w / 2, ap.y - 0.32 * s - h / 2, w, h);
       gameCtx.restore();
     }
   }
