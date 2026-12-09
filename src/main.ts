@@ -4643,8 +4643,7 @@ function drawPlanet(): void {
   // previous complete sphere centred while the new projection is
   // prepared; this avoids the globe shearing, clipping, or exposing
   // the white/blank backing during up/down drags.
-  const verticalResidual = Math.abs(camera.y - planetBaked.y);
-  const residCap = dragging ? 8 : 8;
+  const residCap = 8;
   // The finished surface for this centre, if one exists.
   let cv: HTMLCanvasElement | null = planetCache && planetCache.key === key ? planetCache.canvas : null;
   if (cv) {
