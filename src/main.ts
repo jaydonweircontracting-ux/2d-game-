@@ -1856,26 +1856,42 @@ function drawFar(): void {
  * driven by the disaster state and the animation clock — the
  * sim effects live in disasters.ts. */
 function drawDisasterWeather(x0: number, y0: number, x1: number, y1: number, ox: number, oy: number, s: number): void {
-  // Rain: a darkened cell with slanted streaks falling.
+  // Large storm shadows and dense precipitation make weather readable at a glance.
   for (const cell of disasters.stormsToday(day)) {
-    const cx0 = ox + (cell.cx - cell.r) * s;
-    const cy0 = oy + (cell.cy - cell.r) * s;
-    const cw = cell.r * 2 * s;
-    if (cx0 > viewW || cx0 + cw < 0 || cy0 > viewH || cy0 + cw < 0) continue;
-    gameCtx.fillStyle = 'rgba(20, 30, 50, 0.10)';
-    gameCtx.fillRect(cx0, cy0, cw, cw);
-    gameCtx.strokeStyle = 'rgba(180, 200, 225, 0.45)';
-    gameCtx.lineWidth = Math.max(1, zoom);
-    gameCtx.beginPath();
-    for (let i = 0; i < 60; i++) {
+    const cx = ox + (cell.cx + 0.5) * s;
+    const cy = oy + (cell.cy + 0.5) * s;
+    const radius = cell.r * s;
+    if (cx - radius > viewW || cx + radius < 0 || cy - radius > viewH || cy + radius < 0) continue;
+    gameCtx.save();
+    const cloud = gameCtx.createRadialGradient(cx, cy, radius * 0.08, cx, cy, radius);
+    cloud.addColorStop(0, 'rgba(17, 27, 43, 0.38)');
+    cloud.addColorStop(0.68, 'rgba(30, 43, 61, 0.24)');
+    cloud.addColorStop(1, 'rgba(30, 43, 61, 0)');
+    gameCtx.fillStyle = cloud;
+    gameCtx.fillRect(cx - radius, cy - radius, radius * 2, radius * 2);
+    gameCtx.fillStyle = 'rgba(25, 35, 51, 0.28)';
+    for (let i = 0; i < 7; i++) {
       const h = hash2(i, cell.startDay, world.seed ^ 0x9a1);
       const h2 = hash2(i, cell.startDay + 1, world.seed ^ 0x9a1);
-      const rx = cx0 + h * cw;
-      const ry = cy0 + ((h2 * cw + animTime * 90) % cw);
+      gameCtx.beginPath();
+      gameCtx.ellipse(cx + (h - 0.5) * radius * 1.45, cy + (h2 - 0.5) * radius * 1.15, radius * (0.22 + h * 0.12), radius * 0.12, 0, 0, Math.PI * 2);
+      gameCtx.fill();
+    }
+    const snowing = world.temperature(cell.cx, cell.cy) < 0.28;
+    gameCtx.strokeStyle = snowing ? 'rgba(245, 250, 255, 0.92)' : 'rgba(174, 207, 235, 0.88)';
+    gameCtx.lineWidth = Math.max(1.2, zoom * (snowing ? 1.1 : 0.9));
+    gameCtx.beginPath();
+    const flakes = Math.max(100, Math.min(280, Math.round(cell.r * 6)));
+    for (let i = 0; i < flakes; i++) {
+      const h = hash2(i, cell.startDay, world.seed ^ 0x9a1);
+      const h2 = hash2(i, cell.startDay + 1, world.seed ^ 0x9a1);
+      const rx = cx + (h - 0.5) * radius * 1.8;
+      const ry = cy + (((h2 * radius * 2.2 + animTime * (snowing ? 24 : 155)) % (radius * 2.2)) - radius * 1.1);
       gameCtx.moveTo(rx, ry);
-      gameCtx.lineTo(rx - 3 * zoom, ry + 9 * zoom);
+      gameCtx.lineTo(rx - (snowing ? 0.5 : 3.5) * zoom, ry + (snowing ? 1.5 : 11) * zoom);
     }
     gameCtx.stroke();
+    gameCtx.restore();
   }
   // Tornado funnels: stacked ellipses, wide at the top,
   // narrow at the base, swaying as they move.
