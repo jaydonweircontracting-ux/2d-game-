@@ -345,6 +345,61 @@
       }
       #god-tools-panel { z-index:1001 !important; max-height:65vh; overflow:auto; }
 
+      /* Compact, responsive calendar/time HUD. On narrow phones the
+         controls wrap into deliberate rows instead of overflowing
+         horizontally off the right edge. */
+      #clock-label { box-sizing:border-box; min-width:0; }
+      #clock-label > * { min-width:0; }
+      @media (max-width: 600px) {
+        #clock-label {
+          left: max(8px, env(safe-area-inset-left));
+          right: max(8px, env(safe-area-inset-right));
+          top: max(8px, env(safe-area-inset-top));
+          display:grid;
+          grid-template-columns: repeat(6, minmax(0, 1fr));
+          grid-template-areas:
+            "time time time date date date"
+            "season season season speed speed speed"
+            "skip1 skip1 skip100 skip100 skip1000 skip1000";
+          align-items:center;
+          justify-items:stretch;
+          gap:6px;
+          padding:7px;
+          font-size:12px;
+          white-space:normal;
+        }
+        #clock-label .cal-sep { display:none; }
+        #cal-time { grid-area:time; text-align:left; }
+        #cal-date { grid-area:date; text-align:right; }
+        #clock-label #season-btn { grid-area:season; }
+        #clock-label #time-btn { grid-area:speed; }
+        #clock-label #skip-1y { grid-area:skip1; }
+        #clock-label #skip-100y { grid-area:skip100; }
+        #clock-label #skip-1000y { grid-area:skip1000; }
+        #clock-label button {
+          width:100%;
+          min-width:0;
+          min-height:34px;
+          box-sizing:border-box;
+          padding:6px 3px;
+          font-size:12px;
+          overflow:hidden;
+          text-overflow:ellipsis;
+        }
+        #clock-label .time-skip { font-size:11px; padding:6px 2px; }
+        #event-toast {
+          top:calc(max(8px, env(safe-area-inset-top)) + 122px);
+          max-width:calc(100vw - 24px);
+          white-space:normal;
+          text-align:center;
+        }
+      }
+      @media (max-width: 360px) {
+        #clock-label { gap:4px; padding:6px; font-size:11px; }
+        #clock-label button { font-size:11px; min-height:32px; }
+        #clock-label .time-skip { font-size:10px; }
+      }
+
     </style>
   </head>
   <body>
