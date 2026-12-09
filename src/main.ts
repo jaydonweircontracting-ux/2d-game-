@@ -287,6 +287,11 @@ const libraryStudyStatus = document.getElementById('library-study-status') as HT
 const libraryStudyButton = document.getElementById('library-study-btn') as HTMLButtonElement | null;
 const menuButton = document.getElementById('menu-btn') as HTMLButtonElement | null;
 const mainMenuPanel = document.getElementById('main-menu-panel') as HTMLElement | null;
+const titleScreen = document.getElementById('title-screen') as HTMLElement | null;
+const continueGameButton = document.getElementById('continue-game-btn') as HTMLButtonElement | null;
+const optionsPanel = document.getElementById('options-panel') as HTMLElement | null;
+const saveStatus = document.getElementById('save-status') as HTMLElement | null;
+const LAST_SAVE_KEY = 'longrun-last-save-v1';
 menuButton?.addEventListener('click', () => {
   if (!mainMenuPanel) return;
   mainMenuPanel.hidden = !mainMenuPanel.hidden;
@@ -298,6 +303,51 @@ mainMenuPanel?.addEventListener('click', (event) => {
     menuButton?.setAttribute('aria-expanded', 'false');
   }
 });
+
+ // Main menu and manual save slot. The seed recreates the procedural
+ // world; society and clock are persisted by the existing save systems.
+ function readLastSave(): { seed:number; savedAt:number } | null {
+   try {
+     const raw=localStorage.getItem(LAST_SAVE_KEY);
+     if(!raw)return null;
+     const data=JSON.parse(raw) as {seed:number;savedAt:number};
+     return Number.isFinite(data.seed)&&Number.isFinite(data.savedAt)?data:null;
+   } catch { return null; }
+ }
+ function startWorld(seed:number):void {
+   const url=new URL(location.href);
+   url.searchParams.set('seed',String(Math.floor(seed)));
+   url.searchParams.set('play','1');
+   url.searchParams.delete('testmode');
+   location.href=url.toString();
+ }
+ if(titleScreen) titleScreen.hidden=new URLSearchParams(location.search).get('play')==='1';
+ if(continueGameButton) continueGameButton.disabled=!readLastSave();
+ document.getElementById('new-game-btn')?.addEventListener('click',()=>{
+   startWorld(Math.floor(Math.random()*2147483647));
+ });
+ continueGameButton?.addEventListener('click',()=>{
+   const saved=readLastSave();
+   if(saved) startWorld(saved.seed);
+ });
+ document.getElementById('options-btn')?.addEventListener('click',()=>{
+   if(optionsPanel) optionsPanel.hidden=false;
+ });
+ document.getElementById('options-close')?.addEventListener('click',()=>{
+   if(optionsPanel) optionsPanel.hidden=true;
+ });
+ document.getElementById('save-game-btn')?.addEventListener('click',()=>{
+   try {
+     saveSocietyState();
+     saveClockState();
+     localStorage.setItem(LAST_SAVE_KEY,JSON.stringify({seed:world.seed,savedAt:Date.now(),version:1}));
+     if(saveStatus) saveStatus.textContent='World saved. You can continue from the main menu.';
+     if(continueGameButton) continueGameButton.disabled=false;
+   } catch {
+     if(saveStatus) saveStatus.textContent='Save failed. Check available browser storage.';
+   }
+ });
+
 document.getElementById('society-btn')?.addEventListener('click', () => {
   if (societyPanel) societyPanel.hidden = !societyPanel.hidden;
   renderSocietyPanel();
