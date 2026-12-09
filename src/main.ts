@@ -341,7 +341,7 @@ mainMenuPanel?.addEventListener('click', (event) => {
      saveSocietyState();
      saveClockState();
      localStorage.setItem(LAST_SAVE_KEY,JSON.stringify({seed:world.seed,savedAt:Date.now(),version:1}));
-     if(saveStatus) saveStatus.textContent='World saved. You can continue from the main menu.';
+     if(saveStatus) saveStatus.textContent='Saved seed, clock, life records, settlement history and construction. Live needs, plants and wildlife are not fully snapshotted yet.';
      if(continueGameButton) continueGameButton.disabled=false;
    } catch {
      if(saveStatus) saveStatus.textContent='Save failed. Check available browser storage.';
