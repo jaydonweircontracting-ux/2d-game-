@@ -319,12 +319,16 @@ mainMenuPanel?.addEventListener('click', (event) => {
    url.searchParams.set('seed',String(Math.floor(seed)));
    url.searchParams.set('play','1');
    url.searchParams.delete('testmode');
-   location.href=url.toString();
+   // Use an explicit Pages-safe path so the game reloads beneath the
+   // repository subdirectory rather than navigating to the domain root.
+   location.assign(url.pathname + url.search + url.hash);
  }
  if(titleScreen) titleScreen.hidden=new URLSearchParams(location.search).get('play')==='1';
  if(continueGameButton) continueGameButton.disabled=!readLastSave();
- document.getElementById('new-game-btn')?.addEventListener('click',()=>{
-   startWorld(Math.floor(Math.random()*2147483647));
+ document.getElementById('new-game-btn')?.addEventListener('click',(event)=>{
+   event.preventDefault();
+   const freshSeed = crypto.getRandomValues(new Uint32Array(1))[0] & 0x7fffffff;
+   startWorld(freshSeed || 1);
  });
  continueGameButton?.addEventListener('click',()=>{
    const saved=readLastSave();
