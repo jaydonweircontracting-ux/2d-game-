@@ -979,12 +979,9 @@ resize();
 
 function showSeed(): void {
   // The chunk name appears once the place is named by people
-  // and the name has spread — before that the footer is just
-  // seed + season, never an invented name.
-  const chunk = names.ready ? names.chunkNameAt(Math.floor(camera.x), Math.floor(camera.y)) : null;
-  seedLabel.textContent = chunk
-    ? `Seed ${world.seed} — ${SEASON_NAMES[season]} — ${chunk} — drag to pan`
-    : `Seed ${world.seed} — ${SEASON_NAMES[season]} — drag to pan`;
+  // Keep the world-generation readout neutral: geography is
+  // unnamed until people establish and name real settlements.
+  seedLabel.textContent = `Seed ${world.seed} — ${SEASON_NAMES[season]} — drag to pan`;
   // The season in the footer and the season in the top bar
   // both read the same `season` variable (the bar is updated
   // by updateClockText every frame), so they cannot disagree.
@@ -3475,6 +3472,11 @@ let planetLabelLayer: {
 } | null = null;
 
 function drawWorldLabels(): void {
+  // No generated continent, region or chunk names on a new
+  // world. Only the settlement labels drawn by the map layer
+  // may appear after people actually establish settlements.
+  lastWorldLabels = { tier: 'none', labels: [] };
+  return;
   if (!mapPanel.hidden) return; // the map panel covers the screen
   const tier = worldLabelTier();
   lastWorldLabels = { tier, labels: [] };
@@ -4088,12 +4090,8 @@ function drawMap(): void {
   // parchment chip — the text's anti-aliased edge then blends
   // dark-on-cream (warm) instead of against the terrain,
   // where it could read as a rock-grey pixel on the map.
-  for (const c of names.continentsIn(ox, oy, ox + tiles - 1, oy + tiles - 1)) {
-    chip(c.name, (c.cx - ox) * scale, (c.cy - oy) * scale, 'bold 15px Georgia, serif');
-  }
-  for (const a of names.areasIn(ox, oy, ox + tiles - 1, oy + tiles - 1)) {
-    chip(a.name, (a.cx - ox) * scale, (a.cy - oy) * scale, '10px Georgia, serif');
-  }
+  // Geographic regions remain unnamed on the map. Actual
+  // settlement and kingdom labels are drawn from simulation state above.
   // View centre marker, on top.
   const mx = (camera.x - ox) * scale;
   const my = (camera.y - oy) * scale;
@@ -4259,38 +4257,9 @@ function drawGlobeMap(): void {
     mapCtx.fillStyle = `rgba(6, 10, 32, ${mapDark.toFixed(3)})`;
     mapCtx.fillRect(0, 0, mapCanvas.width, mapCanvas.height);
   }
-  // Continent names on the visible face, gold like the
-  // video's banners — each on a small dark chip, so the
-  // text's anti-aliased edge blends gold-on-dark (warm)
-  // instead of against the terrain, where it could read as
-  // a glyph-brown pixel. Anchored to each continent's fixed
-  // land anchor (never the in-view centroid, which moves as
-  // the view moves), skipped near the limb, where the
-  // projection squeezes them off the sphere — and never
-  // clamped to the canvas edge, so a label can never follow
-  // the camera: off-disc means no label at all.
-  const globeR = Math.min(mapCanvas.width, mapCanvas.height) / 2 - 6;
-  mapCtx.textAlign = 'center';
-  mapCtx.textBaseline = 'middle';
-  mapCtx.font = 'bold 12px Georgia, serif';
-  for (const c of names.continentsFixed(cx - GLOBE_HALF, cy - GLOBE_HALF, cx + GLOBE_HALF, cy + GLOBE_HALF)) {
-    const clon = ((c.cx - cx) / GLOBE_HALF) * (Math.PI / 2);
-    const clat = -((c.cy - cy) / GLOBE_HALF) * (Math.PI / 2);
-    if (Math.abs(clon) > 1.2 || Math.abs(clat) > 1.05) continue;
-    const mx = mapCanvas.width / 2 + globeR * Math.sin(clon) * Math.cos(clat);
-    const my = mapCanvas.height / 2 - globeR * Math.sin(clat);
-    const w = Math.ceil(mapCtx.measureText(c.name).width) + 8;
-    if (mx - w / 2 < 1 || mx + w / 2 > mapCanvas.width - 1 || my - 9 < 1 || my + 9 > mapCanvas.height - 1) continue;
-    if (Math.hypot(mx - mapCanvas.width / 2, my - mapCanvas.height / 2) > globeR * 0.92) continue;
-    // Integer-aligned opaque chip, same reason as the flat-map
-    // labels: no anti-aliased blend pixels against the globe.
-    const gx0 = Math.round(mx - w / 2);
-    const gy0 = Math.round(my - 9);
-    mapCtx.fillStyle = '#141008';
-    mapCtx.fillRect(gx0, gy0, w, 18);
-    mapCtx.fillStyle = '#ffd97a';
-    mapCtx.fillText(c.name, gx0 + w / 2, gy0 + 9);
-  }
+  // No continent or region labels on the globe at world start.
+  // The planet stays a natural, unclaimed landscape until the
+  // simulation creates named settlements.
   // Volcano cones on the visible face: small red dots, same
   // orthographic projection as the continent names above.
   for (const v of world.volcanoes()) {
