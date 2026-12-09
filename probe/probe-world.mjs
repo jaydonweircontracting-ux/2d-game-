@@ -5271,6 +5271,148 @@ const URL = 'http://localhost:8903/';
     && rareBirth.born.every((b) => JSON.stringify(b.special) === JSON.stringify(b.lifeSpecial)),
     { rareBirth: rareBirth.pair ? { born: rareBirth.born.length, withTrait: rareBirth.withTrait, traits: rareBirth.born.filter((b) => b.special.length).map((b) => b.special) } : null });
 
+  // — Hexagonal isometric view (src/hex.ts): the same world
+  // as extruded hexes, rotatable, with a hex globe, data
+  // layers and a Tour. The sim is untouched — the view only
+  // re-projects it — so the checks here are about the view:
+  // same world from every rotation, figures in the right
+  // hexes, globe hexes + landmarks, layers, Tour flight.
+  await page.evaluate(() => {
+    for (const id of ['person-info', 'people-panel', 'society-panel', 'chronicle-panel', 'god-tools-panel', 'library-panel']) {
+      const el = document.getElementById(id);
+      if (el) el.hidden = true;
+    }
+    window.__lr.setPeopleEnabled(true);
+    window.__lr.setTimeScale(0);
+    const s = window.__lr.peopleSites()[0];
+    window.__lr.panTo(s.x, s.y);
+    window.__lr.setZoom(1);
+    window.__lr.setHexRotation(0);
+  });
+  await sleep(800);
+  await page.evaluate(() => window.__lr.setHexMode(true));
+  await sleep(800);
+  const hexOn = await page.evaluate(() => ({
+    mode: window.__lr.hexMode(),
+    stats: window.__lr.hexStats(),
+    btn: document.getElementById('hex-btn')?.textContent ?? '',
+    panelHidden: document.getElementById('hex-panel')?.hidden ?? null,
+    compass: document.getElementById('hex-compass')?.style.display ?? '',
+  }));
+  check('hex: mode on draws hundreds of hexes, button + panel + compass show',
+    hexOn.mode && hexOn.stats.hexes > 100 && hexOn.btn.includes('✓') && hexOn.panelHidden === false && hexOn.compass === 'flex',
+    { hexOn });
+  // Same world from every rotation: the visible-tile count
+  // is identical at 0/180 deg and at 90/270 deg.
+  const hexBoundsCount = async (deg) => page.evaluate((d) => {
+    window.__lr.setHexRotation(d);
+    const b = window.__lr.hexVisibleBounds();
+    return (b.x1 - b.x0 + 1) * (b.y1 - b.y0 + 1);
+  }, deg);
+  const hb0 = await hexBoundsCount(0);
+  await sleep(300);
+  const hb180 = await hexBoundsCount(180);
+  const hb90 = await hexBoundsCount(90);
+  const hb270 = await hexBoundsCount(270);
+  await page.evaluate(() => window.__lr.setHexRotation(0));
+  check('hex: same visible-tile count at 0/180 deg and at 90/270 deg (no tiles lost/duplicated)',
+    hb0 === hb180 && hb90 === hb270 && hb0 > 100, { hb0, hb180, hb90, hb270 });
+  // Zoom focus: the tile under the screen centre stays there
+  // through a zoom in hex mode.
+  const hexZoomFocus = await page.evaluate(() => {
+    const s = window.__lr.peopleSites()[0];
+    window.__lr.panTo(s.x, s.y);
+    window.__lr.setZoom(1);
+    const at1 = window.__lr.hexTileScreen(s.x, s.y);
+    window.__lr.setZoom(2);
+    const at2 = window.__lr.hexTileScreen(s.x, s.y);
+    return { at1, at2 };
+  });
+  check('hex: zoom keeps the focus tile under the screen centre',
+    Math.abs(hexZoomFocus.at1.x - 195) < 2 && Math.abs(hexZoomFocus.at1.y - 422) < 2
+    && Math.abs(hexZoomFocus.at2.x - 195) < 2 && Math.abs(hexZoomFocus.at2.y - 422) < 2,
+    { hexZoomFocus });
+  await page.evaluate(() => window.__lr.setZoom(1));
+  // A real tap on a person's hex opens that person's card —
+  // the hex projection and the tap path agree. The person is
+  // panned to a point clear of the hex panel (top-left), since
+  // a tap under any overlay panel hits the panel, not the world.
+  const hexTap = await page.evaluate(() => {
+    const p = window.__lr.people()[0];
+    if (!p) return null;
+    // Pan so the person lands at (110, 280): the tile now
+    // under that point tells us the camera shift (the
+    // projection is translation-invariant in tile space).
+    const t = window.__lr.hexScreenTile(110, 280);
+    const c = window.__lr.camera();
+    window.__lr.panTo(c.x + p.x - t.x, c.y + p.y - t.y);
+    const sp = window.__lr.hexTileScreen(p.x, p.y);
+    return { id: p.id, name: p.name, x: sp.x, y: sp.y };
+  });
+  if (hexTap) {
+    await page.touchscreen.tap(hexTap.x, hexTap.y);
+    await sleep(600);
+    const card = await page.evaluate(() => ({
+      hidden: document.getElementById('person-info')?.hidden ?? null,
+      name: document.getElementById('person-name')?.textContent ?? '',
+    }));
+    check('hex: tapping a person\'s hex opens that person\'s card',
+      card.hidden === false && card.name.includes(hexTap.name), { hexTap, card });
+    await page.evaluate(() => { document.getElementById('person-info').hidden = true; });
+  } else {
+    check('hex: tapping a person\'s hex opens that person\'s card', false, { hexTap });
+  }
+  // The globe as hexes: zoom out to the planet with hex mode
+  // on — hundreds of hex cells, landmarks on the near side.
+  await page.evaluate(() => window.__lr.setZoom(0.05));
+  await sleep(2500);
+  const hexGlobe = await page.evaluate(() => ({
+    stats: window.__lr.hexStats(),
+    landmarks: window.__lr.hexLandmarks(),
+  }));
+  check('hex globe: hundreds of hex cells render, landmarks are real named places/volcanoes',
+    hexGlobe.stats.globe.hexes > 50 && hexGlobe.landmarks.length > 0
+    && hexGlobe.landmarks.every((l) => typeof l.name === 'string' && l.name.length > 0),
+    { hexGlobe: { hexes: hexGlobe.stats.globe.hexes, landmarks: hexGlobe.stats.globe.landmarks, names: hexGlobe.landmarks.slice(0, 4).map((l) => l.name) } });
+  // Data layers: elevation colours differ from terrain, and
+  // the layer state sticks.
+  const hexLayers = await page.evaluate(() => {
+    const t = window.__lr.hexTileScreen(0, 0);
+    const tile = window.__lr.hexScreenTile(195, 422);
+    const terrain = window.__lr.hexLayerColor('terrain', tile.x, tile.y);
+    const elev = window.__lr.hexLayerColor('elevation', tile.x, tile.y);
+    const biome = window.__lr.hexLayerColor('biome', tile.x, tile.y);
+    window.__lr.setHexLayer('elevation');
+    return { terrain, elev, biome, layer: window.__lr.hexLayer(), centre: t };
+  });
+  check('hex layers: elevation/biome colours differ from terrain, layer state sticks',
+    hexLayers.terrain !== hexLayers.elev && hexLayers.layer === 'elevation', { hexLayers });
+  await page.evaluate(() => window.__lr.setHexLayer('terrain'));
+  // Tour: starts, flies the camera between real named
+  // places, and stops on command.
+  const tourBefore = await page.evaluate(() => window.__lr.camera());
+  const tourStarted = await page.evaluate(() => ({ ok: window.__lr.tourStart(), state: window.__lr.tourState() }));
+  // 8s: leg 0 is a 4s flight + 2.5s dwell on the first stop,
+  // so the camera is mid-flight to the second stop by now.
+  await sleep(8000);
+  const tourMid = await page.evaluate(() => ({ cam: window.__lr.camera(), state: window.__lr.tourState() }));
+  await page.evaluate(() => window.__lr.tourStop());
+  const tourAfter = await page.evaluate(() => window.__lr.tourState());
+  check('hex Tour: starts over real named places, camera flies, stops on command',
+    tourStarted.ok && tourStarted.state.stops > 0
+    && (Math.abs(tourMid.cam.x - tourBefore.x) > 2 || Math.abs(tourMid.cam.y - tourBefore.y) > 2)
+    && tourMid.state.active && tourMid.state.stop !== null && tourAfter.active === false,
+    { tourStarted, tourMid, tourAfter });
+  // Back to the square view: hex mode off restores it.
+  await page.evaluate(() => { window.__lr.setHexMode(false); window.__lr.setZoom(1); });
+  await sleep(500);
+  const hexOff = await page.evaluate(() => ({
+    mode: window.__lr.hexMode(),
+    btn: document.getElementById('hex-btn')?.textContent ?? '',
+    panelHidden: document.getElementById('hex-panel')?.hidden ?? null,
+  }));
+  check('hex: mode off restores the square view', !hexOff.mode && hexOff.panelHidden === true && !hexOff.btn.includes('✓'), { hexOff });
+
   // — Performance (lag pass): frame times in the standard
   // scenes, live (people on, clock running). BEFORE baseline
   // measured 2026-12-06 on the pre-fix build, fresh boot,

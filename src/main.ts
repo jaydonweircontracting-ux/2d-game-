@@ -38,6 +38,11 @@ import type { Terrain, Biome, Ore, RockLayer, TreeSpecies, Habitat, WaterDepth, 
 import { ELEMENTS, elementBySymbol, CATEGORY_COLOR } from './elements';
 import { Sim, seasonOfDay, FRUIT_SEASON, FRUIT_YIELD_WILD, FRUIT_YIELD_CULTIVATED } from './sim';
 import type { PlantKind, PlantStage, PlantState, SoilState, SimStats } from './sim';
+import {
+  HEX_SQUASH, hexSize, hexTileToScreen, hexScreenToTile, hexScreenDeltaToTile,
+  hexCorners, hexColumnHeight, hexLayerColor, globeHexCells, globeHexCorners,
+  globeProject, axialToPlane, planeToAxial, HEX_LAYERS, HEX_LAYER_LABEL, type HexLayer, type HexView,
+} from './hex';
 import { MATERIALS, materialInfo, materialForElement } from './materials';
 import type { MaterialDef } from './materials';
 import {
@@ -825,6 +830,27 @@ const PLANET_ZOOM = 0.1;
 function setZoom(z: number, focusX = viewW / 2, focusY = viewH / 2): void {
   const nz = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, z));
   if (nz === zoom) return;
+  if (hexMode && zoom >= PLANET_ZOOM) {
+    // Keep the focus tile under the focus point through the
+    // rotated, squashed hex projection: invert the projection
+    // at the old zoom, then solve for the camera that puts
+    // that tile under the same screen point at the new zoom.
+    const t = hexScreenToTile(focusX, focusY, hexView());
+    zoom = nz;
+    const size = hexSize(zoom);
+    const rot = (hexRotDeg * Math.PI) / 180;
+    const cos = Math.cos(rot);
+    const sin = Math.sin(rot);
+    const rx = focusX - viewW / 2;
+    const ry = (focusY - viewH / 2) / HEX_SQUASH;
+    const dx = rx * cos + ry * sin;
+    const dy = -rx * sin + ry * cos;
+    const tp = axialToPlane(t.x, t.y, size);
+    const cp = planeToAxial(tp.x - dx, tp.y - dy, size);
+    camera.x = cp.q;
+    camera.y = cp.r;
+    return;
+  }
   const wx = camera.x + (focusX - viewW / 2) / (TILE * zoom);
   const wy = camera.y + (focusY - viewH / 2) / (TILE * zoom);
   zoom = nz;
@@ -1035,8 +1061,14 @@ gameCanvas.addEventListener('pointermove', (e) => {
   }
   if (!dragging) return;
   if (Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y) > 6) dragMoved = true;
-  camera.x -= (e.clientX - dragLast.x) / (TILE * zoom);
-  camera.y -= (e.clientY - dragLast.y) / (TILE * zoom);
+  if (hexMode && zoom >= PLANET_ZOOM) {
+    const d = hexScreenDeltaToTile(e.clientX - dragLast.x, e.clientY - dragLast.y, hexView());
+    camera.x -= d.x;
+    camera.y -= d.y;
+  } else {
+    camera.x -= (e.clientX - dragLast.x) / (TILE * zoom);
+    camera.y -= (e.clientY - dragLast.y) / (TILE * zoom);
+  }
   dragLast = { x: e.clientX, y: e.clientY };
   // Sampled on the EVENT timestamp, not handler time: a
   // bake can block the main thread mid-drag and the queued
@@ -1762,54 +1794,18 @@ function drawDisasterWeather(x0: number, y0: number, x1: number, y1: number, ox:
   }
 }
 
-function drawMain(): void {
-  // Planet view: below 0.1x the flat world curves away into
-  // the planet sphere — the same globe the map panel shows,
-  // now as a zoom level. Zoom back in and the flat world
-  // returns at the same camera.
-  if (zoom < PLANET_ZOOM) {
-    drawPlanet();
-    drawWorldLabels();
-    return;
-  }
-  // Far view: below 0.25x the chunk canvases cannot hold the
-  // screen and the per-tile plant scan costs a frame — paint
-  // the coarse terrain canvas and the light overlays only.
-  if (zoom < FAR_ZOOM) {
-    drawFar();
-    const { night } = drawLightOverlays();
-    drawVignette(night);
-    drawWorldLabels();
-    return;
-  }
-  const s = TILE * zoom;
-  const x0 = Math.floor(camera.x - viewW / s / 2) - 1;
-  const y0 = Math.floor(camera.y - viewH / s / 2) - 1;
-  const x1 = Math.floor(camera.x + viewW / s / 2) + 1;
-  const y1 = Math.floor(camera.y + viewH / s / 2) + 1;
-  let ox = viewW / 2 - camera.x * s;
-  let oy = viewH / 2 - camera.y * s;
-  // Earthquake shake: the whole ground view trembles for the
-  // first six game-hours after a quake.
-  const shake = disasters.shakeAmp(day, minutesOfDay);
-  if (shake > 0) {
-    ox += (hash2(frameCount, 1, world.seed ^ 0x5a9) - 0.5) * 6 * shake * zoom;
-    oy += (hash2(frameCount, 2, world.seed ^ 0x5a9) - 0.5) * 6 * shake * zoom;
-  }
-  gameCtx.imageSmoothingEnabled = false;
+// — Ground collection, shared by the square and hex
+// renderers: the same plants, figures and y-sorted pass in
+// both views, so the world can never read differently
+// between them. `proj` maps a tile to its screen point
+// (top-left) and its ground point (where a figure stands);
+// `s` is TILE * zoom. —
 
-  // Ground: blit the pre-rendered chunk canvases.
-  const ccx0 = Math.floor(x0 / CHUNK_TILES);
-  const ccx1 = Math.floor(x1 / CHUNK_TILES);
-  const ccy0 = Math.floor(y0 / CHUNK_TILES);
-  const ccy1 = Math.floor(y1 / CHUNK_TILES);
-  for (let cy = ccy0; cy <= ccy1; cy++) {
-    for (let cx = ccx0; cx <= ccx1; cx++) {
-      const cv = ground.get(world, cx, cy, season as 0 | 1 | 2 | 3, sprites);
-      gameCtx.drawImage(cv, ox + cx * CHUNK_TILES * s, oy + cy * CHUNK_TILES * s, CHUNK_TILES * s, CHUNK_TILES * s);
-    }
-  }
-
+function collectPlants(
+  x0: number, y0: number, x1: number, y1: number,
+  proj: (tx: number, ty: number) => { x: number; y: number; baseX: number; baseY: number },
+  s: number, zoom: number,
+): { plants: DrawPlant[]; fruitDots: Array<{ x: number; y: number; color: string }>; waterTiles: Array<{ tx: number; ty: number; px: number; py: number }> } {
   // Plants: from the sim where its chunk is built, from the
   // static world where it is not (first frames). Water tiles
   // are collected for the glints below.
@@ -1818,8 +1814,9 @@ function drawMain(): void {
   const waterTiles: Array<{ tx: number; ty: number; px: number; py: number }> = [];
   for (let ty = y0; ty <= y1; ty++) {
     for (let tx = x0; tx <= x1; tx++) {
-      const px = ox + tx * s;
-      const py = oy + ty * s;
+      const pp = proj(tx, ty);
+      const px = pp.x;
+      const py = pp.y;
       const t = world.tileAt(tx, ty);
       if (t === 'water' || t === 'shallow') {
         waterTiles.push({ tx, ty, px, py });
@@ -1868,8 +1865,8 @@ function drawMain(): void {
       const resolved = plantSprite(kind, species, stage, tx, ty);
       if (!resolved) continue;
       plants.push({
-        baseX: px + s / 2,
-        baseY: kind === 'tree' ? py + s - 4 * zoom : py + s * 0.72,
+        baseX: pp.baseX,
+        baseY: kind === 'tree' ? pp.baseY - 4 * zoom : pp.baseY - s * 0.28,
         sprite: resolved.sprite,
         scale: resolved.scale,
         shadowRx: resolved.shadowRx,
@@ -1883,13 +1880,1194 @@ function drawMain(): void {
         // drawn height — they track the tree, not the tile.
         const rh = resolved.sprite.h * resolved.scale * zoom;
         fruitDots.push({
-          x: px + s / 2,
-          y: py + s - 4 * zoom - rh * 0.55,
+          x: pp.baseX,
+          y: pp.baseY - 4 * zoom - rh * 0.55,
           color: FRUIT_COLOR[species],
         });
       }
     }
   }
+  return { plants, fruitDots, waterTiles };
+}
+
+function collectFigures(
+  x0: number, y0: number, x1: number, y1: number,
+  base: (tx: number, ty: number) => { x: number; y: number },
+): DrawFigure[] {
+  // People and huts in view, for the same depth pass as the
+  // plants (collected here so their shadows join the shadow
+  // pass below). Paused people (testmode) do not render at
+  // all — the probe's pixel checks were written on a
+  // people-free world, and a person standing in a sampled
+  // forest would occlude the canopy it counts.
+  const figures: DrawFigure[] = [];
+  if (people.enabled) {
+    for (const h of people.hutsList()) {
+      if (h.x < x0 || h.x > x1 || h.y < y0 || h.y > y1) continue;
+      figures.push({ baseX: base(h.x, h.y).x, baseY: base(h.x, h.y).y, hut: true, granary: false, flip: h.flip, person: null, fire: null, furnace: null, sturdy: !!h.sturdy, tier: h.tier, shadowRx: 14 });
+    }
+    for (const t of people.tentsList()) if (t.x >= x0 && t.x <= x1 && t.y >= y0 && t.y <= y1) figures.push({ baseX: base(t.x, t.y).x, baseY: base(t.x, t.y).y, hut: false, tent: true, granary: false, flip: t.flip, person: null, fire: null, furnace: null, sturdy: false, shadowRx: 7 });
+    // Granaries: the settlement's food store, golden-roofed.
+    for (const g of people.farmSummary().granaries) {
+      if (!g.spot) continue;
+      if (g.spot.x < x0 || g.spot.x > x1 || g.spot.y < y0 || g.spot.y > y1) continue;
+      figures.push({ baseX: base(g.spot.x, g.spot.y).x, baseY: base(g.spot.x, g.spot.y).y, hut: false, granary: true, flip: false, person: null, fire: null, furnace: null, sturdy: false, shadowRx: 14 });
+    }
+    for (const f of people.firesList()) {
+      if (f.x < x0 || f.x > x1 || f.y < y0 || f.y > y1) continue;
+      figures.push({ baseX: base(f.x, f.y).x, baseY: base(f.x, f.y).y, hut: false, granary: false, flip: false, person: null, fire: { id: f.id, lit: f.lit, fuel: f.fuel }, furnace: null, sturdy: false, shadowRx: 0 });
+    }
+    // Furnaces: stone kilns, glowing when a smelt is running.
+    for (const f of people.furnacesList()) {
+      if (f.x < x0 || f.x > x1 || f.y < y0 || f.y > y1) continue;
+      figures.push({ baseX: base(f.x, f.y).x, baseY: base(f.x, f.y).y, hut: false, granary: false, flip: false, person: null, fire: null, furnace: { id: f.id, lit: f.lit }, sturdy: false, shadowRx: 14 });
+    }
+    for (const q of people.infrastructureProjects()) {
+      if(q.phase==='completed'||q.phase==='rejected'||q.phase==='proposed'||q.x<x0-2||q.x>x1+2||q.y<y0-2||q.y>y1+2)continue;
+      figures.push({baseX: base(q.x, q.y).x, baseY: base(q.x, q.y).y,hut:false,granary:false,flip:false,person:null,fire:null,furnace:null,sturdy:false,projectScaffold:{kind:q.kind,dx:q.dx,dy:q.dy,len:q.len,progress:Math.max(0,Math.min(1,q.workDone/q.workRequired))},shadowRx:8});
+    }
+    for (const r of people.renderList()) {
+      if (r.x < x0 - 1 || r.x > x1 + 1 || r.y < y0 - 1 || r.y > y1 + 1) continue;
+      if (r.state === 'build' && r.target && r.target.x >= x0 && r.target.x <= x1 && r.target.y >= y0 && r.target.y <= y1) {
+        const total = r.target.tent ? 720 : 2880;
+        const progress = Math.max(0, Math.min(1, 1 - r.buildLeft / total));
+        figures.push({ baseX: base(r.target.x, r.target.y).x, baseY: base(r.target.x, r.target.y).y, hut: false, tent: !!r.target.tent, granary: false, flip: false, person: null, fire: null, furnace: null, sturdy: false, construction: progress, shadowRx: 8 });
+      }
+      figures.push({ baseX: base(r.x, r.y).x, baseY: base(r.x, r.y).y, hut: false, granary: false, flip: false, person: { facingX: r.facingX, tunic: r.tunic, bob: r.bob, ageDays: r.ageDays, race: r.race, sex: r.sex, pregnant: r.pregnant, state: r.state, carried: r.carried }, fire: null, furnace: null, sturdy: false, shadowRx: 4 });
+    }
+  }
+
+  // Volcano cones: they are terrain, not people — they draw
+  // even when people are paused, so the probe can see one.
+  for (const v of world.volcanoes()) {
+    if (v.x < x0 || v.x > x1 || v.y < y0 || v.y > y1) continue;
+    const erupting = disasters.eruptionsNow(day).some((e) => e.x === v.x && e.y === v.y);
+    figures.push({ baseX: base(v.x, v.y).x, baseY: base(v.x, v.y).y, hut: false, granary: false, flip: false, person: null, fire: null, furnace: null, sturdy: false, volcano: { erupting }, shadowRx: 16 });
+  }
+
+  // Valdrin V1 structures, in the same y-sorted pass. Ships,
+  // bridges and piers are world features — they draw even
+  // when people are paused. Windmills, stalls and torches
+  // belong to settlements, so they follow the people flag.
+  {
+    const vp = valdrinPlacements();
+    for (const route of vp.routes) {
+      const pos = shipAt(route, day, minutesOfDay);
+      if (pos.x < x0 - 1 || pos.x > x1 + 1 || pos.y < y0 - 1 || pos.y > y1 + 1) continue;
+      figures.push({ baseX: base(pos.x, pos.y).x, baseY: base(pos.x, pos.y).y, hut: false, granary: false, flip: false, person: null, fire: null, furnace: null, sturdy: false, ship: { dirX: pos.dirX, dirY: pos.dirY }, shadowRx: 10 });
+    }
+    for (const b of vp.bridges) {
+      if (b.x < x0 || b.x > x1 || b.y < y0 || b.y > y1) continue;
+      // A drawbridge raises its span when a ship is near, so
+      // the ship can pass under it — otherwise it lies flat.
+      let span = 0;
+      if (b.kind === 'drawbridge') {
+        const near = vp.routes.some((r) => {
+          const p = shipAt(r, day, minutesOfDay);
+          return Math.max(Math.abs(p.x - b.x), Math.abs(p.y - b.y)) <= 8;
+        });
+        span = near ? 1 : 0;
+      }
+      figures.push({ baseX: base(b.x, b.y).x, baseY: base(b.x, b.y).y, hut: false, granary: false, flip: false, person: null, fire: null, furnace: null, sturdy: false, bridge: { dx: b.dx, dy: b.dy, kind: b.kind, span }, shadowRx: 8 });
+    }
+    for (const p of vp.piers) {
+      if (p.x < x0 || p.x > x1 || p.y < y0 || p.y > y1) continue;
+      figures.push({ baseX: base(p.x, p.y).x, baseY: base(p.x, p.y).y, hut: false, granary: false, flip: false, person: null, fire: null, furnace: null, sturdy: false, pier: { dx: p.dx, dy: p.dy, len: p.len }, shadowRx: 6 });
+    }
+    if (people.enabled) {
+      // Palisades, gates and castles (Empty Island): the
+      // settlement's real defences, drawn tile by tile so
+      // a wall under construction reads as unfinished.
+      for (let si = 0; si < people.siteList().length; si++) {
+        const corners = new Set(people.wallCorners(si).map((c) => `${c.x},${c.y}`));
+        for (const t of people.wallTilesList(si)) {
+          if (t.x < x0 || t.x > x1 || t.y < y0 || t.y > y1) continue;
+          figures.push({ baseX: base(t.x, t.y).x, baseY: base(t.x, t.y).y, hut: false, granary: false, flip: false, person: null, fire: null, furnace: null, sturdy: false, wall: { tower: corners.has(`${t.x},${t.y}`) }, shadowRx: 8 });
+        }
+        for (const g of people.wallGates(si)) {
+          if (g.x < x0 || g.x > x1 || g.y < y0 || g.y > y1) continue;
+          figures.push({ baseX: base(g.x, g.y).x, baseY: base(g.x, g.y).y, hut: false, granary: false, flip: false, person: null, fire: null, furnace: null, sturdy: false, gate: true, shadowRx: 8 });
+        }
+        const castle = people.castleAt(si);
+        if (castle) {
+          if (castle.x < x0 || castle.x > x1 || castle.y < y0 || castle.y > y1) continue;
+          figures.push({ baseX: base(castle.x, castle.y).x, baseY: base(castle.x, castle.y).y, hut: false, granary: false, flip: false, person: null, fire: null, furnace: null, sturdy: false, castle: { built: castle.builtDay !== null }, shadowRx: 14 });
+        }
+      }
+      for (const w of vp.windmills) {
+        if (w.x < x0 || w.x > x1 || w.y < y0 || w.y > y1) continue;
+        figures.push({ baseX: base(w.x, w.y).x, baseY: base(w.x, w.y).y, hut: false, granary: false, flip: false, person: null, fire: null, furnace: null, sturdy: false, windmill: true, shadowRx: 12 });
+      }
+      for (const st of vp.stalls) {
+        if (st.x < x0 || st.x > x1 || st.y < y0 || st.y > y1) continue;
+        figures.push({ baseX: base(st.x, st.y).x, baseY: base(st.x, st.y).y, hut: false, granary: false, flip: false, person: null, fire: null, furnace: null, sturdy: false, stall: { awning: st.awning }, shadowRx: 8 });
+      }
+      for (const t of vp.torches) {
+        if (t.x < x0 || t.x > x1 || t.y < y0 || t.y > y1) continue;
+        figures.push({ baseX: base(t.x, t.y).x, baseY: base(t.x, t.y).y, hut: false, granary: false, flip: false, person: null, fire: null, furnace: null, sturdy: false, torch: true, shadowRx: 0 });
+      }
+    }
+  }
+  return figures;
+}
+
+function drawGroundFigure(f: DrawFigure, s: number, zoom: number): void {
+
+  if (f.volcano) {
+    // A volcano cone: a wide grey-brown triangle with a
+    // lit face and a dark crater. While it erupts the
+    // crater glows orange and smoke puffs rise.
+    const hw = 1.1 * s;
+    const h = 1.7 * s;
+    gameCtx.fillStyle = '#6e5a4a';
+    gameCtx.beginPath();
+    gameCtx.moveTo(f.baseX - hw, f.baseY);
+    gameCtx.lineTo(f.baseX, f.baseY - h);
+    gameCtx.lineTo(f.baseX + hw, f.baseY);
+    gameCtx.closePath();
+    gameCtx.fill();
+    gameCtx.fillStyle = 'rgba(255, 220, 180, 0.18)';
+    gameCtx.beginPath();
+    gameCtx.moveTo(f.baseX - hw, f.baseY);
+    gameCtx.lineTo(f.baseX, f.baseY - h);
+    gameCtx.lineTo(f.baseX, f.baseY);
+    gameCtx.closePath();
+    gameCtx.fill();
+    gameCtx.fillStyle = f.volcano.erupting ? '#ff5a00' : '#2a2118';
+    gameCtx.beginPath();
+    gameCtx.ellipse(f.baseX, f.baseY - h + 2 * zoom, hw * 0.32, Math.max(2, 3 * zoom), 0, 0, Math.PI * 2);
+    gameCtx.fill();
+    if (f.volcano.erupting) {
+      for (let i = 0; i < 3; i++) {
+        const rise = ((animTime * 6 + i * 9) % 27) * zoom;
+        const a = 0.35 * (1 - rise / (27 * zoom));
+        gameCtx.fillStyle = `rgba(120, 120, 120, ${a.toFixed(3)})`;
+        gameCtx.beginPath();
+        gameCtx.arc(f.baseX + (i - 1) * 4 * zoom + Math.sin(animTime + i) * 2 * zoom, f.baseY - h - rise, (5 + i * 2) * zoom, 0, Math.PI * 2);
+        gameCtx.fill();
+      }
+    }
+    return;
+  }
+  if (f.projectScaffold) {
+    const q=f.projectScaffold,angle=Math.atan2(q.dy,q.dx),progress=Math.max(0.08,q.progress);
+    gameCtx.save();gameCtx.translate(f.baseX,f.baseY);gameCtx.rotate(angle);gameCtx.fillStyle='#76502e';gameCtx.strokeStyle='#9a7447';gameCtx.lineWidth=Math.max(1.5,2*zoom);
+    const length=(q.kind==='dock'?q.len:2.2)*s*progress;gameCtx.fillRect(0,-0.2*s,length,0.4*s);
+    for(let i=0;i<=Math.max(1,Math.floor((q.kind==='dock'?q.len:2)*progress));i++)gameCtx.fillRect(i*s-1.5*zoom,-0.32*s,3*zoom,0.64*s);
+    gameCtx.beginPath();gameCtx.moveTo(0,-0.34*s);gameCtx.lineTo(length,-0.34*s);gameCtx.moveTo(0,0.34*s);gameCtx.lineTo(length,0.34*s);gameCtx.stroke();gameCtx.restore();return;
+  }
+  if (f.construction !== undefined) {
+    // A rough timber frame grows at the chosen house site while
+    // the builder works; the finished sprite is added only when
+    // the NPC completes the construction countdown.
+    const progress = f.construction;
+    const half = 0.38 * s;
+    gameCtx.fillStyle = '#76502e';
+    gameCtx.fillRect(f.baseX - half, f.baseY - 2 * zoom, half * 2, 3 * zoom);
+    gameCtx.strokeStyle = '#9a7447';
+    gameCtx.lineWidth = Math.max(1.5, 2.2 * zoom);
+    gameCtx.beginPath();
+    gameCtx.moveTo(f.baseX - half, f.baseY - 2 * zoom);
+    gameCtx.lineTo(f.baseX - half, f.baseY - (0.45 + progress * 0.9) * s);
+    gameCtx.moveTo(f.baseX + half, f.baseY - 2 * zoom);
+    gameCtx.lineTo(f.baseX + half, f.baseY - (0.45 + progress * 0.9) * s);
+    gameCtx.moveTo(f.baseX - half, f.baseY - (0.45 + progress * 0.9) * s);
+    gameCtx.lineTo(f.baseX, f.baseY - (0.9 + progress * 0.9) * s);
+    gameCtx.lineTo(f.baseX + half, f.baseY - (0.45 + progress * 0.9) * s);
+    gameCtx.stroke();
+    if (progress > 0.35) {
+      gameCtx.beginPath();
+      gameCtx.moveTo(f.baseX - half * 0.7, f.baseY - 0.38 * s);
+      gameCtx.lineTo(f.baseX + half * 0.7, f.baseY - 0.38 * s);
+      gameCtx.stroke();
+    }
+    return;
+  }
+  if (f.tent) {
+    gameCtx.save(); gameCtx.translate(f.baseX,f.baseY); if(f.flip)gameCtx.scale(-1,1);
+    gameCtx.fillStyle='#9a7548'; gameCtx.beginPath(); gameCtx.moveTo(-0.48*s,0); gameCtx.lineTo(0,-0.72*s); gameCtx.lineTo(0.48*s,0); gameCtx.closePath(); gameCtx.fill();
+    gameCtx.fillStyle='#6f5032'; gameCtx.beginPath(); gameCtx.moveTo(-0.48*s,0); gameCtx.lineTo(0,-0.72*s); gameCtx.lineTo(0,0); gameCtx.closePath(); gameCtx.fill();
+    gameCtx.fillStyle='#30261c'; gameCtx.beginPath(); gameCtx.moveTo(-0.12*s,0); gameCtx.lineTo(0,-0.27*s); gameCtx.lineTo(0.12*s,0); gameCtx.closePath(); gameCtx.fill(); gameCtx.restore(); return;
+  }
+  if (f.granary) {
+    const sp = sprites.granary;
+    gameCtx.drawImage(sp.c, f.baseX - sp.ax * zoom, f.baseY - sp.ay * zoom, sp.w * zoom, sp.h * zoom);
+    return;
+  }
+  if (f.hut) {
+    // A house keeps the appearance it was actually built with.
+    // Population and settlement age must never upgrade its sprite
+    // for free; better materials/tools create better houses later.
+    const sp = f.sturdy ? sprites.stoneHouse : sprites.hut;
+    if (f.flip) {
+      // Mirror around the hut's centre: the chimney and
+      // lit window swap sides, so flipped huts read as
+      // different huts, not clones.
+      gameCtx.save();
+      gameCtx.translate(2 * f.baseX, 0);
+      gameCtx.scale(-1, 1);
+      gameCtx.drawImage(sp.c, f.baseX - sp.ax * zoom, f.baseY - sp.ay * zoom, sp.w * zoom, sp.h * zoom);
+      gameCtx.restore();
+    } else {
+      gameCtx.drawImage(sp.c, f.baseX - sp.ax * zoom, f.baseY - sp.ay * zoom, sp.w * zoom, sp.h * zoom);
+    }
+    return;
+  }
+  if (f.ship) {
+    // A sailing ship, mirrored when it sails west.
+    const sp = sprites.ship;
+    if (f.ship.dirX < 0) {
+      gameCtx.save();
+      gameCtx.translate(2 * f.baseX, 0);
+      gameCtx.scale(-1, 1);
+      gameCtx.drawImage(sp.c, f.baseX - sp.ax * zoom, f.baseY - sp.ay * zoom, sp.w * zoom, sp.h * zoom);
+      gameCtx.restore();
+    } else {
+      gameCtx.drawImage(sp.c, f.baseX - sp.ax * zoom, f.baseY - sp.ay * zoom, sp.w * zoom, sp.h * zoom);
+    }
+    return;
+  }
+  if (f.bridge) {
+    // A bridge across the river: planks along the span,
+    // rails on the sides, posts at the ends. A drawbridge
+    // adds two stone towers, and its span raises for ships.
+    const b = f.bridge;
+    const ang = Math.atan2(b.dy, b.dx);
+    const half = 1.15 * s;
+    gameCtx.save();
+    gameCtx.translate(f.baseX, f.baseY);
+    gameCtx.rotate(ang);
+    // Deck planks.
+    gameCtx.fillStyle = '#6b4a2b';
+    gameCtx.fillRect(-half, -0.26 * s, half * 2, 0.52 * s);
+    gameCtx.fillStyle = '#8a6a44';
+    for (let i = -4; i <= 4; i++) {
+      gameCtx.fillRect(i * half / 4 - 1 * zoom, -0.26 * s, 2 * zoom, 0.52 * s);
+    }
+    // Rails.
+    gameCtx.fillStyle = '#3a2a18';
+    gameCtx.fillRect(-half, -0.32 * s, half * 2, 2 * zoom);
+    gameCtx.fillRect(-half, 0.32 * s - 2 * zoom, half * 2, 2 * zoom);
+    if (b.kind === 'drawbridge') {
+      // Stone towers at the banks.
+      gameCtx.fillStyle = '#8d8d94';
+      gameCtx.fillRect(-half - 0.14 * s, -0.42 * s, 0.28 * s, 0.84 * s);
+      gameCtx.fillRect(half - 0.14 * s, -0.42 * s, 0.28 * s, 0.84 * s);
+      gameCtx.fillStyle = '#6e6e75';
+      gameCtx.fillRect(-half - 0.14 * s, -0.42 * s, 0.28 * s, 0.14 * s);
+      gameCtx.fillRect(half - 0.14 * s, -0.42 * s, 0.28 * s, 0.14 * s);
+      if (b.span > 0) {
+        // Raised span: the deck lifts from the near tower,
+        // so a ship can pass under it.
+        gameCtx.save();
+        gameCtx.translate(-half, 0);
+        gameCtx.rotate(-1.1);
+        gameCtx.fillStyle = '#6b4a2b';
+        gameCtx.fillRect(0, -0.13 * s, half * 1.6, 0.26 * s);
+        gameCtx.restore();
+      }
+    }
+    gameCtx.restore();
+    return;
+  }
+  if (f.pier) {
+    // A pier: planks reaching into the water, posts at
+    // intervals, a mooring post at the end.
+    const p = f.pier;
+    const ang = Math.atan2(p.dy, p.dx);
+    const len = p.len * s;
+    gameCtx.save();
+    gameCtx.translate(f.baseX, f.baseY);
+    gameCtx.rotate(ang);
+    gameCtx.fillStyle = '#6b4a2b';
+    gameCtx.fillRect(-0.2 * s, -0.22 * s, len + 0.4 * s, 0.44 * s);
+    gameCtx.fillStyle = '#8a6a44';
+    for (let i = 0; i <= p.len * 2; i++) {
+      gameCtx.fillRect(-0.2 * s + (i * len) / (p.len * 2), -0.22 * s, 2 * zoom, 0.44 * s);
+    }
+    gameCtx.fillStyle = '#3a2a18';
+    for (let i = 1; i <= p.len; i++) {
+      gameCtx.fillRect(-0.2 * s + i * s - 1 * zoom, -0.3 * s, 2 * zoom, 0.16 * s);
+      gameCtx.fillRect(-0.2 * s + i * s - 1 * zoom, 0.14 * s, 2 * zoom, 0.16 * s);
+    }
+    gameCtx.fillRect(len + 0.1 * s, -0.3 * s, 2 * zoom, 0.6 * s);
+    gameCtx.restore();
+    return;
+  }
+  if (f.wall) {
+    // A palisade tile: upright log posts with pointed
+    // tops, lashed together. A corner tile is a stone
+    // tower instead — the castle's watchtowers.
+    if (f.wall.tower) {
+      gameCtx.fillStyle = '#8d8d94';
+      gameCtx.fillRect(f.baseX - 0.34 * s, f.baseY - 1.05 * s, 0.68 * s, 1.05 * s);
+      gameCtx.fillStyle = '#6e6e75';
+      gameCtx.fillRect(f.baseX - 0.34 * s, f.baseY - 1.05 * s, 0.68 * s, 0.14 * s);
+      gameCtx.fillStyle = '#5a5a61';
+      gameCtx.fillRect(f.baseX - 0.1 * s, f.baseY - 0.7 * s, 0.2 * s, 0.28 * s);
+    } else {
+      gameCtx.fillStyle = '#6b4a2b';
+      for (let i = -1; i <= 1; i++) {
+        const px = f.baseX + i * 0.26 * s;
+        gameCtx.fillRect(px - 0.1 * s, f.baseY - 0.72 * s, 0.2 * s, 0.72 * s);
+        gameCtx.beginPath();
+        gameCtx.moveTo(px - 0.1 * s, f.baseY - 0.72 * s);
+        gameCtx.lineTo(px, f.baseY - 0.88 * s);
+        gameCtx.lineTo(px + 0.1 * s, f.baseY - 0.72 * s);
+        gameCtx.closePath();
+        gameCtx.fill();
+      }
+      gameCtx.fillStyle = '#3a2a18';
+      gameCtx.fillRect(f.baseX - 0.42 * s, f.baseY - 0.42 * s, 0.84 * s, 2 * zoom);
+    }
+    return;
+  }
+  if (f.gate) {
+    // A gate: two heavy posts and a lintel beam across
+    // the top — the only way through the palisade.
+    gameCtx.fillStyle = '#4a3220';
+    gameCtx.fillRect(f.baseX - 0.42 * s, f.baseY - 0.95 * s, 0.16 * s, 0.95 * s);
+    gameCtx.fillRect(f.baseX + 0.26 * s, f.baseY - 0.95 * s, 0.16 * s, 0.95 * s);
+    gameCtx.fillStyle = '#6b4a2b';
+    gameCtx.fillRect(f.baseX - 0.48 * s, f.baseY - 1.02 * s, 0.96 * s, 0.14 * s);
+    return;
+  }
+  if (f.castle) {
+    // A castle keep: a stone tower with crenellations
+    // and a pennant when built; a scaffolded stump
+    // while the residents are still raising it.
+    const h = f.castle.built ? 1.9 : 0.8;
+    gameCtx.fillStyle = '#8d8d94';
+    gameCtx.fillRect(f.baseX - 0.4 * s, f.baseY - h * s, 0.8 * s, h * s);
+    gameCtx.fillStyle = '#6e6e75';
+    gameCtx.fillRect(f.baseX - 0.4 * s, f.baseY - h * s, 0.8 * s, 0.12 * s);
+    if (f.castle.built) {
+      gameCtx.fillStyle = '#8d8d94';
+      for (let i = 0; i < 3; i++) {
+        gameCtx.fillRect(f.baseX - 0.4 * s + i * 0.28 * s, f.baseY - (h + 0.16) * s, 0.16 * s, 0.16 * s);
+      }
+      gameCtx.fillStyle = '#3a2a18';
+      gameCtx.fillRect(f.baseX + 0.32 * s, f.baseY - 0.7 * s, 0.14 * s, 0.3 * s);
+      gameCtx.fillStyle = '#5a5a61';
+      gameCtx.fillRect(f.baseX - 0.08 * s, f.baseY - 1.35 * s, 0.16 * s, 0.24 * s);
+      // Pennant.
+      gameCtx.fillStyle = '#a33327';
+      gameCtx.beginPath();
+      gameCtx.moveTo(f.baseX, f.baseY - (h + 0.42) * s);
+      gameCtx.lineTo(f.baseX + 0.42 * s, f.baseY - (h + 0.3) * s);
+      gameCtx.lineTo(f.baseX, f.baseY - (h + 0.18) * s);
+      gameCtx.closePath();
+      gameCtx.fill();
+      gameCtx.fillStyle = '#3a2a18';
+      gameCtx.fillRect(f.baseX - 1 * zoom, f.baseY - (h + 0.42) * s, 2 * zoom, 0.42 * s);
+    } else {
+      // Scaffold: timber poles and a crossbeam.
+      gameCtx.fillStyle = '#8a6a44';
+      gameCtx.fillRect(f.baseX - 0.5 * s, f.baseY - 1.15 * s, 2 * zoom, 1.15 * s);
+      gameCtx.fillRect(f.baseX + 0.5 * s - 2 * zoom, f.baseY - 1.15 * s, 2 * zoom, 1.15 * s);
+      gameCtx.fillRect(f.baseX - 0.5 * s, f.baseY - 1.15 * s, 1.0 * s, 2 * zoom);
+    }
+    return;
+  }
+  if (f.beachedBoat) {
+    // The founding boat, beached: the ship sprite,
+    // tilted on the sand as the founders left it.
+    const sp = sprites.ship;
+    gameCtx.save();
+    gameCtx.translate(f.baseX, f.baseY - 0.3 * s);
+    gameCtx.rotate(f.beachedBoat.dirX < 0 ? -0.35 : 0.35);
+    gameCtx.drawImage(sp.c, -sp.ax * zoom, -sp.ay * zoom, sp.w * zoom, sp.h * zoom);
+    gameCtx.restore();
+    return;
+  }
+  if (f.windmill) {
+    // A windmill: tapered stone tower, thatched cap, four
+    // sails turning with the wind.
+    const hubX = f.baseX;
+    const hubY = f.baseY - 1.5 * s;
+    // Tower.
+    gameCtx.fillStyle = '#8d8d94';
+    gameCtx.beginPath();
+    gameCtx.moveTo(f.baseX - 0.34 * s, f.baseY);
+    gameCtx.lineTo(f.baseX - 0.2 * s, f.baseY - 1.35 * s);
+    gameCtx.lineTo(f.baseX + 0.2 * s, f.baseY - 1.35 * s);
+    gameCtx.lineTo(f.baseX + 0.34 * s, f.baseY);
+    gameCtx.closePath();
+    gameCtx.fill();
+    gameCtx.fillStyle = 'rgba(0, 0, 0, 0.18)';
+    gameCtx.beginPath();
+    gameCtx.moveTo(f.baseX + 0.1 * s, f.baseY - 1.35 * s);
+    gameCtx.lineTo(f.baseX + 0.2 * s, f.baseY - 1.35 * s);
+    gameCtx.lineTo(f.baseX + 0.34 * s, f.baseY);
+    gameCtx.lineTo(f.baseX + 0.1 * s, f.baseY);
+    gameCtx.closePath();
+    gameCtx.fill();
+    // Thatched cap.
+    gameCtx.fillStyle = '#a8823a';
+    gameCtx.beginPath();
+    gameCtx.moveTo(f.baseX - 0.26 * s, f.baseY - 1.35 * s);
+    gameCtx.lineTo(f.baseX, f.baseY - 1.62 * s);
+    gameCtx.lineTo(f.baseX + 0.26 * s, f.baseY - 1.35 * s);
+    gameCtx.closePath();
+    gameCtx.fill();
+    // Sails: four blades, turning slowly with the wind.
+    const sailAng = animTime * 0.55 + f.baseX * 0.01;
+    for (let i = 0; i < 4; i++) {
+      const a = sailAng + (i * Math.PI) / 2;
+      const ex = hubX + Math.cos(a) * 0.95 * s;
+      const ey = hubY + Math.sin(a) * 0.95 * s;
+      gameCtx.strokeStyle = '#3a2a18';
+      gameCtx.lineWidth = Math.max(1, 2 * zoom);
+      gameCtx.beginPath();
+      gameCtx.moveTo(hubX, hubY);
+      gameCtx.lineTo(ex, ey);
+      gameCtx.stroke();
+      // Sail cloth: a pale blade beside the spar.
+      const px2 = Math.cos(a + Math.PI / 2);
+      const py2 = Math.sin(a + Math.PI / 2);
+      gameCtx.fillStyle = '#e8dcc0';
+      gameCtx.beginPath();
+      gameCtx.moveTo(hubX + px2 * 0.08 * s, hubY + py2 * 0.08 * s);
+      gameCtx.lineTo(ex + px2 * 0.08 * s, ey + py2 * 0.08 * s);
+      gameCtx.lineTo(ex - px2 * 0.08 * s, ey - py2 * 0.08 * s);
+      gameCtx.lineTo(hubX - px2 * 0.08 * s, hubY - py2 * 0.08 * s);
+      gameCtx.closePath();
+      gameCtx.fill();
+    }
+    gameCtx.fillStyle = '#3a2a18';
+    gameCtx.beginPath();
+    gameCtx.arc(hubX, hubY, Math.max(2, 3 * zoom), 0, Math.PI * 2);
+    gameCtx.fill();
+    return;
+  }
+  if (f.stall) {
+    const sp = sprites.stall[f.stall.awning === 'blue' ? 1 : 0];
+    gameCtx.drawImage(sp.c, f.baseX - sp.ax * zoom, f.baseY - sp.ay * zoom, sp.w * zoom, sp.h * zoom);
+    return;
+  }
+  if (f.torch) {
+    // A torch post: dark post, flickering flame.
+    const fl = 1 + 0.18 * Math.sin(animTime * 7 + f.baseX * 0.7);
+    gameCtx.fillStyle = '#3a2a18';
+    gameCtx.fillRect(f.baseX - 1 * zoom, f.baseY - 0.55 * s, 2 * zoom, 0.55 * s);
+    gameCtx.fillStyle = '#ff8c1a';
+    gameCtx.beginPath();
+    gameCtx.ellipse(f.baseX, f.baseY - 0.62 * s, 3.5 * zoom * fl, 6 * zoom * fl, 0, 0, Math.PI * 2);
+    gameCtx.fill();
+    gameCtx.fillStyle = '#ffd97a';
+    gameCtx.beginPath();
+    gameCtx.ellipse(f.baseX, f.baseY - 0.6 * s, 1.8 * zoom * fl, 3 * zoom * fl, 0, 0, Math.PI * 2);
+    gameCtx.fill();
+    return;
+  }
+  if (f.person) drawPersonFigure(f.baseX, f.baseY, f.person, zoom);
+  if (f.fire) drawFireFigure(f.baseX, f.baseY, f.fire, zoom);
+  if (f.furnace) drawFurnaceFigure(f.baseX, f.baseY, f.furnace, zoom);
+}
+
+function drawGroundPass(
+  plants: DrawPlant[], figures: DrawFigure[],
+  fruitDots: Array<{ x: number; y: number; color: string }>,
+  base: (tx: number, ty: number) => { x: number; y: number },
+  s: number, zoom: number, x0: number, y0: number, x1: number, y1: number,
+): void {
+  // Shadows first (they lie on the ground), then sprites
+  // nearest-last so nearer plants overlap farther ones.
+  const sh = shadowAt(minutesOfDay);
+  if (sh.strength > 0.01) {
+    gameCtx.fillStyle = `rgba(8, 18, 8, ${sh.strength.toFixed(3)})`;
+    for (const p of plants) {
+      if (p.shadowRx <= 0) continue;
+      gameCtx.beginPath();
+      gameCtx.ellipse(p.baseX + sh.dx * zoom, p.baseY + 4 * zoom + sh.dy * zoom, p.shadowRx * zoom, 6 * zoom, 0, 0, Math.PI * 2);
+      gameCtx.fill();
+    }
+    for (const f of figures) {
+      if (f.shadowRx <= 0) continue;
+      gameCtx.beginPath();
+      gameCtx.ellipse(f.baseX + sh.dx * zoom, f.baseY + 4 * zoom + sh.dy * zoom, f.shadowRx * zoom, 5 * zoom, 0, 0, Math.PI * 2);
+      gameCtx.fill();
+    }
+  }
+  plants.sort((a, b) => a.baseY - b.baseY);
+  figures.sort((a, b) => a.baseY - b.baseY);
+  // Wind: the live plants bend — canopies sway and trunks flex
+  // in the shared wind direction, each plant out of step with
+  // its neighbours by its tile phase. The shear pivots at the
+  // base (translate first), so the trunk flexes and the canopy
+  // moves most: a bend, not a rigid rotation. The baked ground
+  // canvases never move — only this live pass sways, so the
+  // cost is a few dozen transforms a frame.
+  const wind = windNow();
+  // Huts and people draw in the same y-sorted pass as the
+  // plants, merged by baseY.
+  let fi = 0;
+  for (const p of plants) {
+    while (fi < figures.length && figures[fi].baseY <= p.baseY) drawGroundFigure(figures[fi++], s, zoom);
+    const w = p.sprite.w * p.scale * zoom;
+    const h = p.sprite.h * p.scale * zoom;
+    const sway = swayAt(world.seed, p.tx, p.ty, animTime, wind, p.kind, p.stage);
+    if (sway.dx === 0 && sway.dy === 0 && sway.lean === 0) {
+      if (p.kind === 'crop') {
+        // Crop rows (Valdrin V1): three tufts across the tile,
+        // so a field reads as planted rows growing through
+        // the season — not one centred clump.
+        for (const off of [-0.28, 0, 0.28]) {
+          gameCtx.drawImage(p.sprite.c, p.baseX + off * s - p.sprite.ax * p.scale * zoom * 0.8, p.baseY - p.sprite.ay * p.scale * zoom * 0.8, w * 0.8, h * 0.8);
+        }
+      } else {
+        gameCtx.drawImage(p.sprite.c, p.baseX - p.sprite.ax * p.scale * zoom, p.baseY - p.sprite.ay * p.scale * zoom, w, h);
+      }
+      continue;
+    }
+    gameCtx.save();
+    gameCtx.translate(p.baseX, p.baseY);
+    // Shear (lean, 1): a point (x, y) -> (x + lean*y, y); the
+    // sprite hangs above the base (y < 0), so a negative lean
+    // shifts the canopy +x — swayAt signs lean for that.
+    gameCtx.transform(1, 0, sway.lean, 1, sway.dx * zoom, sway.dy * zoom);
+    if (p.kind === 'crop') {
+      for (const off of [-0.28, 0, 0.28]) {
+        gameCtx.drawImage(p.sprite.c, off * s - p.sprite.ax * p.scale * zoom * 0.8, -p.sprite.ay * p.scale * zoom * 0.8, w * 0.8, h * 0.8);
+      }
+    } else {
+      gameCtx.drawImage(p.sprite.c, -p.sprite.ax * p.scale * zoom, -p.sprite.ay * p.scale * zoom, w, h);
+    }
+    gameCtx.restore();
+  }
+  while (fi < figures.length) drawGroundFigure(figures[fi++], s, zoom);
+
+  // Valdrin V3: a raid in progress is visible on the
+  // ground — a red war banner over the settlement under
+  // attack, until the battle is fought.
+  {
+    const sites = people.siteList();
+    for (const raid of kingdom.raidsNow()) {
+      const site = sites[raid.site];
+      if (!site || site.x < x0 || site.x > x1 || site.y < y0 || site.y > y1) continue;
+      const bp = base(site.x, site.y);
+      const bx = bp.x;
+      const by = bp.y - 2.2 * s;
+      const r = Math.max(4, 7 * zoom);
+      gameCtx.fillStyle = '#c81e1e';
+      gameCtx.beginPath();
+      gameCtx.arc(bx, by, r, 0, Math.PI * 2);
+      gameCtx.fill();
+      gameCtx.fillStyle = '#ffffff';
+      gameCtx.font = `bold ${Math.max(8, 11 * zoom)}px sans-serif`;
+      gameCtx.textAlign = 'center';
+      gameCtx.textBaseline = 'middle';
+      gameCtx.fillText('!', bx, by + 0.5);
+    }
+  }
+
+  // Individual wildlife is rendered as small, readable pixel creatures.
+  // It shares world coordinates with plants and people and is hidden on the planet overview.
+  if (wildlifeVisible && zoom >= PLANET_ZOOM) {
+    for (const a of wildlife.list()) {
+      if (a.x < x0 || a.x > x1 || a.y < y0 || a.y > y1) continue;
+      const info = ANIMAL_SPECIES[a.species];
+      const ap = base(a.x, a.y);
+      const ax = ap.x;
+      const ay = ap.y - 0.28 * s;
+      // Young animals render smaller and grow to adult size
+      // (Breeding: animalScale); a pregnant female is
+      // visibly rounder.
+      const growScale = animalScale(a.age, info.maturity);
+      const pregScale = a.pregnant ? 1.18 : 1;
+      const r = Math.max(1.1, info.size * 4.2 * zoom * growScale * pregScale);
+      gameCtx.save();
+      gameCtx.translate(ax, ay);
+      gameCtx.fillStyle = info.color;
+      if (a.species === 'fish') {
+        gameCtx.beginPath(); gameCtx.ellipse(0, 0, r * 1.45, r * 0.65, 0, 0, Math.PI * 2); gameCtx.fill();
+        gameCtx.beginPath(); gameCtx.moveTo(-r, 0); gameCtx.lineTo(-r * 1.8, -r * 0.8); gameCtx.lineTo(-r * 1.8, r * 0.8); gameCtx.closePath(); gameCtx.fill();
+      } else if (a.species === 'bird') {
+        gameCtx.beginPath(); gameCtx.ellipse(0, 0, r, r * 0.58, 0, 0, Math.PI * 2); gameCtx.fill();
+        gameCtx.beginPath(); gameCtx.moveTo(r * 0.5, -r * 0.1); gameCtx.lineTo(r * 1.6, -r * 0.5); gameCtx.lineTo(r * 1.1, r * 0.35); gameCtx.closePath(); gameCtx.fill();
+      } else if (a.species === 'insect') {
+        gameCtx.fillRect(-r, -r * 0.5, r * 2, r);
+        gameCtx.strokeStyle = '#403b22'; gameCtx.lineWidth = Math.max(0.6, zoom * 0.7);
+        gameCtx.beginPath(); gameCtx.moveTo(-r * 0.4, 0); gameCtx.lineTo(-r, r); gameCtx.moveTo(r * 0.4, 0); gameCtx.lineTo(r, r); gameCtx.stroke();
+      } else {
+        gameCtx.beginPath(); gameCtx.ellipse(0, 0, r * 1.35, r * 0.75, 0, 0, Math.PI * 2); gameCtx.fill();
+        gameCtx.beginPath(); gameCtx.arc(r * 0.95, -r * 0.22, r * 0.52, 0, Math.PI * 2); gameCtx.fill();
+        gameCtx.strokeStyle = '#35291f'; gameCtx.lineWidth = Math.max(0.7, zoom * 0.8);
+        gameCtx.beginPath(); gameCtx.moveTo(-r * 0.6, r * 0.3); gameCtx.lineTo(-r * 0.8, r); gameCtx.moveTo(r * 0.25, r * 0.3); gameCtx.lineTo(r * 0.35, r); gameCtx.stroke();
+      }
+      gameCtx.restore();
+    }
+  }
+
+  // Fruit on fruiting trees, drawn over the canopies.
+  for (const d of fruitDots) {
+    gameCtx.fillStyle = d.color;
+    gameCtx.fillRect(d.x - 2 * zoom, d.y - 1 * zoom, 3 * zoom, 3 * zoom);
+    gameCtx.fillRect(d.x + 2 * zoom, d.y + 2 * zoom, 3 * zoom, 3 * zoom);
+    gameCtx.fillRect(d.x - 4 * zoom, d.y + 3 * zoom, 2 * zoom, 2 * zoom);
+  }
+
+  // Bunting (Valdrin V1): strings of little flags between
+  // neighbouring houses at a settlement, sagging between
+  // the roofs — a town celebrating, or just a market day.
+  // One string per pair, drawn from the lower hut id.
+  if (people.enabled) {
+    const FLAG_COLS = ['#a83c2a', '#3a5a7a', '#d8b25e', '#5d8a4a'];
+    const nearHuts = people.hutsList().filter((h) => h.x >= x0 && h.x <= x1 && h.y >= y0 && h.y <= y1);
+    for (const h of nearHuts) {
+      let best: { x: number; y: number; id: number } | null = null;
+      let bestD = Infinity;
+      for (const o of nearHuts) {
+        if (o.id === h.id) continue;
+        const d = Math.hypot(o.x - h.x, o.y - h.y);
+        if (d < bestD && d <= 8 && d >= 2) {
+          best = o;
+          bestD = d;
+        }
+      }
+      if (!best || best.id < h.id) continue;
+      const hp = base(h.x, h.y);
+      const ax = hp.x;
+      const ay = hp.y - 1.05 * s;
+      const bp2 = base(best.x, best.y);
+      const bx = bp2.x;
+      const by = bp2.y - 1.05 * s;
+      const sag = 0.3 * s;
+      gameCtx.strokeStyle = 'rgba(40, 30, 20, 0.7)';
+      gameCtx.lineWidth = Math.max(1, zoom);
+      gameCtx.beginPath();
+      gameCtx.moveTo(ax, ay);
+      gameCtx.quadraticCurveTo((ax + bx) / 2, (ay + by) / 2 + sag, bx, by);
+      gameCtx.stroke();
+      for (let i = 0; i < 5; i++) {
+        const t = 0.15 + i * 0.175;
+        const qx = (1 - t) * (1 - t) * ax + 2 * (1 - t) * t * ((ax + bx) / 2) + t * t * bx;
+        const qy = (1 - t) * (1 - t) * ay + 2 * (1 - t) * t * ((ay + by) / 2 + sag) + t * t * by;
+        gameCtx.fillStyle = FLAG_COLS[(h.id + i) % FLAG_COLS.length];
+        gameCtx.beginPath();
+        gameCtx.moveTo(qx - 2.5 * zoom, qy);
+        gameCtx.lineTo(qx + 2.5 * zoom, qy);
+        gameCtx.lineTo(qx, qy + 5 * zoom);
+        gameCtx.closePath();
+        gameCtx.fill();
+      }
+    }
+  }
+}
+
+// — Hexagonal isometric view (src/hex.ts). A VIEW over the
+// same square world: the sim never sees a hex. —
+
+const hexBtn = document.getElementById('hex-btn') as HTMLButtonElement | null;
+const hexPanel = document.getElementById('hex-panel') as HTMLElement | null;
+const hexCompass = document.getElementById('hex-compass') as HTMLDivElement | null;
+const hexRotEl = document.getElementById('hex-rot') as HTMLSpanElement | null;
+const hexLayerEl = document.getElementById('hex-layer') as HTMLSpanElement | null;
+const hexTourEl = document.getElementById('hex-tour-label') as HTMLSpanElement | null;
+const hexGridBtn = document.getElementById('hex-grid-btn') as HTMLButtonElement | null;
+const hexRoutesBtn = document.getElementById('hex-routes-btn') as HTMLButtonElement | null;
+
+/** The tile bounds the hex view covers (inverse-project the
+ * four screen corners, plus a margin) — shared by the ground
+ * renderer and the probe. */
+function hexVisibleBounds(): { x0: number; y0: number; x1: number; y1: number } {
+  const v = hexView();
+  const c00 = hexScreenToTile(0, 0, v);
+  const c10 = hexScreenToTile(viewW, 0, v);
+  const c01 = hexScreenToTile(0, viewH, v);
+  const c11 = hexScreenToTile(viewW, viewH, v);
+  const M = 3;
+  return {
+    x0: Math.min(c00.x, c10.x, c01.x, c11.x) - M,
+    x1: Math.max(c00.x, c10.x, c01.x, c11.x) + M,
+    y0: Math.min(c00.y, c10.y, c01.y, c11.y) - M,
+    y1: Math.max(c00.y, c10.y, c01.y, c11.y) + M,
+  };
+}
+
+function hexView(): HexView {
+  return { cam: { x: camera.x, y: camera.y }, zoom, rotRad: (hexRotDeg * Math.PI) / 180, viewW, viewH };
+}
+
+function hexColorDeps() {
+  return {
+    seed: world.seed,
+    tSec: animTime,
+    terrainRgb: (tx: number, ty: number): [number, number, number] => flatRgb(world.tileAt(tx, ty), tx, ty),
+    riverAt: (tx: number, ty: number): boolean => world.riverAt(tx, ty),
+  };
+}
+
+function updateHexPanel(): void {
+  if (hexBtn) hexBtn.textContent = hexMode ? '⬡ Hex ✓' : '⬡ Hex';
+  if (hexPanel) hexPanel.hidden = !hexMode;
+  if (hexCompass) hexCompass.style.display = hexMode ? 'flex' : 'none';
+  if (hexRotEl) hexRotEl.textContent = `${Math.round(((hexRotTarget % 360) + 360) % 360)}°`;
+  if (hexLayerEl) hexLayerEl.textContent = HEX_LAYER_LABEL[hexLayer];
+  if (hexTourEl) hexTourEl.textContent = tour?.active ? `Tour: ${lastTour.stop ?? ''} ✕` : '▶ Tour';
+  if (hexGridBtn) hexGridBtn.textContent = hexGrid ? '▦ Grid ✓' : '▦ Grid ✕';
+  if (hexRoutesBtn) hexRoutesBtn.textContent = hexRoutes ? '🛤️ Routes ✓' : '🛤️ Routes ✕';
+}
+
+// Hex panel wiring.
+hexBtn?.addEventListener('click', () => setHexMode(!hexMode));
+document.getElementById('hex-rotate-left')?.addEventListener('click', () => rotateHex(-1));
+document.getElementById('hex-rotate-right')?.addEventListener('click', () => rotateHex(1));
+hexGridBtn?.addEventListener('click', () => { hexGrid = !hexGrid; updateHexPanel(); });
+document.getElementById('hex-layer-btn')?.addEventListener('click', () => {
+  const i = HEX_LAYERS.indexOf(hexLayer);
+  setHexLayer(HEX_LAYERS[(i + 1) % HEX_LAYERS.length]);
+});
+hexRoutesBtn?.addEventListener('click', () => { hexRoutes = !hexRoutes; updateHexPanel(); });
+document.getElementById('hex-tour-btn')?.addEventListener('click', () => {
+  if (tour?.active) tourStop();
+  else tourStart();
+});
+
+function setHexMode(on: boolean): void {
+  hexMode = on;
+  if (on && zoom < FAR_ZOOM) setZoom(FAR_ZOOM);
+  updateHexPanel();
+}
+
+function rotateHex(dir: 1 | -1): void {
+  hexRotTarget = ((((hexRotTarget + dir * 90) % 360) + 360) % 360);
+  updateHexPanel();
+}
+
+function setHexLayer(layer: HexLayer): void {
+  hexLayer = layer;
+  updateHexPanel();
+}
+
+/** Discoverable landmarks on the hex globe: OUR world's named
+ * places, settlements and volcanoes — never real-world names. */
+function hexLandmarks(): Array<{ name: string; x: number; y: number; kind: string; glyph: string }> {
+  const out: Array<{ name: string; x: number; y: number; kind: string; glyph: string }> = [];
+  for (const s of people.siteList()) {
+    if (s.name) out.push({ name: s.name, x: s.x, y: s.y, kind: 'settlement', glyph: '🏡' });
+  }
+  for (const v of world.volcanoes()) {
+    out.push({ name: 'Volcano', x: v.x, y: v.y, kind: 'volcano', glyph: '🌋' });
+  }
+  for (const p of names.snapshot()) {
+    if (p.kind !== 'chunk' || p.known.length < 2) continue;
+    const m = /^chunk:(-?\d+):(-?\d+)$/.exec(p.key);
+    if (!m) continue;
+    out.push({
+      name: p.name,
+      x: Number(m[1]) * CHUNK_TILES + CHUNK_TILES / 2,
+      y: Number(m[2]) * CHUNK_TILES + CHUNK_TILES / 2,
+      kind: 'place',
+      glyph: '⭐',
+    });
+  }
+  return out;
+}
+
+function hexTourStops(): Array<{ name: string; x: number; y: number; kind: string }> {
+  return hexLandmarks().slice(0, 12).map((l) => ({ name: l.name, x: l.x, y: l.y, kind: l.kind }));
+}
+
+function tourStart(): boolean {
+  const stops = hexTourStops();
+  if (stops.length === 0) {
+    showEventToast('No named places yet — the Tour starts once people name the land');
+    return false;
+  }
+  if (zoom >= PLANET_ZOOM) setZoom(0.06);
+  tour = { active: true, stops, index: 0, t: 0, from: { x: camera.x, y: camera.y }, to: { x: stops[0].x, y: stops[0].y }, dwell: 0 };
+  lastTour = { active: true, stop: stops[0].name, index: 0, stops: stops.length };
+  showEventToast(`Tour: ${stops[0].name}`);
+  updateHexPanel();
+  return true;
+}
+
+function tourStop(): void {
+  tour = null;
+  lastTour.active = false;
+  updateHexPanel();
+}
+
+/** One Tour leg: 4 seconds of eased flight, then 2.5s dwelling
+ * on the stop while its name shows. Loops until stopped. */
+function tourAdvance(dt: number): void {
+  if (!tour || !tour.active) return;
+  if (tour.dwell > 0) {
+    tour.dwell -= dt;
+    if (tour.dwell > 0) return;
+    tour.from = { x: tour.to.x, y: tour.to.y };
+    tour.index = (tour.index + 1) % tour.stops.length;
+    tour.to = { x: tour.stops[tour.index].x, y: tour.stops[tour.index].y };
+    tour.t = 0;
+    return;
+  }
+  tour.t += dt / 4;
+  const k = Math.min(1, tour.t);
+  const e = k * k * (3 - 2 * k);
+  camera.x = tour.from.x + (tour.to.x - tour.from.x) * e;
+  camera.y = tour.from.y + (tour.to.y - tour.from.y) * e;
+  if (tour.t >= 1) {
+    camera = { x: tour.to.x, y: tour.to.y };
+    lastTour.stop = tour.stops[tour.index].name;
+    lastTour.index = tour.index;
+    showEventToast(`Tour: ${tour.stops[tour.index].name}`);
+    tour.dwell = 2.5;
+  }
+}
+
+function hexFill(tx: number, ty: number, v: HexView, liftPx: number, fill: string): void {
+  const corners = hexCorners(tx, ty, v, liftPx);
+  gameCtx.fillStyle = fill;
+  gameCtx.beginPath();
+  gameCtx.moveTo(corners[0].x, corners[0].y);
+  for (let k = 1; k < 6; k++) gameCtx.lineTo(corners[k].x, corners[k].y);
+  gameCtx.closePath();
+  gameCtx.fill();
+}
+
+/** The hexagonal isometric ground view: one extruded hex per
+ * tile (diorama columns, mountains raised, ocean sunk), the
+ * same plants/people/huts as the square view through the
+ * shared collection + y-sorted pass, then the same light. */
+function drawHexGround(): void {
+  const s = TILE * zoom;
+  const v = hexView();
+  const size = hexSize(zoom);
+  const { x0, y0, x1, y1 } = hexVisibleBounds();
+  // Earthquake shake, applied as one canvas translation so
+  // the whole diorama trembles together.
+  const shake = disasters.shakeAmp(day, minutesOfDay);
+  const shx = shake > 0 ? (hash2(frameCount, 1, world.seed ^ 0x5a9) - 0.5) * 6 * shake * zoom : 0;
+  const shy = shake > 0 ? (hash2(frameCount, 2, world.seed ^ 0x5a9) - 0.5) * 6 * shake * zoom : 0;
+  gameCtx.save();
+  gameCtx.translate(shx, shy);
+  gameCtx.imageSmoothingEnabled = false;
+  const deps = hexColorDeps();
+  const detailed = zoom >= 0.5;
+  const cells: Array<{ tx: number; ty: number; cx: number; cy: number; depth: number; h: number; fill: string; arrow?: number }> = [];
+  for (let ty = y0; ty <= y1; ty++) {
+    for (let tx = x0; tx <= x1; tx++) {
+      const c = hexTileToScreen(tx, ty, v);
+      const elev = elevationAt(tx, ty, world.seed);
+      const col = hexLayerColor(hexLayer, tx, ty, deps);
+      cells.push({ tx, ty, cx: c.x, cy: c.y, depth: c.depth, h: hexColumnHeight(elev) * zoom, fill: col.fill, arrow: col.arrow });
+    }
+  }
+  cells.sort((a, b) => a.depth - b.depth);
+  lastHexGround = { hexes: cells.length, tiles: (x1 - x0 + 1) * (y1 - y0 + 1), rotation: Math.round(hexRotDeg), layer: hexLayer };
+  for (const cell of cells) {
+    const top = hexCorners(cell.tx, cell.ty, v, cell.h);
+    // Side faces: only the edges on the viewer side of the
+    // hex (midpoint below the centre in screen space), shaded
+    // darker the more they face down-screen. Water has no
+    // sides — it sits sunk, flat.
+    if (detailed && cell.h > 0) {
+      const base = hexCorners(cell.tx, cell.ty, v, 0);
+      for (let k = 0; k < 6; k++) {
+        const k2 = (k + 1) % 6;
+        const midX = (top[k].x + top[k2].x) / 2;
+        const midY = (top[k].y + top[k2].y) / 2;
+        if (midY <= cell.cy) continue;
+        const ex = top[k2].x - top[k].x;
+        const ey = top[k2].y - top[k].y;
+        let nx = ey;
+        let ny = -ex;
+        if (nx * (midX - cell.cx) + ny * (midY - cell.cy) < 0) { nx = -nx; ny = -ny; }
+        const nl = Math.hypot(nx, ny) || 1;
+        const shade = ny / nl > 0.3 ? 0.32 : 0.16;
+        gameCtx.fillStyle = cell.fill;
+        gameCtx.beginPath();
+        gameCtx.moveTo(top[k].x, top[k].y);
+        gameCtx.lineTo(top[k2].x, top[k2].y);
+        gameCtx.lineTo(base[k2].x, base[k2].y);
+        gameCtx.lineTo(base[k].x, base[k].y);
+        gameCtx.closePath();
+        gameCtx.fill();
+        gameCtx.fillStyle = `rgba(0, 0, 0, ${shade})`;
+        gameCtx.fill();
+      }
+    }
+    gameCtx.fillStyle = cell.fill;
+    gameCtx.beginPath();
+    gameCtx.moveTo(top[0].x, top[0].y);
+    for (let k = 1; k < 6; k++) gameCtx.lineTo(top[k].x, top[k].y);
+    gameCtx.closePath();
+    gameCtx.fill();
+    if (hexGrid && detailed) {
+      gameCtx.strokeStyle = 'rgba(15, 25, 15, 0.22)';
+      gameCtx.lineWidth = 1;
+      gameCtx.stroke();
+    }
+    if (hexLayer === 'wind' && cell.arrow !== undefined && detailed) {
+      const ax = Math.cos(cell.arrow) * size * 0.35;
+      const ay = Math.sin(cell.arrow) * size * 0.35 * HEX_SQUASH;
+      gameCtx.strokeStyle = 'rgba(255, 255, 255, 0.75)';
+      gameCtx.lineWidth = Math.max(1, 1.5 * zoom);
+      gameCtx.beginPath();
+      gameCtx.moveTo(cell.cx - ax, cell.cy - ay);
+      gameCtx.lineTo(cell.cx + ax, cell.cy + ay);
+      gameCtx.stroke();
+      gameCtx.fillStyle = 'rgba(255, 255, 255, 0.75)';
+      gameCtx.beginPath();
+      gameCtx.arc(cell.cx + ax, cell.cy + ay, Math.max(1.5, 2 * zoom), 0, Math.PI * 2);
+      gameCtx.fill();
+    }
+  }
+  // Ground overlays as hex fills: trails, scars, fields, bones.
+  const liftAt = (tx: number, ty: number): number => hexColumnHeight(elevationAt(tx, ty, world.seed)) * zoom;
+  for (const tr of people.trailsIn(x0, y0, x1, y1)) {
+    const a = 0.25 + tr.wear * 0.45;
+    hexFill(tr.x, tr.y, v, liftAt(tr.x, tr.y), `rgba(138, 106, 68, ${a.toFixed(3)})`);
+    if (people.isRoad(tr.x, tr.y)) {
+      hexFill(tr.x, tr.y, v, liftAt(tr.x, tr.y), `rgba(96, 74, 48, ${a.toFixed(3)})`);
+    }
+  }
+  for (const sc of people.scarsIn(x0, y0, x1, y1)) {
+    hexFill(sc.x, sc.y, v, liftAt(sc.x, sc.y), `rgba(122, 94, 58, ${(0.55 * sc.strength).toFixed(3)})`);
+  }
+  if (people.enabled) {
+    for (const fld of people.farmSummary().fields) {
+      for (const t of fld.tiles) {
+        if (t.x < x0 || t.x > x1 || t.y < y0 || t.y > y1) continue;
+        hexFill(t.x, t.y, v, liftAt(t.x, t.y), 'rgba(122, 88, 52, 0.9)');
+      }
+    }
+    for (const b of people.bonesList()) {
+      if (b.x < x0 || b.x > x1 || b.y < y0 || b.y > y1) continue;
+      const c = hexTileToScreen(b.x, b.y, v);
+      const by = c.y - liftAt(b.x, b.y);
+      gameCtx.fillStyle = 'rgba(240, 238, 225, 0.9)';
+      gameCtx.fillRect(c.x - 4 * zoom, by - 1 * zoom, 8 * zoom, 1.5 * zoom);
+      gameCtx.fillRect(c.x - 2 * zoom, by - 3 * zoom, 1.5 * zoom, 5 * zoom);
+      gameCtx.fillRect(c.x + 2 * zoom, by - 2 * zoom, 1.5 * zoom, 4 * zoom);
+    }
+  }
+  // The same plants and figures as the square view, standing
+  // on the hex columns instead of flat tiles.
+  const base = (tx: number, ty: number): { x: number; y: number } => {
+    const c = hexTileToScreen(tx, ty, v);
+    return { x: c.x, y: c.y - liftAt(tx, ty) };
+  };
+  const proj = (tx: number, ty: number): { x: number; y: number; baseX: number; baseY: number } => {
+    const c = hexTileToScreen(tx, ty, v);
+    const b = base(tx, ty);
+    return { x: c.x - size, y: c.y - size * HEX_SQUASH, baseX: b.x, baseY: b.y };
+  };
+  const { plants, fruitDots, waterTiles } = collectPlants(x0, y0, x1, y1, proj, s, zoom);
+  const figures = collectFigures(x0, y0, x1, y1, base);
+  drawGroundPass(plants, figures, fruitDots, base, s, zoom, x0, y0, x1, y1);
+  // Light, same as the square view: day/night veil, warm
+  // rims, night glints, vignette, fireflies, fire glow.
+  const { warm, night } = drawLightOverlays();
+  if (warm > 0.35) {
+    const sun = sunPosition(minutesOfDay);
+    const side = sun.x > 0.5 ? 1 : -1;
+    gameCtx.save();
+    gameCtx.globalCompositeOperation = 'lighter';
+    for (const p of plants) {
+      if (p.kind !== 'tree') continue;
+      const w = p.sprite.w * p.scale * zoom;
+      const h = p.sprite.h * p.scale * zoom;
+      const cxp = p.baseX + side * w * 0.28;
+      const cyp = p.baseY - h * 0.62;
+      const rr = w * 0.42;
+      const g = gameCtx.createRadialGradient(cxp, cyp, 0, cxp, cyp, rr);
+      g.addColorStop(0, `rgba(255, 190, 110, ${(warm * 0.3).toFixed(3)})`);
+      g.addColorStop(1, 'rgba(255, 190, 110, 0)');
+      gameCtx.fillStyle = g;
+      gameCtx.beginPath();
+      gameCtx.arc(cxp, cyp, rr, 0, Math.PI * 2);
+      gameCtx.fill();
+    }
+    gameCtx.restore();
+  }
+  if (night > 0.4) {
+    gameCtx.fillStyle = `rgba(190, 230, 225, ${(0.22 * night).toFixed(3)})`;
+    for (const w of waterTiles) {
+      const h = hash2(w.tx, w.ty, world.seed);
+      const drift = ((animTime * 3 + h * 40) % 26 - 13) * zoom;
+      gameCtx.fillRect(w.px + (4 + h * 12) * zoom + drift, w.py + (10 + h * 12) * zoom, 9 * zoom, 2 * zoom);
+    }
+  }
+  drawVignette(night);
+  if (night > 0.35) drawFireflies(night);
+  if (night > 0.05) {
+    gameCtx.save();
+    gameCtx.globalCompositeOperation = 'lighter';
+    const glow = (tx: number, ty: number, R: number, a0: number, a1: number): void => {
+      const bp = base(tx, ty);
+      const fx = bp.x;
+      const fy = bp.y - 0.5 * s;
+      if (fx < -200 || fx > viewW + 200 || fy < -200 || fy > viewH + 200) return;
+      const g = gameCtx.createRadialGradient(fx, fy, 0, fx, fy, R);
+      g.addColorStop(0, `rgba(255, 150, 40, ${a0.toFixed(3)})`);
+      g.addColorStop(0.5, `rgba(255, 120, 30, ${a1.toFixed(3)})`);
+      g.addColorStop(1, 'rgba(255, 110, 20, 0)');
+      gameCtx.fillStyle = g;
+      gameCtx.fillRect(fx - R, fy - R, R * 2, R * 2);
+    };
+    if (people.enabled) {
+      for (const f of people.firesList()) if (f.lit) glow(f.x, f.y, 6 * s, 0.34 * night, 0.16 * night);
+      for (const f of people.furnacesList()) if (f.lit) glow(f.x, f.y, 4 * s, 0.34 * night, 0.16 * night);
+    }
+    for (const l of disasters.lavaIn(x0, y0, x1, y1)) glow(l.x, l.y, 2.5 * s, 0.4 * night * l.heat, 0.2 * night * l.heat);
+    for (const b of disasters.burningIn(x0, y0, x1, y1)) glow(b.x, b.y, 3 * s, 0.4 * night, 0.2 * night);
+    gameCtx.restore();
+  }
+  gameCtx.restore();
+  drawWorldLabels();
+}
+
+/** The hex globe: the planet itself as hexagonal tiles, over
+ * the pixel globe surface. Cells are cached by bake centre +
+ * disc size + layer + grid (they are fixed in world-tile
+ * space, so they only move when the globe does); landmarks
+ * and routes draw live each frame. */
+let globeHexCache: { key: string; cells: Array<{ pts: Array<{ x: number; y: number }>; fill: string; facing: number }> } | null = null;
+function drawHexGlobe(R: number): void {
+  if (!hexMode) return;
+  const baked = { x: planetBaked.x, y: planetBaked.y };
+  const residual = { x: planetResidual.x, y: planetResidual.y };
+  const key = `${baked.x}:${baked.y}:${Math.round(R)}:${hexLayer}:${hexGrid}`;
+  if (!globeHexCache || globeHexCache.key !== key) {
+    const deps = hexColorDeps();
+    const cells: Array<{ pts: Array<{ x: number; y: number }>; fill: string; facing: number }> = [];
+    for (const c of globeHexCells(baked.x, baked.y)) {
+      const corners = globeHexCorners(c.x, c.y).map((pt) =>
+        globeProject(pt.x, pt.y, baked, R, viewW, viewH, { x: 0, y: 0 }));
+      if (corners.some((p) => p === null)) continue;
+      const centre = globeProject(c.x, c.y, baked, R, viewW, viewH, { x: 0, y: 0 });
+      if (!centre) continue;
+      const col = hexLayerColor(hexLayer, c.x, c.y, deps);
+      cells.push({ pts: (corners as Array<{ x: number; y: number }>), fill: col.fill, facing: centre.facing });
+    }
+    cells.sort((a, b) => a.facing - b.facing);
+    globeHexCache = { key, cells };
+  }
+  const cached = globeHexCache.cells;
+  for (const cell of cached) {
+    gameCtx.globalAlpha = 0.82;
+    gameCtx.fillStyle = cell.fill;
+    gameCtx.beginPath();
+    gameCtx.moveTo(cell.pts[0].x + residual.x, cell.pts[0].y + residual.y);
+    for (let k = 1; k < 6; k++) gameCtx.lineTo(cell.pts[k].x + residual.x, cell.pts[k].y + residual.y);
+    gameCtx.closePath();
+    gameCtx.fill();
+    gameCtx.globalAlpha = 1;
+    if (hexGrid) {
+      gameCtx.strokeStyle = 'rgba(0, 0, 0, 0.25)';
+      gameCtx.lineWidth = 1;
+      gameCtx.stroke();
+    }
+  }
+  // Landmarks: a glowing gold hex around each named place,
+  // settlement and volcano on the near side — gone past the
+  // limb, like the labels.
+  let lm = 0;
+  for (const l of hexLandmarks()) {
+    const p = globeProject(l.x, l.y, baked, R, viewW, viewH, residual);
+    if (!p) continue;
+    lm++;
+    const corners = globeHexCorners(l.x, l.y, 6).map((pt) =>
+      globeProject(pt.x, pt.y, baked, R, viewW, viewH, residual));
+    if (!corners.some((q) => q === null)) {
+      const pts = corners as Array<{ x: number; y: number }>;
+      gameCtx.strokeStyle = 'rgba(255, 215, 120, 0.35)';
+      gameCtx.lineWidth = 5;
+      gameCtx.beginPath();
+      gameCtx.moveTo(pts[0].x, pts[0].y);
+      for (let k = 1; k < 6; k++) gameCtx.lineTo(pts[k].x, pts[k].y);
+      gameCtx.closePath();
+      gameCtx.stroke();
+      gameCtx.strokeStyle = '#ffd778';
+      gameCtx.lineWidth = 1.5;
+      gameCtx.stroke();
+    }
+    gameCtx.font = '13px sans-serif';
+    gameCtx.textAlign = 'center';
+    gameCtx.textBaseline = 'bottom';
+    gameCtx.fillText(l.glyph, p.x, p.y - 4);
+  }
+  // Historical routes: the worn trails and roads, as dots on
+  // the near side — the paths people actually walked.
+  if (hexRoutes) {
+    const rkey = `${baked.x}:${baked.y}:${day}`;
+    if (!globeRoutesCache || globeRoutesCache.key !== rkey) {
+      const dots = people
+        .trailsIn(baked.x - GLOBE_HALF - 16, baked.y - GLOBE_HALF - 16, baked.x + GLOBE_HALF + 16, baked.y + GLOBE_HALF + 16)
+        .filter((t) => t.wear >= 0.5)
+        .map((t) => ({ x: t.x, y: t.y }))
+        .slice(0, 1500);
+      globeRoutesCache = { key: rkey, dots };
+    }
+    gameCtx.fillStyle = 'rgba(230, 200, 140, 0.85)';
+    for (const d of globeRoutesCache.dots) {
+      const p = globeProject(d.x, d.y, baked, R, viewW, viewH, residual);
+      if (!p) continue;
+      gameCtx.fillRect(p.x - 1, p.y - 1, 2, 2);
+    }
+  }
+  lastHexGlobe = { hexes: cached.length, landmarks: lm, layer: hexLayer };
+}
+
+function drawMain(): void {
+  // Planet view: below 0.1x the flat world curves away into
+  // the planet sphere — the same globe the map panel shows,
+  // now as a zoom level. Zoom back in and the flat world
+  // returns at the same camera.
+  if (zoom < PLANET_ZOOM) {
+    drawPlanet();
+    drawWorldLabels();
+    return;
+  }
+  // Far view: below 0.25x the chunk canvases cannot hold the
+  // screen and the per-tile plant scan costs a frame — paint
+  // the coarse terrain canvas and the light overlays only.
+  if (zoom < FAR_ZOOM) {
+    drawFar();
+    const { night } = drawLightOverlays();
+    drawVignette(night);
+    drawWorldLabels();
+    return;
+  }
+  // Hexagonal isometric view: the same world as extruded
+  // hexes, rotatable — the far view still takes over below
+  // 0.25x, the planet below 0.1x.
+  if (hexMode) {
+    drawHexGround();
+    return;
+  }
+  const s = TILE * zoom;
+  const x0 = Math.floor(camera.x - viewW / s / 2) - 1;
+  const y0 = Math.floor(camera.y - viewH / s / 2) - 1;
+  const x1 = Math.floor(camera.x + viewW / s / 2) + 1;
+  const y1 = Math.floor(camera.y + viewH / s / 2) + 1;
+  let ox = viewW / 2 - camera.x * s;
+  let oy = viewH / 2 - camera.y * s;
+  // Earthquake shake: the whole ground view trembles for the
+  // first six game-hours after a quake.
+  const shake = disasters.shakeAmp(day, minutesOfDay);
+  if (shake > 0) {
+    ox += (hash2(frameCount, 1, world.seed ^ 0x5a9) - 0.5) * 6 * shake * zoom;
+    oy += (hash2(frameCount, 2, world.seed ^ 0x5a9) - 0.5) * 6 * shake * zoom;
+  }
+  gameCtx.imageSmoothingEnabled = false;
+
+  // Ground: blit the pre-rendered chunk canvases.
+  const ccx0 = Math.floor(x0 / CHUNK_TILES);
+  const ccx1 = Math.floor(x1 / CHUNK_TILES);
+  const ccy0 = Math.floor(y0 / CHUNK_TILES);
+  const ccy1 = Math.floor(y1 / CHUNK_TILES);
+  for (let cy = ccy0; cy <= ccy1; cy++) {
+    for (let cx = ccx0; cx <= ccx1; cx++) {
+      const cv = ground.get(world, cx, cy, season as 0 | 1 | 2 | 3, sprites);
+      gameCtx.drawImage(cv, ox + cx * CHUNK_TILES * s, oy + cy * CHUNK_TILES * s, CHUNK_TILES * s, CHUNK_TILES * s);
+    }
+  }
+
+  const { plants, fruitDots, waterTiles } = collectPlants(x0, y0, x1, y1,
+    (tx, ty) => ({ x: ox + tx * s, y: oy + ty * s, baseX: ox + (tx + 0.5) * s, baseY: oy + (ty + 1) * s }), s, zoom);
 
   // Water, Valdrin-level: drifting glints, foam lines along
   // the shore, twinkling sparkle and a slow shore wash. The
@@ -1997,651 +3175,11 @@ function drawMain(): void {
     }
   }
 
-  // People and huts in view, for the same depth pass as the
-  // plants (collected here so their shadows join the shadow
-  // pass below). Paused people (testmode) do not render at
-  // all — the probe's pixel checks were written on a
-  // people-free world, and a person standing in a sampled
-  // forest would occlude the canopy it counts.
-  const figures: DrawFigure[] = [];
-  if (people.enabled) {
-    for (const h of people.hutsList()) {
-      if (h.x < x0 || h.x > x1 || h.y < y0 || h.y > y1) continue;
-      figures.push({ baseX: ox + (h.x + 0.5) * s, baseY: oy + (h.y + 1) * s, hut: true, granary: false, flip: h.flip, person: null, fire: null, furnace: null, sturdy: !!h.sturdy, tier: h.tier, shadowRx: 14 });
-    }
-    for (const t of people.tentsList()) if (t.x >= x0 && t.x <= x1 && t.y >= y0 && t.y <= y1) figures.push({ baseX: ox + (t.x + 0.5) * s, baseY: oy + (t.y + 1) * s, hut: false, tent: true, granary: false, flip: t.flip, person: null, fire: null, furnace: null, sturdy: false, shadowRx: 7 });
-    // Granaries: the settlement's food store, golden-roofed.
-    for (const g of people.farmSummary().granaries) {
-      if (!g.spot) continue;
-      if (g.spot.x < x0 || g.spot.x > x1 || g.spot.y < y0 || g.spot.y > y1) continue;
-      figures.push({ baseX: ox + (g.spot.x + 0.5) * s, baseY: oy + (g.spot.y + 1) * s, hut: false, granary: true, flip: false, person: null, fire: null, furnace: null, sturdy: false, shadowRx: 14 });
-    }
-    for (const f of people.firesList()) {
-      if (f.x < x0 || f.x > x1 || f.y < y0 || f.y > y1) continue;
-      figures.push({ baseX: ox + (f.x + 0.5) * s, baseY: oy + (f.y + 1) * s, hut: false, granary: false, flip: false, person: null, fire: { id: f.id, lit: f.lit, fuel: f.fuel }, furnace: null, sturdy: false, shadowRx: 0 });
-    }
-    // Furnaces: stone kilns, glowing when a smelt is running.
-    for (const f of people.furnacesList()) {
-      if (f.x < x0 || f.x > x1 || f.y < y0 || f.y > y1) continue;
-      figures.push({ baseX: ox + (f.x + 0.5) * s, baseY: oy + (f.y + 1) * s, hut: false, granary: false, flip: false, person: null, fire: null, furnace: { id: f.id, lit: f.lit }, sturdy: false, shadowRx: 14 });
-    }
-    for (const q of people.infrastructureProjects()) {
-      if(q.phase==='completed'||q.phase==='rejected'||q.phase==='proposed'||q.x<x0-2||q.x>x1+2||q.y<y0-2||q.y>y1+2)continue;
-      figures.push({baseX:ox+(q.x+0.5)*s,baseY:oy+(q.y+1)*s,hut:false,granary:false,flip:false,person:null,fire:null,furnace:null,sturdy:false,projectScaffold:{kind:q.kind,dx:q.dx,dy:q.dy,len:q.len,progress:Math.max(0,Math.min(1,q.workDone/q.workRequired))},shadowRx:8});
-    }
-    for (const r of people.renderList()) {
-      if (r.x < x0 - 1 || r.x > x1 + 1 || r.y < y0 - 1 || r.y > y1 + 1) continue;
-      if (r.state === 'build' && r.target && r.target.x >= x0 && r.target.x <= x1 && r.target.y >= y0 && r.target.y <= y1) {
-        const total = r.target.tent ? 720 : 2880;
-        const progress = Math.max(0, Math.min(1, 1 - r.buildLeft / total));
-        figures.push({ baseX: ox + (r.target.x + 0.5) * s, baseY: oy + (r.target.y + 1) * s, hut: false, tent: !!r.target.tent, granary: false, flip: false, person: null, fire: null, furnace: null, sturdy: false, construction: progress, shadowRx: 8 });
-      }
-      figures.push({ baseX: ox + (r.x + 0.5) * s, baseY: oy + (r.y + 1) * s, hut: false, granary: false, flip: false, person: { facingX: r.facingX, tunic: r.tunic, bob: r.bob, ageDays: r.ageDays, race: r.race, sex: r.sex, pregnant: r.pregnant, state: r.state, carried: r.carried }, fire: null, furnace: null, sturdy: false, shadowRx: 4 });
-    }
-  }
+  const figures = collectFigures(x0, y0, x1, y1,
+    (tx, ty) => ({ x: ox + (tx + 0.5) * s, y: oy + (ty + 1) * s }));
 
-  // Volcano cones: they are terrain, not people — they draw
-  // even when people are paused, so the probe can see one.
-  for (const v of world.volcanoes()) {
-    if (v.x < x0 || v.x > x1 || v.y < y0 || v.y > y1) continue;
-    const erupting = disasters.eruptionsNow(day).some((e) => e.x === v.x && e.y === v.y);
-    figures.push({ baseX: ox + (v.x + 0.5) * s, baseY: oy + (v.y + 1) * s, hut: false, granary: false, flip: false, person: null, fire: null, furnace: null, sturdy: false, volcano: { erupting }, shadowRx: 16 });
-  }
-
-  // Valdrin V1 structures, in the same y-sorted pass. Ships,
-  // bridges and piers are world features — they draw even
-  // when people are paused. Windmills, stalls and torches
-  // belong to settlements, so they follow the people flag.
-  {
-    const vp = valdrinPlacements();
-    for (const route of vp.routes) {
-      const pos = shipAt(route, day, minutesOfDay);
-      if (pos.x < x0 - 1 || pos.x > x1 + 1 || pos.y < y0 - 1 || pos.y > y1 + 1) continue;
-      figures.push({ baseX: ox + (pos.x + 0.5) * s, baseY: oy + (pos.y + 1) * s, hut: false, granary: false, flip: false, person: null, fire: null, furnace: null, sturdy: false, ship: { dirX: pos.dirX, dirY: pos.dirY }, shadowRx: 10 });
-    }
-    for (const b of vp.bridges) {
-      if (b.x < x0 || b.x > x1 || b.y < y0 || b.y > y1) continue;
-      // A drawbridge raises its span when a ship is near, so
-      // the ship can pass under it — otherwise it lies flat.
-      let span = 0;
-      if (b.kind === 'drawbridge') {
-        const near = vp.routes.some((r) => {
-          const p = shipAt(r, day, minutesOfDay);
-          return Math.max(Math.abs(p.x - b.x), Math.abs(p.y - b.y)) <= 8;
-        });
-        span = near ? 1 : 0;
-      }
-      figures.push({ baseX: ox + (b.x + 0.5) * s, baseY: oy + (b.y + 1) * s, hut: false, granary: false, flip: false, person: null, fire: null, furnace: null, sturdy: false, bridge: { dx: b.dx, dy: b.dy, kind: b.kind, span }, shadowRx: 8 });
-    }
-    for (const p of vp.piers) {
-      if (p.x < x0 || p.x > x1 || p.y < y0 || p.y > y1) continue;
-      figures.push({ baseX: ox + (p.x + 0.5) * s, baseY: oy + (p.y + 1) * s, hut: false, granary: false, flip: false, person: null, fire: null, furnace: null, sturdy: false, pier: { dx: p.dx, dy: p.dy, len: p.len }, shadowRx: 6 });
-    }
-    if (people.enabled) {
-      // Palisades, gates and castles (Empty Island): the
-      // settlement's real defences, drawn tile by tile so
-      // a wall under construction reads as unfinished.
-      for (let si = 0; si < people.siteList().length; si++) {
-        const corners = new Set(people.wallCorners(si).map((c) => `${c.x},${c.y}`));
-        for (const t of people.wallTilesList(si)) {
-          if (t.x < x0 || t.x > x1 || t.y < y0 || t.y > y1) continue;
-          figures.push({ baseX: ox + (t.x + 0.5) * s, baseY: oy + (t.y + 1) * s, hut: false, granary: false, flip: false, person: null, fire: null, furnace: null, sturdy: false, wall: { tower: corners.has(`${t.x},${t.y}`) }, shadowRx: 8 });
-        }
-        for (const g of people.wallGates(si)) {
-          if (g.x < x0 || g.x > x1 || g.y < y0 || g.y > y1) continue;
-          figures.push({ baseX: ox + (g.x + 0.5) * s, baseY: oy + (g.y + 1) * s, hut: false, granary: false, flip: false, person: null, fire: null, furnace: null, sturdy: false, gate: true, shadowRx: 8 });
-        }
-        const castle = people.castleAt(si);
-        if (castle) {
-          if (castle.x < x0 || castle.x > x1 || castle.y < y0 || castle.y > y1) continue;
-          figures.push({ baseX: ox + (castle.x + 0.5) * s, baseY: oy + (castle.y + 1) * s, hut: false, granary: false, flip: false, person: null, fire: null, furnace: null, sturdy: false, castle: { built: castle.builtDay !== null }, shadowRx: 14 });
-        }
-      }
-      for (const w of vp.windmills) {
-        if (w.x < x0 || w.x > x1 || w.y < y0 || w.y > y1) continue;
-        figures.push({ baseX: ox + (w.x + 0.5) * s, baseY: oy + (w.y + 1) * s, hut: false, granary: false, flip: false, person: null, fire: null, furnace: null, sturdy: false, windmill: true, shadowRx: 12 });
-      }
-      for (const st of vp.stalls) {
-        if (st.x < x0 || st.x > x1 || st.y < y0 || st.y > y1) continue;
-        figures.push({ baseX: ox + (st.x + 0.5) * s, baseY: oy + (st.y + 1) * s, hut: false, granary: false, flip: false, person: null, fire: null, furnace: null, sturdy: false, stall: { awning: st.awning }, shadowRx: 8 });
-      }
-      for (const t of vp.torches) {
-        if (t.x < x0 || t.x > x1 || t.y < y0 || t.y > y1) continue;
-        figures.push({ baseX: ox + (t.x + 0.5) * s, baseY: oy + (t.y + 1) * s, hut: false, granary: false, flip: false, person: null, fire: null, furnace: null, sturdy: false, torch: true, shadowRx: 0 });
-      }
-    }
-  }
-
-  // Shadows first (they lie on the ground), then sprites
-  // nearest-last so nearer plants overlap farther ones.
-  const sh = shadowAt(minutesOfDay);
-  if (sh.strength > 0.01) {
-    gameCtx.fillStyle = `rgba(8, 18, 8, ${sh.strength.toFixed(3)})`;
-    for (const p of plants) {
-      if (p.shadowRx <= 0) continue;
-      gameCtx.beginPath();
-      gameCtx.ellipse(p.baseX + sh.dx * zoom, p.baseY + 4 * zoom + sh.dy * zoom, p.shadowRx * zoom, 6 * zoom, 0, 0, Math.PI * 2);
-      gameCtx.fill();
-    }
-    for (const f of figures) {
-      if (f.shadowRx <= 0) continue;
-      gameCtx.beginPath();
-      gameCtx.ellipse(f.baseX + sh.dx * zoom, f.baseY + 4 * zoom + sh.dy * zoom, f.shadowRx * zoom, 5 * zoom, 0, 0, Math.PI * 2);
-      gameCtx.fill();
-    }
-  }
-  plants.sort((a, b) => a.baseY - b.baseY);
-  figures.sort((a, b) => a.baseY - b.baseY);
-  // Wind: the live plants bend — canopies sway and trunks flex
-  // in the shared wind direction, each plant out of step with
-  // its neighbours by its tile phase. The shear pivots at the
-  // base (translate first), so the trunk flexes and the canopy
-  // moves most: a bend, not a rigid rotation. The baked ground
-  // canvases never move — only this live pass sways, so the
-  // cost is a few dozen transforms a frame.
-  const wind = windNow();
-  // Huts and people draw in the same y-sorted pass as the
-  // plants, merged by baseY.
-  let fi = 0;
-  const drawFigure = (f: DrawFigure): void => {
-    if (f.volcano) {
-      // A volcano cone: a wide grey-brown triangle with a
-      // lit face and a dark crater. While it erupts the
-      // crater glows orange and smoke puffs rise.
-      const hw = 1.1 * s;
-      const h = 1.7 * s;
-      gameCtx.fillStyle = '#6e5a4a';
-      gameCtx.beginPath();
-      gameCtx.moveTo(f.baseX - hw, f.baseY);
-      gameCtx.lineTo(f.baseX, f.baseY - h);
-      gameCtx.lineTo(f.baseX + hw, f.baseY);
-      gameCtx.closePath();
-      gameCtx.fill();
-      gameCtx.fillStyle = 'rgba(255, 220, 180, 0.18)';
-      gameCtx.beginPath();
-      gameCtx.moveTo(f.baseX - hw, f.baseY);
-      gameCtx.lineTo(f.baseX, f.baseY - h);
-      gameCtx.lineTo(f.baseX, f.baseY);
-      gameCtx.closePath();
-      gameCtx.fill();
-      gameCtx.fillStyle = f.volcano.erupting ? '#ff5a00' : '#2a2118';
-      gameCtx.beginPath();
-      gameCtx.ellipse(f.baseX, f.baseY - h + 2 * zoom, hw * 0.32, Math.max(2, 3 * zoom), 0, 0, Math.PI * 2);
-      gameCtx.fill();
-      if (f.volcano.erupting) {
-        for (let i = 0; i < 3; i++) {
-          const rise = ((animTime * 6 + i * 9) % 27) * zoom;
-          const a = 0.35 * (1 - rise / (27 * zoom));
-          gameCtx.fillStyle = `rgba(120, 120, 120, ${a.toFixed(3)})`;
-          gameCtx.beginPath();
-          gameCtx.arc(f.baseX + (i - 1) * 4 * zoom + Math.sin(animTime + i) * 2 * zoom, f.baseY - h - rise, (5 + i * 2) * zoom, 0, Math.PI * 2);
-          gameCtx.fill();
-        }
-      }
-      return;
-    }
-    if (f.projectScaffold) {
-      const q=f.projectScaffold,angle=Math.atan2(q.dy,q.dx),progress=Math.max(0.08,q.progress);
-      gameCtx.save();gameCtx.translate(f.baseX,f.baseY);gameCtx.rotate(angle);gameCtx.fillStyle='#76502e';gameCtx.strokeStyle='#9a7447';gameCtx.lineWidth=Math.max(1.5,2*zoom);
-      const length=(q.kind==='dock'?q.len:2.2)*s*progress;gameCtx.fillRect(0,-0.2*s,length,0.4*s);
-      for(let i=0;i<=Math.max(1,Math.floor((q.kind==='dock'?q.len:2)*progress));i++)gameCtx.fillRect(i*s-1.5*zoom,-0.32*s,3*zoom,0.64*s);
-      gameCtx.beginPath();gameCtx.moveTo(0,-0.34*s);gameCtx.lineTo(length,-0.34*s);gameCtx.moveTo(0,0.34*s);gameCtx.lineTo(length,0.34*s);gameCtx.stroke();gameCtx.restore();return;
-    }
-    if (f.construction !== undefined) {
-      // A rough timber frame grows at the chosen house site while
-      // the builder works; the finished sprite is added only when
-      // the NPC completes the construction countdown.
-      const progress = f.construction;
-      const half = 0.38 * s;
-      gameCtx.fillStyle = '#76502e';
-      gameCtx.fillRect(f.baseX - half, f.baseY - 2 * zoom, half * 2, 3 * zoom);
-      gameCtx.strokeStyle = '#9a7447';
-      gameCtx.lineWidth = Math.max(1.5, 2.2 * zoom);
-      gameCtx.beginPath();
-      gameCtx.moveTo(f.baseX - half, f.baseY - 2 * zoom);
-      gameCtx.lineTo(f.baseX - half, f.baseY - (0.45 + progress * 0.9) * s);
-      gameCtx.moveTo(f.baseX + half, f.baseY - 2 * zoom);
-      gameCtx.lineTo(f.baseX + half, f.baseY - (0.45 + progress * 0.9) * s);
-      gameCtx.moveTo(f.baseX - half, f.baseY - (0.45 + progress * 0.9) * s);
-      gameCtx.lineTo(f.baseX, f.baseY - (0.9 + progress * 0.9) * s);
-      gameCtx.lineTo(f.baseX + half, f.baseY - (0.45 + progress * 0.9) * s);
-      gameCtx.stroke();
-      if (progress > 0.35) {
-        gameCtx.beginPath();
-        gameCtx.moveTo(f.baseX - half * 0.7, f.baseY - 0.38 * s);
-        gameCtx.lineTo(f.baseX + half * 0.7, f.baseY - 0.38 * s);
-        gameCtx.stroke();
-      }
-      return;
-    }
-    if (f.tent) {
-      gameCtx.save(); gameCtx.translate(f.baseX,f.baseY); if(f.flip)gameCtx.scale(-1,1);
-      gameCtx.fillStyle='#9a7548'; gameCtx.beginPath(); gameCtx.moveTo(-0.48*s,0); gameCtx.lineTo(0,-0.72*s); gameCtx.lineTo(0.48*s,0); gameCtx.closePath(); gameCtx.fill();
-      gameCtx.fillStyle='#6f5032'; gameCtx.beginPath(); gameCtx.moveTo(-0.48*s,0); gameCtx.lineTo(0,-0.72*s); gameCtx.lineTo(0,0); gameCtx.closePath(); gameCtx.fill();
-      gameCtx.fillStyle='#30261c'; gameCtx.beginPath(); gameCtx.moveTo(-0.12*s,0); gameCtx.lineTo(0,-0.27*s); gameCtx.lineTo(0.12*s,0); gameCtx.closePath(); gameCtx.fill(); gameCtx.restore(); return;
-    }
-    if (f.granary) {
-      const sp = sprites.granary;
-      gameCtx.drawImage(sp.c, f.baseX - sp.ax * zoom, f.baseY - sp.ay * zoom, sp.w * zoom, sp.h * zoom);
-      return;
-    }
-    if (f.hut) {
-      // A house keeps the appearance it was actually built with.
-      // Population and settlement age must never upgrade its sprite
-      // for free; better materials/tools create better houses later.
-      const sp = f.sturdy ? sprites.stoneHouse : sprites.hut;
-      if (f.flip) {
-        // Mirror around the hut's centre: the chimney and
-        // lit window swap sides, so flipped huts read as
-        // different huts, not clones.
-        gameCtx.save();
-        gameCtx.translate(2 * f.baseX, 0);
-        gameCtx.scale(-1, 1);
-        gameCtx.drawImage(sp.c, f.baseX - sp.ax * zoom, f.baseY - sp.ay * zoom, sp.w * zoom, sp.h * zoom);
-        gameCtx.restore();
-      } else {
-        gameCtx.drawImage(sp.c, f.baseX - sp.ax * zoom, f.baseY - sp.ay * zoom, sp.w * zoom, sp.h * zoom);
-      }
-      return;
-    }
-    if (f.ship) {
-      // A sailing ship, mirrored when it sails west.
-      const sp = sprites.ship;
-      if (f.ship.dirX < 0) {
-        gameCtx.save();
-        gameCtx.translate(2 * f.baseX, 0);
-        gameCtx.scale(-1, 1);
-        gameCtx.drawImage(sp.c, f.baseX - sp.ax * zoom, f.baseY - sp.ay * zoom, sp.w * zoom, sp.h * zoom);
-        gameCtx.restore();
-      } else {
-        gameCtx.drawImage(sp.c, f.baseX - sp.ax * zoom, f.baseY - sp.ay * zoom, sp.w * zoom, sp.h * zoom);
-      }
-      return;
-    }
-    if (f.bridge) {
-      // A bridge across the river: planks along the span,
-      // rails on the sides, posts at the ends. A drawbridge
-      // adds two stone towers, and its span raises for ships.
-      const b = f.bridge;
-      const ang = Math.atan2(b.dy, b.dx);
-      const half = 1.15 * s;
-      gameCtx.save();
-      gameCtx.translate(f.baseX, f.baseY);
-      gameCtx.rotate(ang);
-      // Deck planks.
-      gameCtx.fillStyle = '#6b4a2b';
-      gameCtx.fillRect(-half, -0.26 * s, half * 2, 0.52 * s);
-      gameCtx.fillStyle = '#8a6a44';
-      for (let i = -4; i <= 4; i++) {
-        gameCtx.fillRect(i * half / 4 - 1 * zoom, -0.26 * s, 2 * zoom, 0.52 * s);
-      }
-      // Rails.
-      gameCtx.fillStyle = '#3a2a18';
-      gameCtx.fillRect(-half, -0.32 * s, half * 2, 2 * zoom);
-      gameCtx.fillRect(-half, 0.32 * s - 2 * zoom, half * 2, 2 * zoom);
-      if (b.kind === 'drawbridge') {
-        // Stone towers at the banks.
-        gameCtx.fillStyle = '#8d8d94';
-        gameCtx.fillRect(-half - 0.14 * s, -0.42 * s, 0.28 * s, 0.84 * s);
-        gameCtx.fillRect(half - 0.14 * s, -0.42 * s, 0.28 * s, 0.84 * s);
-        gameCtx.fillStyle = '#6e6e75';
-        gameCtx.fillRect(-half - 0.14 * s, -0.42 * s, 0.28 * s, 0.14 * s);
-        gameCtx.fillRect(half - 0.14 * s, -0.42 * s, 0.28 * s, 0.14 * s);
-        if (b.span > 0) {
-          // Raised span: the deck lifts from the near tower,
-          // so a ship can pass under it.
-          gameCtx.save();
-          gameCtx.translate(-half, 0);
-          gameCtx.rotate(-1.1);
-          gameCtx.fillStyle = '#6b4a2b';
-          gameCtx.fillRect(0, -0.13 * s, half * 1.6, 0.26 * s);
-          gameCtx.restore();
-        }
-      }
-      gameCtx.restore();
-      return;
-    }
-    if (f.pier) {
-      // A pier: planks reaching into the water, posts at
-      // intervals, a mooring post at the end.
-      const p = f.pier;
-      const ang = Math.atan2(p.dy, p.dx);
-      const len = p.len * s;
-      gameCtx.save();
-      gameCtx.translate(f.baseX, f.baseY);
-      gameCtx.rotate(ang);
-      gameCtx.fillStyle = '#6b4a2b';
-      gameCtx.fillRect(-0.2 * s, -0.22 * s, len + 0.4 * s, 0.44 * s);
-      gameCtx.fillStyle = '#8a6a44';
-      for (let i = 0; i <= p.len * 2; i++) {
-        gameCtx.fillRect(-0.2 * s + (i * len) / (p.len * 2), -0.22 * s, 2 * zoom, 0.44 * s);
-      }
-      gameCtx.fillStyle = '#3a2a18';
-      for (let i = 1; i <= p.len; i++) {
-        gameCtx.fillRect(-0.2 * s + i * s - 1 * zoom, -0.3 * s, 2 * zoom, 0.16 * s);
-        gameCtx.fillRect(-0.2 * s + i * s - 1 * zoom, 0.14 * s, 2 * zoom, 0.16 * s);
-      }
-      gameCtx.fillRect(len + 0.1 * s, -0.3 * s, 2 * zoom, 0.6 * s);
-      gameCtx.restore();
-      return;
-    }
-    if (f.wall) {
-      // A palisade tile: upright log posts with pointed
-      // tops, lashed together. A corner tile is a stone
-      // tower instead — the castle's watchtowers.
-      if (f.wall.tower) {
-        gameCtx.fillStyle = '#8d8d94';
-        gameCtx.fillRect(f.baseX - 0.34 * s, f.baseY - 1.05 * s, 0.68 * s, 1.05 * s);
-        gameCtx.fillStyle = '#6e6e75';
-        gameCtx.fillRect(f.baseX - 0.34 * s, f.baseY - 1.05 * s, 0.68 * s, 0.14 * s);
-        gameCtx.fillStyle = '#5a5a61';
-        gameCtx.fillRect(f.baseX - 0.1 * s, f.baseY - 0.7 * s, 0.2 * s, 0.28 * s);
-      } else {
-        gameCtx.fillStyle = '#6b4a2b';
-        for (let i = -1; i <= 1; i++) {
-          const px = f.baseX + i * 0.26 * s;
-          gameCtx.fillRect(px - 0.1 * s, f.baseY - 0.72 * s, 0.2 * s, 0.72 * s);
-          gameCtx.beginPath();
-          gameCtx.moveTo(px - 0.1 * s, f.baseY - 0.72 * s);
-          gameCtx.lineTo(px, f.baseY - 0.88 * s);
-          gameCtx.lineTo(px + 0.1 * s, f.baseY - 0.72 * s);
-          gameCtx.closePath();
-          gameCtx.fill();
-        }
-        gameCtx.fillStyle = '#3a2a18';
-        gameCtx.fillRect(f.baseX - 0.42 * s, f.baseY - 0.42 * s, 0.84 * s, 2 * zoom);
-      }
-      return;
-    }
-    if (f.gate) {
-      // A gate: two heavy posts and a lintel beam across
-      // the top — the only way through the palisade.
-      gameCtx.fillStyle = '#4a3220';
-      gameCtx.fillRect(f.baseX - 0.42 * s, f.baseY - 0.95 * s, 0.16 * s, 0.95 * s);
-      gameCtx.fillRect(f.baseX + 0.26 * s, f.baseY - 0.95 * s, 0.16 * s, 0.95 * s);
-      gameCtx.fillStyle = '#6b4a2b';
-      gameCtx.fillRect(f.baseX - 0.48 * s, f.baseY - 1.02 * s, 0.96 * s, 0.14 * s);
-      return;
-    }
-    if (f.castle) {
-      // A castle keep: a stone tower with crenellations
-      // and a pennant when built; a scaffolded stump
-      // while the residents are still raising it.
-      const h = f.castle.built ? 1.9 : 0.8;
-      gameCtx.fillStyle = '#8d8d94';
-      gameCtx.fillRect(f.baseX - 0.4 * s, f.baseY - h * s, 0.8 * s, h * s);
-      gameCtx.fillStyle = '#6e6e75';
-      gameCtx.fillRect(f.baseX - 0.4 * s, f.baseY - h * s, 0.8 * s, 0.12 * s);
-      if (f.castle.built) {
-        gameCtx.fillStyle = '#8d8d94';
-        for (let i = 0; i < 3; i++) {
-          gameCtx.fillRect(f.baseX - 0.4 * s + i * 0.28 * s, f.baseY - (h + 0.16) * s, 0.16 * s, 0.16 * s);
-        }
-        gameCtx.fillStyle = '#3a2a18';
-        gameCtx.fillRect(f.baseX + 0.32 * s, f.baseY - 0.7 * s, 0.14 * s, 0.3 * s);
-        gameCtx.fillStyle = '#5a5a61';
-        gameCtx.fillRect(f.baseX - 0.08 * s, f.baseY - 1.35 * s, 0.16 * s, 0.24 * s);
-        // Pennant.
-        gameCtx.fillStyle = '#a33327';
-        gameCtx.beginPath();
-        gameCtx.moveTo(f.baseX, f.baseY - (h + 0.42) * s);
-        gameCtx.lineTo(f.baseX + 0.42 * s, f.baseY - (h + 0.3) * s);
-        gameCtx.lineTo(f.baseX, f.baseY - (h + 0.18) * s);
-        gameCtx.closePath();
-        gameCtx.fill();
-        gameCtx.fillStyle = '#3a2a18';
-        gameCtx.fillRect(f.baseX - 1 * zoom, f.baseY - (h + 0.42) * s, 2 * zoom, 0.42 * s);
-      } else {
-        // Scaffold: timber poles and a crossbeam.
-        gameCtx.fillStyle = '#8a6a44';
-        gameCtx.fillRect(f.baseX - 0.5 * s, f.baseY - 1.15 * s, 2 * zoom, 1.15 * s);
-        gameCtx.fillRect(f.baseX + 0.5 * s - 2 * zoom, f.baseY - 1.15 * s, 2 * zoom, 1.15 * s);
-        gameCtx.fillRect(f.baseX - 0.5 * s, f.baseY - 1.15 * s, 1.0 * s, 2 * zoom);
-      }
-      return;
-    }
-    if (f.beachedBoat) {
-      // The founding boat, beached: the ship sprite,
-      // tilted on the sand as the founders left it.
-      const sp = sprites.ship;
-      gameCtx.save();
-      gameCtx.translate(f.baseX, f.baseY - 0.3 * s);
-      gameCtx.rotate(f.beachedBoat.dirX < 0 ? -0.35 : 0.35);
-      gameCtx.drawImage(sp.c, -sp.ax * zoom, -sp.ay * zoom, sp.w * zoom, sp.h * zoom);
-      gameCtx.restore();
-      return;
-    }
-    if (f.windmill) {
-      // A windmill: tapered stone tower, thatched cap, four
-      // sails turning with the wind.
-      const hubX = f.baseX;
-      const hubY = f.baseY - 1.5 * s;
-      // Tower.
-      gameCtx.fillStyle = '#8d8d94';
-      gameCtx.beginPath();
-      gameCtx.moveTo(f.baseX - 0.34 * s, f.baseY);
-      gameCtx.lineTo(f.baseX - 0.2 * s, f.baseY - 1.35 * s);
-      gameCtx.lineTo(f.baseX + 0.2 * s, f.baseY - 1.35 * s);
-      gameCtx.lineTo(f.baseX + 0.34 * s, f.baseY);
-      gameCtx.closePath();
-      gameCtx.fill();
-      gameCtx.fillStyle = 'rgba(0, 0, 0, 0.18)';
-      gameCtx.beginPath();
-      gameCtx.moveTo(f.baseX + 0.1 * s, f.baseY - 1.35 * s);
-      gameCtx.lineTo(f.baseX + 0.2 * s, f.baseY - 1.35 * s);
-      gameCtx.lineTo(f.baseX + 0.34 * s, f.baseY);
-      gameCtx.lineTo(f.baseX + 0.1 * s, f.baseY);
-      gameCtx.closePath();
-      gameCtx.fill();
-      // Thatched cap.
-      gameCtx.fillStyle = '#a8823a';
-      gameCtx.beginPath();
-      gameCtx.moveTo(f.baseX - 0.26 * s, f.baseY - 1.35 * s);
-      gameCtx.lineTo(f.baseX, f.baseY - 1.62 * s);
-      gameCtx.lineTo(f.baseX + 0.26 * s, f.baseY - 1.35 * s);
-      gameCtx.closePath();
-      gameCtx.fill();
-      // Sails: four blades, turning slowly with the wind.
-      const sailAng = animTime * 0.55 + f.baseX * 0.01;
-      for (let i = 0; i < 4; i++) {
-        const a = sailAng + (i * Math.PI) / 2;
-        const ex = hubX + Math.cos(a) * 0.95 * s;
-        const ey = hubY + Math.sin(a) * 0.95 * s;
-        gameCtx.strokeStyle = '#3a2a18';
-        gameCtx.lineWidth = Math.max(1, 2 * zoom);
-        gameCtx.beginPath();
-        gameCtx.moveTo(hubX, hubY);
-        gameCtx.lineTo(ex, ey);
-        gameCtx.stroke();
-        // Sail cloth: a pale blade beside the spar.
-        const px2 = Math.cos(a + Math.PI / 2);
-        const py2 = Math.sin(a + Math.PI / 2);
-        gameCtx.fillStyle = '#e8dcc0';
-        gameCtx.beginPath();
-        gameCtx.moveTo(hubX + px2 * 0.08 * s, hubY + py2 * 0.08 * s);
-        gameCtx.lineTo(ex + px2 * 0.08 * s, ey + py2 * 0.08 * s);
-        gameCtx.lineTo(ex - px2 * 0.08 * s, ey - py2 * 0.08 * s);
-        gameCtx.lineTo(hubX - px2 * 0.08 * s, hubY - py2 * 0.08 * s);
-        gameCtx.closePath();
-        gameCtx.fill();
-      }
-      gameCtx.fillStyle = '#3a2a18';
-      gameCtx.beginPath();
-      gameCtx.arc(hubX, hubY, Math.max(2, 3 * zoom), 0, Math.PI * 2);
-      gameCtx.fill();
-      return;
-    }
-    if (f.stall) {
-      const sp = sprites.stall[f.stall.awning === 'blue' ? 1 : 0];
-      gameCtx.drawImage(sp.c, f.baseX - sp.ax * zoom, f.baseY - sp.ay * zoom, sp.w * zoom, sp.h * zoom);
-      return;
-    }
-    if (f.torch) {
-      // A torch post: dark post, flickering flame.
-      const fl = 1 + 0.18 * Math.sin(animTime * 7 + f.baseX * 0.7);
-      gameCtx.fillStyle = '#3a2a18';
-      gameCtx.fillRect(f.baseX - 1 * zoom, f.baseY - 0.55 * s, 2 * zoom, 0.55 * s);
-      gameCtx.fillStyle = '#ff8c1a';
-      gameCtx.beginPath();
-      gameCtx.ellipse(f.baseX, f.baseY - 0.62 * s, 3.5 * zoom * fl, 6 * zoom * fl, 0, 0, Math.PI * 2);
-      gameCtx.fill();
-      gameCtx.fillStyle = '#ffd97a';
-      gameCtx.beginPath();
-      gameCtx.ellipse(f.baseX, f.baseY - 0.6 * s, 1.8 * zoom * fl, 3 * zoom * fl, 0, 0, Math.PI * 2);
-      gameCtx.fill();
-      return;
-    }
-    if (f.person) drawPersonFigure(f.baseX, f.baseY, f.person, zoom);
-    if (f.fire) drawFireFigure(f.baseX, f.baseY, f.fire, zoom);
-    if (f.furnace) drawFurnaceFigure(f.baseX, f.baseY, f.furnace, zoom);
-  };
-  for (const p of plants) {
-    while (fi < figures.length && figures[fi].baseY <= p.baseY) drawFigure(figures[fi++]);
-    const w = p.sprite.w * p.scale * zoom;
-    const h = p.sprite.h * p.scale * zoom;
-    const sway = swayAt(world.seed, p.tx, p.ty, animTime, wind, p.kind, p.stage);
-    if (sway.dx === 0 && sway.dy === 0 && sway.lean === 0) {
-      if (p.kind === 'crop') {
-        // Crop rows (Valdrin V1): three tufts across the tile,
-        // so a field reads as planted rows growing through
-        // the season — not one centred clump.
-        for (const off of [-0.28, 0, 0.28]) {
-          gameCtx.drawImage(p.sprite.c, p.baseX + off * s - p.sprite.ax * p.scale * zoom * 0.8, p.baseY - p.sprite.ay * p.scale * zoom * 0.8, w * 0.8, h * 0.8);
-        }
-      } else {
-        gameCtx.drawImage(p.sprite.c, p.baseX - p.sprite.ax * p.scale * zoom, p.baseY - p.sprite.ay * p.scale * zoom, w, h);
-      }
-      continue;
-    }
-    gameCtx.save();
-    gameCtx.translate(p.baseX, p.baseY);
-    // Shear (lean, 1): a point (x, y) -> (x + lean*y, y); the
-    // sprite hangs above the base (y < 0), so a negative lean
-    // shifts the canopy +x — swayAt signs lean for that.
-    gameCtx.transform(1, 0, sway.lean, 1, sway.dx * zoom, sway.dy * zoom);
-    if (p.kind === 'crop') {
-      for (const off of [-0.28, 0, 0.28]) {
-        gameCtx.drawImage(p.sprite.c, off * s - p.sprite.ax * p.scale * zoom * 0.8, -p.sprite.ay * p.scale * zoom * 0.8, w * 0.8, h * 0.8);
-      }
-    } else {
-      gameCtx.drawImage(p.sprite.c, -p.sprite.ax * p.scale * zoom, -p.sprite.ay * p.scale * zoom, w, h);
-    }
-    gameCtx.restore();
-  }
-  while (fi < figures.length) drawFigure(figures[fi++]);
-
-  // Valdrin V3: a raid in progress is visible on the
-  // ground — a red war banner over the settlement under
-  // attack, until the battle is fought.
-  {
-    const sites = people.siteList();
-    for (const raid of kingdom.raidsNow()) {
-      const site = sites[raid.site];
-      if (!site || site.x < x0 || site.x > x1 || site.y < y0 || site.y > y1) continue;
-      const bx = ox + (site.x + 0.5) * s;
-      const by = oy + (site.y - 1.2) * s;
-      const r = Math.max(4, 7 * zoom);
-      gameCtx.fillStyle = '#c81e1e';
-      gameCtx.beginPath();
-      gameCtx.arc(bx, by, r, 0, Math.PI * 2);
-      gameCtx.fill();
-      gameCtx.fillStyle = '#ffffff';
-      gameCtx.font = `bold ${Math.max(8, 11 * zoom)}px sans-serif`;
-      gameCtx.textAlign = 'center';
-      gameCtx.textBaseline = 'middle';
-      gameCtx.fillText('!', bx, by + 0.5);
-    }
-  }
-
-  // Individual wildlife is rendered as small, readable pixel creatures.
-  // It shares world coordinates with plants and people and is hidden on the planet overview.
-  if (wildlifeVisible && zoom >= PLANET_ZOOM) {
-    for (const a of wildlife.list()) {
-      if (a.x < x0 || a.x > x1 || a.y < y0 || a.y > y1) continue;
-      const info = ANIMAL_SPECIES[a.species];
-      const ax = ox + (a.x + 0.5) * s;
-      const ay = oy + (a.y + 0.72) * s;
-      // Young animals render smaller and grow to adult size
-      // (Breeding: animalScale); a pregnant female is
-      // visibly rounder.
-      const growScale = animalScale(a.age, info.maturity);
-      const pregScale = a.pregnant ? 1.18 : 1;
-      const r = Math.max(1.1, info.size * 4.2 * zoom * growScale * pregScale);
-      gameCtx.save();
-      gameCtx.translate(ax, ay);
-      gameCtx.fillStyle = info.color;
-      if (a.species === 'fish') {
-        gameCtx.beginPath(); gameCtx.ellipse(0, 0, r * 1.45, r * 0.65, 0, 0, Math.PI * 2); gameCtx.fill();
-        gameCtx.beginPath(); gameCtx.moveTo(-r, 0); gameCtx.lineTo(-r * 1.8, -r * 0.8); gameCtx.lineTo(-r * 1.8, r * 0.8); gameCtx.closePath(); gameCtx.fill();
-      } else if (a.species === 'bird') {
-        gameCtx.beginPath(); gameCtx.ellipse(0, 0, r, r * 0.58, 0, 0, Math.PI * 2); gameCtx.fill();
-        gameCtx.beginPath(); gameCtx.moveTo(r * 0.5, -r * 0.1); gameCtx.lineTo(r * 1.6, -r * 0.5); gameCtx.lineTo(r * 1.1, r * 0.35); gameCtx.closePath(); gameCtx.fill();
-      } else if (a.species === 'insect') {
-        gameCtx.fillRect(-r, -r * 0.5, r * 2, r);
-        gameCtx.strokeStyle = '#403b22'; gameCtx.lineWidth = Math.max(0.6, zoom * 0.7);
-        gameCtx.beginPath(); gameCtx.moveTo(-r * 0.4, 0); gameCtx.lineTo(-r, r); gameCtx.moveTo(r * 0.4, 0); gameCtx.lineTo(r, r); gameCtx.stroke();
-      } else {
-        gameCtx.beginPath(); gameCtx.ellipse(0, 0, r * 1.35, r * 0.75, 0, 0, Math.PI * 2); gameCtx.fill();
-        gameCtx.beginPath(); gameCtx.arc(r * 0.95, -r * 0.22, r * 0.52, 0, Math.PI * 2); gameCtx.fill();
-        gameCtx.strokeStyle = '#35291f'; gameCtx.lineWidth = Math.max(0.7, zoom * 0.8);
-        gameCtx.beginPath(); gameCtx.moveTo(-r * 0.6, r * 0.3); gameCtx.lineTo(-r * 0.8, r); gameCtx.moveTo(r * 0.25, r * 0.3); gameCtx.lineTo(r * 0.35, r); gameCtx.stroke();
-      }
-      gameCtx.restore();
-    }
-  }
-
-  // Fruit on fruiting trees, drawn over the canopies.
-  for (const d of fruitDots) {
-    gameCtx.fillStyle = d.color;
-    gameCtx.fillRect(d.x - 2 * zoom, d.y - 1 * zoom, 3 * zoom, 3 * zoom);
-    gameCtx.fillRect(d.x + 2 * zoom, d.y + 2 * zoom, 3 * zoom, 3 * zoom);
-    gameCtx.fillRect(d.x - 4 * zoom, d.y + 3 * zoom, 2 * zoom, 2 * zoom);
-  }
-
-  // Bunting (Valdrin V1): strings of little flags between
-  // neighbouring houses at a settlement, sagging between
-  // the roofs — a town celebrating, or just a market day.
-  // One string per pair, drawn from the lower hut id.
-  if (people.enabled) {
-    const FLAG_COLS = ['#a83c2a', '#3a5a7a', '#d8b25e', '#5d8a4a'];
-    const nearHuts = people.hutsList().filter((h) => h.x >= x0 && h.x <= x1 && h.y >= y0 && h.y <= y1);
-    for (const h of nearHuts) {
-      let best: { x: number; y: number; id: number } | null = null;
-      let bestD = Infinity;
-      for (const o of nearHuts) {
-        if (o.id === h.id) continue;
-        const d = Math.hypot(o.x - h.x, o.y - h.y);
-        if (d < bestD && d <= 8 && d >= 2) {
-          best = o;
-          bestD = d;
-        }
-      }
-      if (!best || best.id < h.id) continue;
-      const ax = ox + (h.x + 0.5) * s;
-      const ay = oy + (h.y + 1) * s - 1.05 * s;
-      const bx = ox + (best.x + 0.5) * s;
-      const by = oy + (best.y + 1) * s - 1.05 * s;
-      const sag = 0.3 * s;
-      gameCtx.strokeStyle = 'rgba(40, 30, 20, 0.7)';
-      gameCtx.lineWidth = Math.max(1, zoom);
-      gameCtx.beginPath();
-      gameCtx.moveTo(ax, ay);
-      gameCtx.quadraticCurveTo((ax + bx) / 2, (ay + by) / 2 + sag, bx, by);
-      gameCtx.stroke();
-      for (let i = 0; i < 5; i++) {
-        const t = 0.15 + i * 0.175;
-        const qx = (1 - t) * (1 - t) * ax + 2 * (1 - t) * t * ((ax + bx) / 2) + t * t * bx;
-        const qy = (1 - t) * (1 - t) * ay + 2 * (1 - t) * t * ((ay + by) / 2 + sag) + t * t * by;
-        gameCtx.fillStyle = FLAG_COLS[(h.id + i) % FLAG_COLS.length];
-        gameCtx.beginPath();
-        gameCtx.moveTo(qx - 2.5 * zoom, qy);
-        gameCtx.lineTo(qx + 2.5 * zoom, qy);
-        gameCtx.lineTo(qx, qy + 5 * zoom);
-        gameCtx.closePath();
-        gameCtx.fill();
-      }
-    }
-  }
+  drawGroundPass(plants, figures, fruitDots,
+    (tx, ty) => ({ x: ox + (tx + 0.5) * s, y: oy + (ty + 1) * s }), s, zoom, x0, y0, x1, y1);
 
   // Disaster weather over the ground: rain streaks, tornado
   // funnels, wildfire flames and smoke.
@@ -2911,6 +3449,9 @@ function worldLabelTier(): WorldLabelTier {
     if (zoom < 0.04) return 'continent';
     return 'area';
   }
+  // Hex view: chunk names read on the diorama while zoomed
+  // out, where the hexes are small enough to carry them.
+  if (hexMode && zoom < 0.5) return 'chunk';
   // Flat ground: chunk names only at far zoom-out, in the
   // far view — never in the detailed ground view.
   if (zoom < 0.15) return 'chunk';
@@ -2981,13 +3522,18 @@ function drawWorldLabels(): void {
   gameCtx.textBaseline = 'middle';
   gameCtx.font = font;
   for (const c of cands) {
-    projected.push({
-      name: c.name,
-      wx: c.wx,
-      wy: c.wy,
-      sx: viewW / 2 + (c.wx - camera.x) * s,
-      sy: viewH / 2 + (c.wy - camera.y) * s,
-    });
+    if (hexMode) {
+      const p = hexTileToScreen(c.wx, c.wy, hexView());
+      projected.push({ name: c.name, wx: c.wx, wy: c.wy, sx: p.x, sy: p.y });
+    } else {
+      projected.push({
+        name: c.name,
+        wx: c.wx,
+        wy: c.wy,
+        sx: viewW / 2 + (c.wx - camera.x) * s,
+        sy: viewH / 2 + (c.wy - camera.y) * s,
+      });
+    }
   }
   // Most relevant first: nearest the screen centre, so the
   // cap keeps the labels that matter where you are looking.
@@ -3575,6 +4121,28 @@ function drawMap(): void {
 let showGlobe = false;
 /** Tiles from the globe's centre to its limb. */
 const GLOBE_HALF = 256;
+
+// — Hexagonal isometric view (src/hex.ts): a VIEW over the
+// same square-grid world, never a second sim. One hex per
+// tile, rotatable camera, data layers, a hex globe and a Tour
+// that flies between named places. The sim, seed determinism
+// and every square-tile system are untouched. —
+let hexMode = false;
+/** Camera rotation in degrees (the HUD steps it in 90s). */
+let hexRotDeg = 0;
+/** The rotation the camera is easing toward. */
+let hexRotTarget = 0;
+let hexGrid = true;
+let hexLayer: HexLayer = 'terrain';
+let hexRoutes = true;
+let lastHexGround: { hexes: number; tiles: number; rotation: number; layer: HexLayer } = { hexes: 0, tiles: 0, rotation: 0, layer: 'terrain' };
+let lastHexGlobe: { hexes: number; landmarks: number; layer: HexLayer } = { hexes: 0, landmarks: 0, layer: 'terrain' };
+/** The Tour: an animated camera flight between real named
+ * places, settlements, volcanoes and landmarks. */
+let tour: { active: boolean; stops: Array<{ name: string; x: number; y: number; kind: string }>; index: number; t: number; from: { x: number; y: number }; to: { x: number; y: number }; dwell: number } | null = null;
+let lastTour: { active: boolean; stop: string | null; index: number; stops: number } = { active: false, stop: null, index: 0, stops: 0 };
+/** Trail dots on the hex globe, cached per bake centre + day. */
+let globeRoutesCache: { key: string; dots: Array<{ x: number; y: number }> } | null = null;
 /** The rendered planet, cached by seed + season + centre. */
 let globeCache: { key: string; canvas: HTMLCanvasElement } | null = null;
 
@@ -3982,6 +4550,9 @@ function drawPlanet(): void {
     gameCtx.arc(mx, my, 3, 0, Math.PI * 2);
     gameCtx.fill();
   }
+  // Hex globe: hexagonal tiles, landmarks and routes over
+  // the planet (a no-op unless hex mode is on).
+  drawHexGlobe(R);
 }
 
 /** The world tile under a screen point on the planet — the
@@ -4258,9 +4829,17 @@ function showPersonCard(id: number): void {
 
 function groundTap(sx: number, sy: number): void {
   if (!people.enabled) return;
-  const s = TILE * zoom;
-  const tx = Math.floor(camera.x + (sx - viewW / 2) / s);
-  const ty = Math.floor(camera.y + (sy - viewH / 2) / s);
+  let tx: number;
+  let ty: number;
+  if (hexMode) {
+    const t = hexScreenToTile(sx, sy, hexView());
+    tx = t.x;
+    ty = t.y;
+  } else {
+    const s = TILE * zoom;
+    tx = Math.floor(camera.x + (sx - viewW / 2) / s);
+    ty = Math.floor(camera.y + (sy - viewH / 2) / s);
+  }
   const id = people.personAt(tx, ty);
   if (id === null) {
     personCard.hidden = true;
@@ -4434,6 +5013,15 @@ function frameBody(now: number): void {
   animTime += dt;
   updateClock(dt);
   updateClockText();
+  // Hex view: the camera rotation eases toward its target
+  // (180°/s) and the Tour advances its flight.
+  if (hexMode) {
+    const d = (((hexRotTarget - hexRotDeg) % 360) + 540) % 360 - 180;
+    if (Math.abs(d) < 0.5) hexRotDeg = hexRotTarget;
+    else hexRotDeg += Math.sign(d) * Math.min(Math.abs(d), 180 * dt);
+    if (hexCompass) hexCompass.style.transform = `rotate(${-hexRotDeg}deg)`;
+    tourAdvance(dt);
+  }
   if(!testMode&&frameCount%3600===0)saveClockState();
   // The sim ticks one game-day at a time, budgeted so a big
   // catch-up never stalls a frame.
@@ -5353,6 +5941,28 @@ function societySitesNow(): SocietySettlement[] {
   plateAt: (x: number, y: number): number => world.plateAt(x, y),
   boundaryAt: (x: number, y: number) => world.boundaryAt(x, y),
   volcanoes: () => world.volcanoes(),
+  // — Hexagonal isometric view (src/hex.ts): a view, never a
+  // sim change — the probe drives it through these. —
+  hexMode: (): boolean => hexMode,
+  setHexMode: (on: boolean) => setHexMode(on),
+  hexRotation: (): number => Math.round(hexRotDeg),
+  setHexRotation: (deg: number) => { hexRotTarget = (((deg % 360) + 360) % 360); hexRotDeg = hexRotTarget; updateHexPanel(); },
+  rotateHex: (dir: number) => rotateHex(dir > 0 ? 1 : -1),
+  hexLayer: (): string => hexLayer,
+  setHexLayer: (l: string) => { if ((HEX_LAYERS as string[]).includes(l)) setHexLayer(l as HexLayer); },
+  hexGrid: (): boolean => hexGrid,
+  setHexGrid: (on: boolean) => { hexGrid = on; updateHexPanel(); },
+  hexRoutes: (): boolean => hexRoutes,
+  setHexRoutes: (on: boolean) => { hexRoutes = on; updateHexPanel(); },
+  hexStats: () => ({ ...lastHexGround, globe: { ...lastHexGlobe } }),
+  hexTileScreen: (x: number, y: number) => { const p = hexTileToScreen(x, y, hexView()); return { x: p.x, y: p.y, depth: p.depth }; },
+  hexScreenTile: (sx: number, sy: number) => hexScreenToTile(sx, sy, hexView()),
+  hexVisibleBounds: () => hexVisibleBounds(),
+  hexLandmarks: () => hexLandmarks(),
+  hexLayerColor: (layer: string, x: number, y: number) => hexLayerColor(layer as HexLayer, x, y, hexColorDeps()).fill,
+  tourStart: () => tourStart(),
+  tourStop: () => tourStop(),
+  tourState: () => ({ ...lastTour }),
   volcanoAt: (x: number, y: number) => world.volcanoAt(x, y),
   plateYears: (): number => world.years,
   // — Disasters (src/disasters.ts): the schedule, the live

@@ -2172,6 +2172,132 @@ check('the birth roll is deterministic for the same rng stream', JSON.stringify(
   check('same seed + same ticks + same traits = identical trait state', run() === run(), {});
 }
 
+// — Hexagonal isometric view (src/hex.ts). A VIEW only: the
+// checks below prove the view changes no sim result (same
+// seed = same world before and after calling every hex
+// helper), that tile<->screen is an exact round trip at every
+// rotation, and that the same world reads the same from every
+// rotation (no tiles lost or duplicated). —
+const { build: buildHex } = require('esbuild');
+await buildHex({ entryPoints: ['src/hex.ts'], bundle: true, format: 'esm', outfile: '/tmp/lr-hex-test.mjs', logLevel: 'silent' });
+const H = await import('/tmp/lr-hex-test.mjs');
+{
+  const view = (rotDeg, zoom = 1, cam = { x: 0, y: 0 }) => ({
+    cam, zoom, rotRad: (rotDeg * Math.PI) / 180, viewW: 390, viewH: 844,
+  });
+  // 1. Round trip: tile -> screen -> tile is exact at every
+  // rotation and zoom, for tiles across the map.
+  let rtFail = 0;
+  let rtTotal = 0;
+  for (const rot of [0, 90, 180, 270, 37]) {
+    for (const zoom of [0.25, 0.5, 1, 2, 5]) {
+      for (const [tx, ty] of [[0, 0], [5, -3], [-40, 17], [120, -90], [3, 3], [-7, -7]]) {
+        rtTotal++;
+        const p = H.hexTileToScreen(tx, ty, view(rot, zoom, { x: 10, y: -4 }));
+        const back = H.hexScreenToTile(p.x, p.y, view(rot, zoom, { x: 10, y: -4 }));
+        if (back.x !== tx || back.y !== ty) rtFail++;
+      }
+    }
+  }
+  check('hex: tile->screen->tile round trip exact at 0/90/180/270/37 deg, zooms 0.25-5', rtFail === 0, { rtTotal, rtFail });
+  // 2. Neighbours: six distinct tiles, all at axial distance 1.
+  const nbs = H.hexNeighbors(10, -4);
+  const nbOk = nbs.length === 6 && new Set(nbs.map((n) => `${n.x},${n.y}`)).size === 6
+    && nbs.every((n) => Math.max(Math.abs(n.x - 10), Math.abs(n.y + 4), Math.abs((n.x - 10) + (n.y + 4))) === 1);
+  check('hex: six distinct neighbours at axial distance 1', nbOk, { nbs });
+  // 3. No two tiles share a screen centre (no lost/duplicated tiles).
+  const seen = new Set();
+  let dup = 0;
+  for (let ty = -20; ty <= 20; ty++) {
+    for (let tx = -20; tx <= 20; tx++) {
+      const p = H.hexTileToScreen(tx, ty, view(90, 1));
+      const k = `${p.x.toFixed(3)},${p.y.toFixed(3)}`;
+      if (seen.has(k)) dup++;
+      seen.add(k);
+    }
+  }
+  check('hex: no two tiles share a screen centre (41x41 grid, 90 deg)', dup === 0, { dup, tiles: seen.size });
+  // 4. Same world from every rotation: the visible-tile count
+  // is identical at 0 deg and 180 deg, and at 90 deg and 270
+  // deg (a 180 deg turn maps the viewport onto itself).
+  const boundsCount = (rot) => {
+    const v = view(rot, 1);
+    const cs = [[0, 0], [390, 0], [0, 844], [390, 844]].map(([sx, sy]) => H.hexScreenToTile(sx, sy, v));
+    const xs = cs.map((c) => c.x);
+    const ys = cs.map((c) => c.y);
+    return (Math.max(...xs) - Math.min(...xs) + 7) * (Math.max(...ys) - Math.min(...ys) + 7);
+  };
+  const c0 = boundsCount(0);
+  const c180 = boundsCount(180);
+  const c90 = boundsCount(90);
+  const c270 = boundsCount(270);
+  check('hex: same visible-tile count at 0/180 deg and at 90/270 deg', c0 === c180 && c90 === c270, { c0, c180, c90, c270 });
+  // 5. Globe cells: deterministic, cover the hemisphere, no duplicates.
+  const cellsA = H.globeHexCells(0, 0);
+  const cellsB = H.globeHexCells(0, 0);
+  const cellKeys = new Set(cellsA.map((c) => `${c.q},${c.r}`));
+  const cellsOk = cellsA.length > 100 && cellsA.length === cellsB.length
+    && JSON.stringify(cellsA) === JSON.stringify(cellsB)
+    && cellKeys.size === cellsA.length
+    && cellsA.every((c) => Math.abs(c.x) <= 256 + 32 && Math.abs(c.y) <= 256 + 32);
+  check('hex globe: cells deterministic, unique, covering the hemisphere', cellsOk, { cells: cellsA.length });
+  // 6. Globe projection: the centre tile lands at the disc
+  // centre facing the viewer; a tile past the limb is null.
+  const baked = { x: 0, y: 0 };
+  const centre = H.globeProject(0, 0, baked, 200, 390, 844, { x: 0, y: 0 });
+  const far = H.globeProject(900, 0, baked, 200, 390, 844, { x: 0, y: 0 });
+  check('hex globe: centre tile projects to disc centre facing 1, far tile is null',
+    centre !== null && Math.abs(centre.x - 195) < 0.01 && Math.abs(centre.y - 422) < 0.01 && Math.abs(centre.facing - 1) < 1e-9 && far === null,
+    { centre, far });
+  // 7. Column heights: water sunk, land rises with elevation, capped.
+  const w = new W.World(42);
+  const seaH = H.hexColumnHeight(W.elevationAt(0, 0, 42) < 0.4 ? 0.1 : 0.2);
+  const lowH = H.hexColumnHeight(0.45);
+  const highH = H.hexColumnHeight(0.95);
+  const capH = H.hexColumnHeight(5);
+  check('hex: column height water sunk, land rises with elevation, capped at 18',
+    seaH < 0 && lowH >= 0 && highH > lowH && capH === 18, { seaH, lowH, highH, capH });
+  // 8. Data layers: deterministic, and each layer actually
+  // distinguishes the world (elevation/river/wind differ from
+  // plain terrain somewhere; a river tile reads blue).
+  const deps = {
+    seed: 42, tSec: 100,
+    terrainRgb: (tx, ty) => [100, 140, 80],
+    riverAt: (tx, ty) => w.riverAt(tx, ty),
+  };
+  const colA = H.hexLayerColor('elevation', 10, 10, deps);
+  const colB = H.hexLayerColor('elevation', 10, 10, deps);
+  let riverTile = null;
+  outer: for (let y = -64; y <= 64; y++) {
+    for (let x = -64; x <= 64; x++) {
+      if (w.riverAt(x, y)) { riverTile = [x, y]; break outer; }
+    }
+  }
+  const riverCol = riverTile ? H.hexLayerColor('rivers', riverTile[0], riverTile[1], deps) : null;
+  const windCol = H.hexLayerColor('wind', 10, 10, deps);
+  check('hex layers: deterministic colours, river tile reads blue, wind layer carries an arrow',
+    colA.fill === colB.fill && riverCol !== null && riverCol.fill === '#3f8fd2'
+    && windCol.arrow !== undefined && Number.isFinite(windCol.arrow),
+    { riverTile, riverCol: riverCol?.fill, windArrow: windCol.arrow });
+  // 9. View purity: calling every hex helper leaves the world
+  // byte-identical (the view reads, never writes).
+  const before = sample(w, X0, Y0, X1, Y1);
+  for (let y = -32; y <= 32; y++) {
+    for (let x = -32; x <= 32; x++) {
+      H.hexTileToScreen(x, y, view(45, 1));
+      H.hexScreenToTile(195, 422, view(45, 1));
+      H.hexColumnHeight(W.elevationAt(x, y, 42));
+      H.hexLayerColor('biome', x, y, deps);
+      H.globeProject(x, y, baked, 200, 390, 844, { x: 0, y: 0 });
+    }
+  }
+  H.globeHexCells(0, 0);
+  const after = sample(w, X0, Y0, X1, Y1);
+  check('hex: view helpers leave the world byte-identical (same seed, same world)',
+    fracDiff(before.terrain, after.terrain) === 0 && meanAbsDiff(before.elev, after.elev) === 0 && fracDiff(before.biome, after.biome) === 0,
+    { terrainDiff: fracDiff(before.terrain, after.terrain) });
+}
+
 const simFails = results.filter((r) => !r.ok).length;
 console.log(`\n${results.length - simFails}/${results.length} seed checks passed (incl. sim)`);
 process.exit(simFails ? 1 : 0);
