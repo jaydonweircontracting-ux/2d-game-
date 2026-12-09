@@ -5162,6 +5162,7 @@ function frameBody(now: number): void {
   // The sim ticks one game-day at a time, budgeted so a big
   // catch-up never stalls a frame.
   sim.sync(day, camera.x, camera.y);
+  wildlife.ensureRegion(camera.x, camera.y);
   wildlife.advanceToDay(day);
   wildlife.updateVisuals(dt);
   if (wildlifeCountsEl && frameCount % 30 === 0) {
