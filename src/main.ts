@@ -65,6 +65,8 @@ import {
 import type { Phase } from './time';
 import {
   makeSprites,
+  houseKindFor,
+  houseVariantFor,
   GRASS_SHADES,
   SNOW_SHADES,
   FLAT_COLORS,
@@ -74,7 +76,7 @@ import {
   TREE_DRAW_SCALE,
   shade,
 } from './sprites';
-import type { Sprite, SpriteSet } from './sprites';
+import type { Sprite, SpriteSet, HouseKind } from './sprites';
 import { GroundCache } from './ground';
 import { windAt, swayAt } from './wind';
 import { Names } from './names';
@@ -1210,6 +1212,11 @@ interface DrawFigure {
   /** Settlement tier of this hut's site (Valdrin V1): 0 hut,
    * 1 timber house, 2 half-timbered town house. */
   tier?: number;
+  /** The hut's own tile — the house variant is picked from
+   * it (Riteborn art direction), so the same house keeps
+   * the same roof/walls/windows every frame. */
+  hx?: number;
+  hy?: number;
   /** A sailing ship (Valdrin V1): drawn from the ship sprite,
    * facing its heading. */
   ship?: { dirX: number; dirY: number } | null;
@@ -1330,13 +1337,17 @@ function drawPersonFigure(baseX: number, baseY: number, person: { facingX: numbe
  * logs, a flickering flame) with its base at (baseX, baseY).
  * The flame flickers with the animation clock, so a lit fire
  * reads as alive; an unlit fire is cold stones and logs. */
-function drawFireFigure(baseX: number, baseY: number, fire: { lit: boolean }, zoom: number): void {
+function drawFireFigure(baseX: number, baseY: number, fire: { id: number; lit: boolean }, zoom: number): void {
   const z = zoom;
-  // Stone ring: five grey dots around the fire.
-  gameCtx.fillStyle = '#8a8a8a';
-  for (let i = 0; i < 5; i++) {
-    const a = (i / 5) * Math.PI * 2;
-    gameCtx.fillRect(baseX + Math.cos(a) * 7 * z - z, baseY - 2 * z + Math.sin(a) * 2.5 * z, 2 * z, 2 * z);
+  // Stone ring: seven varied grey stones around the fire
+  // (Riteborn art direction) — a proper walled hearth,
+  // not five identical dots.
+  for (let i = 0; i < 7; i++) {
+    const a = (i / 7) * Math.PI * 2;
+    const shade = 122 + Math.floor(hash2(i, fire.id, world.seed ^ 0xf1e) * 48);
+    gameCtx.fillStyle = `rgb(${shade}, ${shade}, ${shade + 6})`;
+    const r = 6.5 + (i % 2) * 1.5;
+    gameCtx.fillRect(baseX + Math.cos(a) * r * z - z, baseY - 2 * z + Math.sin(a) * r * 0.38 * z, 2 * z, 2 * z);
   }
   // Crossed logs.
   gameCtx.fillStyle = '#6b4423';
@@ -1578,6 +1589,45 @@ function drawLightOverlays(): { warm: number; night: number } {
   }
   if (warm > 0.3) drawBeams(warm);
   return { warm, night };
+}
+
+/** Night clouds (Riteborn art direction): four large dark
+ * cloud shadows drifting over the night sky. Positions are
+ * tied to game-minutes — about 0.35 px per game-minute —
+ * so they barely move between frames but visibly cross the
+ * screen over an hour of game time. Pure from
+ * (minutesOfDay, seed, viewport), so the probe hook and the
+ * draw pass can never disagree. */
+function nightCloudCircles(): Array<{ x: number; y: number; rx: number; ry: number }> {
+  const out: Array<{ x: number; y: number; rx: number; ry: number }> = [];
+  for (let i = 0; i < 4; i++) {
+    const h1 = hash2(i, 7, world.seed ^ 0xc10d);
+    const h2 = hash2(i, 13, world.seed ^ 0xc10d);
+    const rx = 90 + h1 * 90;
+    const span = viewW + rx * 2 + 200;
+    const x = ((h1 * 1000 + minutesOfDay * 0.35 + i * 311) % span) - rx - 100;
+    out.push({ x, y: 50 + h2 * Math.max(60, viewH - 220), rx, ry: rx * 0.45 });
+  }
+  return out;
+}
+
+function drawNightClouds(night: number): void {
+  if (night <= 0.05) return;
+  for (const c of nightCloudCircles()) {
+    const g = gameCtx.createRadialGradient(c.x, c.y, 0, c.x, c.y, c.rx);
+    g.addColorStop(0, `rgba(2, 4, 12, ${(0.13 * night).toFixed(3)})`);
+    g.addColorStop(0.7, `rgba(2, 4, 12, ${(0.08 * night).toFixed(3)})`);
+    g.addColorStop(1, 'rgba(2, 4, 12, 0)');
+    gameCtx.fillStyle = g;
+    gameCtx.save();
+    gameCtx.translate(c.x, c.y);
+    gameCtx.scale(1, c.ry / c.rx);
+    gameCtx.translate(-c.x, -c.y);
+    gameCtx.beginPath();
+    gameCtx.arc(c.x, c.y, c.rx, 0, Math.PI * 2);
+    gameCtx.fill();
+    gameCtx.restore();
+  }
 }
 
 /** Heavy vignette at night: the edges go near-black. */
@@ -1924,7 +1974,7 @@ function collectFigures(
   if (people.enabled) {
     for (const h of people.hutsList()) {
       if (h.x < x0 || h.x > x1 || h.y < y0 || h.y > y1) continue;
-      figures.push({ baseX: base(h.x, h.y).x, baseY: base(h.x, h.y).y, hut: true, granary: false, flip: h.flip, person: null, fire: null, furnace: null, sturdy: !!h.sturdy, tier: h.tier, shadowRx: 14 });
+      figures.push({ baseX: base(h.x, h.y).x, baseY: base(h.x, h.y).y, hut: true, granary: false, flip: h.flip, person: null, fire: null, furnace: null, sturdy: !!h.sturdy, tier: h.tier, hx: h.x, hy: h.y, shadowRx: 14 });
     }
     for (const t of people.tentsList()) if (t.x >= x0 && t.x <= x1 && t.y >= y0 && t.y <= y1) figures.push({ baseX: base(t.x, t.y).x, baseY: base(t.x, t.y).y, hut: false, tent: true, granary: false, flip: t.flip, person: null, fire: null, furnace: null, sturdy: false, shadowRx: 7 });
     // Granaries: the settlement's food store, golden-roofed.
@@ -2115,10 +2165,17 @@ function drawGroundFigure(f: DrawFigure, s: number, zoom: number): void {
     return;
   }
   if (f.hut) {
-    // A house keeps the appearance it was actually built with.
-    // Population and settlement age must never upgrade its sprite
-    // for free; better materials/tools create better houses later.
-    const sp = f.sturdy ? sprites.stoneHouse : sprites.hut;
+    // A house reads as the settlement it belongs to
+    // (Riteborn art direction, Valdrin V1 tiers): a new camp
+    // is log huts, an established settlement timber houses,
+    // a town half-timbered town houses — the tier IS the
+    // house form, and the probe's town-house check is written
+    // on it. The variant (roof/walls/windows/chimney) is
+    // picked from the hut's own tile, so one house keeps
+    // one face for its whole life.
+    const kind: HouseKind = houseKindFor(f.tier ?? 0, f.sturdy);
+    const arr = sprites[kind];
+    const sp = arr[houseVariantFor(f.hx ?? 0, f.hy ?? 0, world.seed, arr.length)];
     if (f.flip) {
       // Mirror around the hut's centre: the chimney and
       // lit window swap sides, so flipped huts read as
@@ -2280,6 +2337,17 @@ function drawGroundFigure(f: DrawFigure, s: number, zoom: number): void {
       gameCtx.fill();
       gameCtx.fillStyle = '#3a2a18';
       gameCtx.fillRect(f.baseX - 1 * zoom, f.baseY - (h + 0.42) * s, 2 * zoom, 0.42 * s);
+      // Crimson runner at the keep door (Riteborn art
+      // direction — the stone-dungeon red carpet, as an
+      // entrance detail, not a dungeon): a deep-red carpet
+      // runs from the door toward the viewer, edged darker.
+      gameCtx.fillStyle = '#9a2a22';
+      gameCtx.fillRect(f.baseX - 0.14 * s, f.baseY - 0.02 * s, 0.28 * s, 0.55 * s);
+      gameCtx.fillStyle = '#6e1d18';
+      gameCtx.fillRect(f.baseX - 0.14 * s, f.baseY - 0.02 * s, 0.03 * s, 0.55 * s);
+      gameCtx.fillRect(f.baseX + 0.11 * s, f.baseY - 0.02 * s, 0.03 * s, 0.55 * s);
+      gameCtx.fillStyle = '#c8a24a';
+      gameCtx.fillRect(f.baseX - 0.14 * s, f.baseY + 0.5 * s, 0.28 * s, 0.05 * s);
     } else {
       // Scaffold: timber poles and a crossbeam.
       gameCtx.fillStyle = '#8a6a44';
@@ -2857,6 +2925,26 @@ function drawHexGround(): void {
       hexFill(tr.x, tr.y, v, liftAt(tr.x, tr.y), `rgba(96, 74, 48, ${a.toFixed(3)})`);
     }
   }
+  // Cobbled town square (Riteborn art direction): at a
+  // tier-2+ town the ground around the site centre is
+  // cobbled — grass/dirt tiles only, same grey as the
+  // worn-trail cobbles, so the town reads as a town.
+  if (people.enabled) {
+    for (const site of people.siteList()) {
+      if (site.tier < 2) continue;
+      for (let dy = -4; dy <= 4; dy++) {
+        for (let dx = -4; dx <= 4; dx++) {
+          if (Math.abs(dx) + Math.abs(dy) > 4) continue;
+          const tx = site.x + dx;
+          const ty = site.y + dy;
+          if (tx < x0 || tx > x1 || ty < y0 || ty > y1) continue;
+          const terr = world.tileAt(tx, ty);
+          if (terr !== 'grass' && terr !== 'dirt') continue;
+          hexFill(tx, ty, v, liftAt(tx, ty), 'rgba(140, 140, 148, 0.85)');
+        }
+      }
+    }
+  }
   for (const sc of people.scarsIn(x0, y0, x1, y1)) {
     hexFill(sc.x, sc.y, v, liftAt(sc.x, sc.y), `rgba(122, 94, 58, ${(0.55 * sc.strength).toFixed(3)})`);
   }
@@ -2894,6 +2982,7 @@ function drawHexGround(): void {
   // Light, same as the square view: day/night veil, warm
   // rims, night glints, vignette, fireflies, fire glow.
   const { warm, night } = drawLightOverlays();
+  drawNightClouds(night);
   if (warm > 0.35) {
     const sun = sunPosition(minutesOfDay);
     const side = sun.x > 0.5 ? 1 : -1;
@@ -2909,6 +2998,31 @@ function drawHexGround(): void {
       const g = gameCtx.createRadialGradient(cxp, cyp, 0, cxp, cyp, rr);
       g.addColorStop(0, `rgba(255, 190, 110, ${(warm * 0.3).toFixed(3)})`);
       g.addColorStop(1, 'rgba(255, 190, 110, 0)');
+      gameCtx.fillStyle = g;
+      gameCtx.beginPath();
+      gameCtx.arc(cxp, cyp, rr, 0, Math.PI * 2);
+      gameCtx.fill();
+    }
+    gameCtx.restore();
+  }
+  if (night > 0.35) {
+    // Moonlight rims (Riteborn art direction): the same
+    // soft canopy glow as the golden-hour rim, but cool
+    // silver-blue from the moon's side — a moonlit forest.
+    const moon = moonPosition(minutesOfDay);
+    const side = moon.x > 0.5 ? 1 : -1;
+    gameCtx.save();
+    gameCtx.globalCompositeOperation = 'lighter';
+    for (const p of plants) {
+      if (p.kind !== 'tree') continue;
+      const w = p.sprite.w * p.scale * zoom;
+      const h = p.sprite.h * p.scale * zoom;
+      const cxp = p.baseX + side * w * 0.28;
+      const cyp = p.baseY - h * 0.62;
+      const rr = w * 0.42;
+      const g = gameCtx.createRadialGradient(cxp, cyp, 0, cxp, cyp, rr);
+      g.addColorStop(0, `rgba(165, 195, 255, ${(night * 0.15).toFixed(3)})`);
+      g.addColorStop(1, 'rgba(165, 195, 255, 0)');
       gameCtx.fillStyle = g;
       gameCtx.beginPath();
       gameCtx.arc(cxp, cyp, rr, 0, Math.PI * 2);
@@ -3167,6 +3281,28 @@ function drawMain(): void {
     }
   }
 
+  // Cobbled town square (Riteborn art direction): at a
+  // tier-2+ town the ground around the site centre is
+  // cobbled — grass/dirt tiles only, same grey as the
+  // worn-trail cobbles, so the town reads as a town.
+  if (people.enabled) {
+    for (const site of people.siteList()) {
+      if (site.tier < 2) continue;
+      for (let dy = -4; dy <= 4; dy++) {
+        for (let dx = -4; dx <= 4; dx++) {
+          if (Math.abs(dx) + Math.abs(dy) > 4) continue;
+          const tx = site.x + dx;
+          const ty = site.y + dy;
+          if (tx < x0 || tx > x1 || ty < y0 || ty > y1) continue;
+          const terr = world.tileAt(tx, ty);
+          if (terr !== 'grass' && terr !== 'dirt') continue;
+          gameCtx.fillStyle = 'rgba(140, 140, 148, 0.85)';
+          gameCtx.fillRect(ox + tx * s + s * 0.08, oy + ty * s + s * 0.08, s * 0.84, s * 0.84);
+        }
+      }
+    }
+  }
+
   // Ground scars (Valdrin V1): a building wears the grass
   // under it to dirt as it stands, and the scar heals over
   // five days once the building is gone. Drawn live like the
@@ -3220,6 +3356,7 @@ function drawMain(): void {
   drawDisasterWeather(x0, y0, x1, y1, ox, oy, s);
 
   const { warm, night } = drawLightOverlays();
+  drawNightClouds(night);
   if (warm > 0.35) {
     // Orange rims on the sun-facing canopy edge: a soft
     // additive gradient glow hugging the canopy's sun side,
@@ -3239,6 +3376,31 @@ function drawMain(): void {
       const g = gameCtx.createRadialGradient(cxp, cyp, 0, cxp, cyp, rr);
       g.addColorStop(0, `rgba(255, 190, 110, ${(warm * 0.3).toFixed(3)})`);
       g.addColorStop(1, 'rgba(255, 190, 110, 0)');
+      gameCtx.fillStyle = g;
+      gameCtx.beginPath();
+      gameCtx.arc(cxp, cyp, rr, 0, Math.PI * 2);
+      gameCtx.fill();
+    }
+    gameCtx.restore();
+  }
+  if (night > 0.35) {
+    // Moonlight rims (Riteborn art direction): the same
+    // soft canopy glow as the golden-hour rim, but cool
+    // silver-blue from the moon's side — a moonlit forest.
+    const moon = moonPosition(minutesOfDay);
+    const side = moon.x > 0.5 ? 1 : -1;
+    gameCtx.save();
+    gameCtx.globalCompositeOperation = 'lighter';
+    for (const p of plants) {
+      if (p.kind !== 'tree') continue;
+      const w = p.sprite.w * p.scale * zoom;
+      const h = p.sprite.h * p.scale * zoom;
+      const cxp = p.baseX + side * w * 0.28;
+      const cyp = p.baseY - h * 0.62;
+      const rr = w * 0.42;
+      const g = gameCtx.createRadialGradient(cxp, cyp, 0, cxp, cyp, rr);
+      g.addColorStop(0, `rgba(165, 195, 255, ${(night * 0.15).toFixed(3)})`);
+      g.addColorStop(1, 'rgba(165, 195, 255, 0)');
       gameCtx.fillStyle = g;
       gameCtx.beginPath();
       gameCtx.arc(cxp, cyp, rr, 0, Math.PI * 2);
@@ -5830,6 +5992,9 @@ function societySitesNow(): SocietySettlement[] {
   sendPersonTo: (id: number, x: number, y: number): boolean => people.sendPersonTo(id, x, y),
   // Sky effects (golden-hour beams, night fireflies/vignette).
   skyFx: () => skyFxNow(),
+  // Night clouds (Riteborn art direction): the current dark
+  // cloud shadows, for the probe's drift check.
+  nightClouds: () => nightCloudCircles(),
   // — Wind: the live field, the pure field at any moment, the
   // sway of one plant right now, and a test override that pins
   // the wind (probe only; normal play never sets it).

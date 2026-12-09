@@ -398,12 +398,15 @@ const URL = 'http://localhost:8903/';
   check('different seeds move the deposits', dep42.length > 100 && dep99.length > 100 && depJac < 0.8, { dep42: dep42.length, dep99: dep99.length, jaccard: +depJac.toFixed(3) });
 
   // The Elements overlay on the world map: markers you can see,
-  // and tap-to-inspect on a real deposit. The toggle lives on
-  // the main HUD now (the Map button is hidden) — tapping it
-  // opens the map with the overlay on. (The map panel is
-  // full-screen, so the HUD button must be tapped while the
-  // map is closed — the panel covers it when open.)
-  await tapButton(page, 'elements-hud-btn');
+  // and tap-to-inspect on a real deposit. The HUD pickaxe
+  // button was removed upstream (c6f2131) and the Map button
+  // is hidden by user request — so the probe opens the map
+  // with the existing __lr.openMap() hook (already used
+  // elsewhere in this probe) and taps the panel's Elements
+  // button for real to toggle the overlay.
+  await page.evaluate(() => window.__lr.openMap());
+  await sleep(300);
+  await tapButton(page, 'elements-btn');
   await sleep(300);
   const overlay = await page.evaluate(() => ({
     on: window.__lr.elementsOverlay(),
@@ -429,9 +432,8 @@ const URL = 'http://localhost:8903/';
     inspectOk = inspectText.includes(markerTap.element) && inspectText.includes('·');
   }
   check('tapping a deposit marker inspects it', inspectOk, { markerTap, inspectText });
-  // The panel's own Elements button turns the overlay back
-  // off while the map stays open (the HUD button sits behind
-  // the full-screen panel when the map is open).
+  // The panel's Elements button turns the overlay back off
+  // while the map stays open.
   await tapButton(page, 'elements-btn');
   await sleep(300);
   const overlayOff = await page.evaluate(() => window.__lr.elementsOverlay());
@@ -1847,33 +1849,42 @@ const URL = 'http://localhost:8903/';
   // names the place (or says it is unnamed). Pan to the named
   // settlement first — the map centres on the camera, and a
   // settlement 30-80 tiles out is off the map view otherwise.
-  await page.evaluate((site) => { window.__lr.panTo(site.x, site.y); window.__lr.openMap(); }, namedSite0);
-  await sleep(800);
-  const labels = await page.evaluate(() => window.__lr.mapLabels());
-  check('the world map labels named continents, areas and settlements', labels.sites.length >= 1 && (labels.continents.length >= 1 || labels.areas.length >= 1), { continents: labels.continents.length, areas: labels.areas.length, sites: labels.sites.length, firstSite: labels.sites[0]?.name });
-  const namedSite = namedSite0;
-  const inspectTap = await page.evaluate((site) => {
-    const g = window.__lr.mapGeom();
-    const c = document.getElementById('map-canvas');
-    const r = c.getBoundingClientRect();
-    return {
-      x: r.left + ((site.x - g.ox) * g.scale + g.scale / 2) * (r.width / c.width),
-      y: r.top + ((site.y - g.oy) * g.scale + g.scale / 2) * (r.height / c.height),
-    };
-  }, namedSite);
-  await page.touchscreen.tap(inspectTap.x, inspectTap.y);
-  await sleep(300);
-  const placeInspectText = await page.evaluate(() => window.__lr.mapInfo());
-  const placeHere = await page.evaluate((s) => window.__lr.placeNameAt(s.x, s.y), namedSite);
-  check('tap-to-inspect on a settlement shows its name and its place-names', placeInspectText.includes('🏡') && placeInspectText.includes(namedSite.name) && placeInspectText.includes('📍') && (!placeHere.chunk || placeInspectText.includes(placeHere.chunk)), { placeInspectText, placeHere, namedSite: namedSite.name });
-  await page.evaluate(() => window.__lr.closeMap());
-  // The footer names the chunk under the camera once it is
-  // named — pan to a named settlement first.
-  await page.evaluate((site) => { window.__lr.panTo(site.x, site.y); window.__lr.setZoom(1); }, namedSite);
-  await sleep(500);
-  const footer = await page.evaluate(() => document.getElementById('seed-label').textContent);
-  const chunkHere = await page.evaluate((s) => window.__lr.chunkNameAt(s.x, s.y), namedSite);
-  check('the footer names the chunk under the camera once it is named', chunkHere !== null && footer.includes(chunkHere), { footer, chunkHere });
+  // Guarded: upstream delayed settlement naming (b162113), so
+  // a fresh world may have no named site yet — the dependent
+  // checks fail with detail instead of crashing on null.
+  if (namedSite0) {
+    await page.evaluate((site) => { window.__lr.panTo(site.x, site.y); window.__lr.openMap(); }, namedSite0);
+    await sleep(800);
+    const labels = await page.evaluate(() => window.__lr.mapLabels());
+    check('the world map labels named continents, areas and settlements', labels.sites.length >= 1 && (labels.continents.length >= 1 || labels.areas.length >= 1), { continents: labels.continents.length, areas: labels.areas.length, sites: labels.sites.length, firstSite: labels.sites[0]?.name });
+    const namedSite = namedSite0;
+    const inspectTap = await page.evaluate((site) => {
+      const g = window.__lr.mapGeom();
+      const c = document.getElementById('map-canvas');
+      const r = c.getBoundingClientRect();
+      return {
+        x: r.left + ((site.x - g.ox) * g.scale + g.scale / 2) * (r.width / c.width),
+        y: r.top + ((site.y - g.oy) * g.scale + g.scale / 2) * (r.height / c.height),
+      };
+    }, namedSite);
+    await page.touchscreen.tap(inspectTap.x, inspectTap.y);
+    await sleep(300);
+    const placeInspectText = await page.evaluate(() => window.__lr.mapInfo());
+    const placeHere = await page.evaluate((s) => window.__lr.placeNameAt(s.x, s.y), namedSite);
+    check('tap-to-inspect on a settlement shows its name and its place-names', placeInspectText.includes('🏡') && placeInspectText.includes(namedSite.name) && placeInspectText.includes('📍') && (!placeHere.chunk || placeInspectText.includes(placeHere.chunk)), { placeInspectText, placeHere, namedSite: namedSite.name });
+    await page.evaluate(() => window.__lr.closeMap());
+    // The footer names the chunk under the camera once it is
+    // named — pan to a named settlement first.
+    await page.evaluate((site) => { window.__lr.panTo(site.x, site.y); window.__lr.setZoom(1); }, namedSite);
+    await sleep(500);
+    const footer = await page.evaluate(() => document.getElementById('seed-label').textContent);
+    const chunkHere = await page.evaluate((s) => window.__lr.chunkNameAt(s.x, s.y), namedSite);
+    check('the footer names the chunk under the camera once it is named', chunkHere !== null && footer.includes(chunkHere), { footer, chunkHere });
+  } else {
+    check('the world map labels named continents, areas and settlements', false, { namedSite0 });
+    check('tap-to-inspect on a settlement shows its name and its place-names', false, { namedSite0 });
+    check('the footer names the chunk under the camera once it is named', false, { namedSite0 });
+  }
   // Named chunks in a block are all different.
   const chunkBlock = await page.evaluate(() => {
     const out = [];
@@ -3625,6 +3636,94 @@ const URL = 'http://localhost:8903/';
     };
   }
   check('a town house renders: plaster, dark timber, coloured roof', townHut !== null && townPx.plaster > 20 && townPx.timber > 10 && townPx.roof > 10, { townHut, townPx });
+
+  // — Riteborn art direction: varied roofs, cobbled town
+  // square, mullioned lit windows, drifting night clouds,
+  // crimson carpet at the keep door. —
+  // Varied roofs: at least two of the four town-house roof
+  // colours render at a tier-2 town, counted tight (±10)
+  // so a slate roof is not a stall awning and a red roof
+  // is not a sail band. (Brown roof and bridge planks
+  // share a colour, so brown alone can never pass this.)
+  const t2Site = await page.evaluate(() => {
+    const t2 = window.__lr.siteTiers().filter((t) => t.tier === 2);
+    if (!t2.length) return null;
+    const s = t2[0];
+    window.__lr.panTo(s.x, s.y);
+    window.__lr.setZoom(2);
+    window.__lr.setTime(12 * 60);
+    return s;
+  });
+  const roofColours = [];
+  if (t2Site) {
+    await sleep(500);
+    for (const [name, rgb] of [['red', [138, 59, 46]], ['slate', [74, 90, 106]], ['brown', [107, 74, 46]], ['green', [90, 106, 58]]]) {
+      const n = await countPixels(page, 'game', rgb, 10);
+      if (n > 10) roofColours.push(name);
+    }
+  }
+  check('riteborn: town-house roofs vary — at least two roof colours at a tier-2 town', t2Site !== null && roofColours.length >= 2, { t2Site, roofColours });
+  // Cobbled town square: cobble grey at the tier-2 site
+  // centre, noon, zoom 2.
+  let squarePx = 0;
+  if (t2Site) squarePx = await countPixels(page, 'game', [140, 140, 148]);
+  check('riteborn: a tier-2 town has a cobbled square', t2Site !== null && squarePx > 20, { t2Site, squarePx });
+  // Mullioned lit windows: the amber window lights of the
+  // town houses, counted in a box around the town hut at
+  // screen centre so stall gold and bunting cannot stand in.
+  let windowPx = 0;
+  if (townHut) {
+    await page.evaluate((h) => { window.__lr.panTo(h.x, h.y); window.__lr.setZoom(2); window.__lr.setTime(12 * 60); }, townHut);
+    await sleep(500);
+    windowPx = await page.evaluate(() => {
+      const c = document.getElementById('game');
+      const ctx = c.getContext('2d');
+      const d = ctx.getImageData(0, 0, c.width, c.height).data;
+      let n = 0;
+      const cx = Math.floor(c.width / 2);
+      const cy = Math.floor(c.height / 2);
+      for (let y = cy - 110; y < cy + 20; y++) {
+        if (y < 0 || y >= c.height) continue;
+        for (let x = cx - 50; x < cx + 50; x++) {
+          if (x < 0 || x >= c.width) continue;
+          const i = (y * c.width + x) * 4;
+          if (Math.abs(d[i] - 232) <= 28 && Math.abs(d[i + 1] - 184) <= 28 && Math.abs(d[i + 2] - 74) <= 28) n++;
+        }
+      }
+      return n;
+    });
+  }
+  check('riteborn: mullioned lit windows on the town houses', townHut !== null && windowPx > 10, { townHut, windowPx });
+  // Night clouds: four dark cloud shadows exist at night
+  // and drift with game time (0.35 px per game-minute, so
+  // an hour of game time moves each cloud ~21 px).
+  const cloudsA = await page.evaluate(() => { window.__lr.setTime(22 * 60); return window.__lr.nightClouds(); });
+  await sleep(300);
+  const cloudsB = await page.evaluate(() => { window.__lr.setTime(23 * 60); return window.__lr.nightClouds(); });
+  const cloudDrift = cloudsA.length === 4 && cloudsB.length === 4
+    ? cloudsA.map((c, i) => Math.abs(cloudsB[i].x - c.x))
+    : [];
+  check('riteborn: night clouds exist and drift with game time', cloudDrift.length === 4 && cloudDrift.every((d) => d > 10 && d < 60), { cloudsA, cloudsB, cloudDrift });
+  // Crimson carpet: force a castle at the tier-2 site and
+  // count the red runner at the keep door.
+  let carpetPx = 0;
+  let carpetInfo = null;
+  if (t2Site) {
+    carpetInfo = await page.evaluate((site) => {
+      const forced = window.__lr.forceCastle(site);
+      const castle = window.__lr.castleAt(site);
+      if (!forced || !castle || castle.builtDay === null) return { forced, castle };
+      window.__lr.panTo(castle.x, castle.y);
+      window.__lr.setZoom(2);
+      window.__lr.setTime(12 * 60);
+      return { forced, castle };
+    }, t2Site.site);
+    if (carpetInfo?.castle?.builtDay !== null) {
+      await sleep(500);
+      carpetPx = await countPixels(page, 'game', [154, 42, 34]);
+    }
+  }
+  check('riteborn: crimson carpet runs at the keep door', carpetInfo?.castle?.builtDay !== null && carpetPx > 3, { carpetInfo, carpetPx });
   // Water: foam lines on the shore, and the surface twinkles
   // between frames.
   const shore = await page.evaluate(() => {

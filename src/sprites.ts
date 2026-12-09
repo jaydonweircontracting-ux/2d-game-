@@ -11,7 +11,7 @@
 // pixel art, not smooth vector blobs. Trees come in 3 seeded
 // variants per species, so a forest is never a row of clones.
 
-import { mulberry32, TREE_INFO } from './world';
+import { hash2, mulberry32, TREE_INFO } from './world';
 import type { TreeSpecies } from './world';
 
 export type Season = 0 | 1 | 2 | 3;
@@ -55,8 +55,12 @@ export interface SpriteSet {
   /** Arching fern fronds (forest floor). */
   fern: Sprite;
   /** A small wooden hut: log walls, thatch roof, door and a
-   * lit window — what people build when they have 5 wood. */
-  hut: Sprite;
+   * lit window — what people build when they have 5 wood.
+   * Three variants (thatch tone, chimney side, window side),
+   * picked by hut hash so a camp reads as varied houses.
+   * Riteborn art direction: a steep gable roof, stone
+   * chimney, mullioned lit window. 16x17 logical px. */
+  hut: Sprite[];
   /** A granary storehouse: log walls, golden thatch, grain
    * sacks by the door — where a settlement keeps its grain,
    * flour and bread (Milestone 5). */
@@ -68,16 +72,18 @@ export interface SpriteSet {
   furnace: Sprite;
   /** A stone-and-timber house: grey stone walls under the
    * same thatch roof as a hut — what a bronze or iron tool
-   * builds (Milestone 6). */
-  stoneHouse: Sprite;
+   * builds (Milestone 6). Two variants (thatch or slate
+   * roof). 16x17 logical px. */
+  stoneHouse: Sprite[];
   /** A sailing ship: dark hull, mast, a white sail with a
    * red band and a small flag — Valdrin V1, sails the rivers
    * and coasts on a fixed route. */
   ship: Sprite;
   /** A timber house: dark log walls under a shingle roof,
    * chimney and lit window — what a hut grows into when its
-   * settlement is established (Valdrin V1, tier 1). */
-  timberHouse: Sprite;
+   * settlement is established (Valdrin V1, tier 1). Two
+   * variants (shingle tone, window side). 18x20 logical px. */
+  timberHouse: Sprite[];
   /** Half-timbered town houses, one per roof colour (red,
    * slate, brown, moss): white plaster, dark timber frame,
    * two storeys, chimney, lit windows — what a timber house
@@ -821,6 +827,27 @@ function branchSprite(rng: () => number): Sprite {
   return finish(c, 18, 6, 9, y + 2);
 }
 
+/** Which house form a settlement tier builds (Valdrin V1
+ * tiers are the architecture: 0 = camp of huts, 1 =
+ * timber houses, 2+ = half-timbered town). A sturdy hut
+ * (built with metal tools and stone) keeps its stone
+ * form at tier 0–1; a town house is the grown form of
+ * the whole settlement. Pure — no canvas, seed-testable. */
+export type HouseKind = 'hut' | 'stoneHouse' | 'timberHouse' | 'townHouse';
+export function houseKindFor(tier: number, sturdy: boolean): HouseKind {
+  if (tier >= 2) return 'townHouse';
+  if (tier === 1) return sturdy ? 'stoneHouse' : 'timberHouse';
+  return sturdy ? 'stoneHouse' : 'hut';
+}
+
+/** Which variant of a house kind a hut at (x, y) gets:
+ * the hut's own hash, so the same hut always draws the
+ * same variant on every seed and every frame. Pure. */
+export function houseVariantFor(x: number, y: number, seed: number, count: number): number {
+  if (count <= 1) return 0;
+  return Math.floor(hash2(x, y, seed ^ 0xA11CE) * count) % count;
+}
+
 /** Build the whole sprite set for a season. Deterministic:
  * the same season always builds the same sprites. */
 export function makeSprites(season: Season): SpriteSet {
@@ -895,43 +922,60 @@ export function makeSprites(season: Season): SpriteSet {
     branch: [branchSprite(mulberry32(0xb9a1)), branchSprite(mulberry32(0xb9a2))],
     mushroom: mushroomSprite(mulberry32(0x6a9a)),
     fern: fernSprite(mulberry32(0xfe9a)),
-    hut: hutSprite(),
+    hut: [hutSprite(0), hutSprite(1), hutSprite(2)],
     granary: granarySprite(),
     furnace: furnaceSprite(),
-    stoneHouse: stoneHouseSprite(),
+    stoneHouse: [stoneHouseSprite(0), stoneHouseSprite(1)],
     ship: shipSprite(),
-    timberHouse: timberHouseSprite(),
+    timberHouse: [timberHouseSprite(0), timberHouseSprite(1)],
     townHouse: TOWN_ROOFS.map(([r, d]) => townHouseSprite(r, d)),
     stall: [stallSprite('red'), stallSprite('blue')],
   };
 }
 
-/** A small wooden hut: log walls, a thatch roof, a door and a
- * lit window. 16x15 logical px, anchored at the base centre. */
-function hutSprite(): Sprite {
-  const [c, ctx] = mkCanvas(16, 15);
-  // Thatch roof: stacked rows widening to the eaves, with a
-  // darker edge and a pale ridge.
-  const rows: Array<[number, number]> = [[7, 2], [6, 4], [5, 6], [4, 8], [3, 10], [2, 12], [1, 14]];
+/** A small wooden hut: log walls, a steep gabled thatch
+ * roof, a stone chimney and a mullioned lit window.
+ * 16x17 logical px, anchored at the base centre. Three
+ * variants: thatch tone, chimney side and window side
+ * vary by hash, so a camp reads as varied houses, not
+ * clones. The thatch and log base colours stay inside the
+ * probe's hut pin (thatch 194,154,74 ±14; wall 138,106,68
+ * ±14) in every variant. */
+function hutSprite(variant: number): Sprite {
+  const [c, ctx] = mkCanvas(16, 17);
+  // Thatch tones per variant — all inside the probe pin.
+  const thatch = variant === 1 ? '#b8903f' : variant === 2 ? '#cf9f52' : '#c29a4a';
+  const ridge = variant === 1 ? '#cda452' : variant === 2 ? '#e0b96a' : '#d8b25e';
+  const eave = variant === 1 ? '#9a7a36' : variant === 2 ? '#b0823f' : '#a8823a';
+  const wall = variant === 1 ? '#7d5f3a' : variant === 2 ? '#966f47' : '#8a6a44';
+  // Steep gable roof: nine rows, narrow peak to wide eaves.
+  const rows: Array<[number, number]> = [[7, 2], [6, 4], [6, 4], [5, 6], [5, 6], [4, 8], [4, 8], [3, 10], [2, 12]];
   rows.forEach(([x, w], i) => {
-    px(ctx, x, i, w, 1, i === 0 ? '#d8b25e' : i === rows.length - 1 ? '#a8823a' : '#c29a4a');
+    px(ctx, x, i, w, 1, i === 0 ? ridge : i === rows.length - 1 ? eave : thatch);
   });
-  // Chimney on the roof's right slope.
-  px(ctx, 11, 2, 2, 3, '#8d8d94');
-  px(ctx, 11, 2, 2, 1, '#6e6e75');
-  // Log walls.
-  px(ctx, 3, 7, 10, 7, '#8a6a44');
-  px(ctx, 3, 7, 10, 1, '#a8823a');
-  px(ctx, 3, 9, 10, 1, '#6b4a2b');
+  // Stone chimney on the roof's slope — left on variant 1,
+  // right on the others.
+  const chX = variant === 1 ? 3 : 11;
+  px(ctx, chX, 2, 2, 4, '#8d8d94');
+  px(ctx, chX, 2, 2, 1, '#6e6e75');
+  // Log walls with a pale top course and dark log lines.
+  px(ctx, 3, 9, 10, 7, wall);
+  px(ctx, 3, 9, 10, 1, '#a8823a');
   px(ctx, 3, 11, 10, 1, '#6b4a2b');
-  px(ctx, 3, 13, 10, 1, '#5a3d24');
-  // Door, centred, with a lit window beside it.
-  px(ctx, 7, 10, 2, 4, '#3a2a18');
-  px(ctx, 4, 9, 2, 2, '#ffd97a');
-  px(ctx, 4, 9, 2, 1, '#e8b84a');
+  px(ctx, 3, 13, 10, 1, '#6b4a2b');
+  px(ctx, 3, 15, 10, 1, '#5a3d24');
+  // Door, centred. Mullioned lit window beside it — left
+  // on variants 0/1, right on variant 2.
+  px(ctx, 7, 12, 2, 4, '#3a2a18');
+  const winX = variant === 2 ? 9 : 4;
+  px(ctx, winX, 11, 1, 2, '#ffd97a');
+  px(ctx, winX + 1, 11, 1, 2, '#3a2a18');
+  px(ctx, winX + 2, 11, 1, 2, '#ffd97a');
+  px(ctx, winX, 11, 1, 1, '#e8b84a');
+  px(ctx, winX + 2, 11, 1, 1, '#e8b84a');
   // Stone step at the door.
-  px(ctx, 6, 14, 4, 1, '#8d8d94');
-  return finish(c, 16, 15, 8, 15);
+  px(ctx, 6, 16, 4, 1, '#8d8d94');
+  return finish(c, 16, 17, 8, 17);
 }
 
 /** A granary storehouse: same log-and-thatch build as a hut,
@@ -992,33 +1036,48 @@ function furnaceSprite(): Sprite {
   return finish(c, 16, 15, 8, 15);
 }
 
-/** A stone-and-timber house: the hut's thatch roof and door
- * over grey stone walls instead of logs — what a bronze or
- * iron tool builds (Milestone 6). 16x15 logical px, anchored
- * at the base centre, so it swaps in for a hut tile-for-tile. */
-function stoneHouseSprite(): Sprite {
-  const [c, ctx] = mkCanvas(16, 15);
-  // Thatch roof: the hut's roof, unchanged.
-  const rows: Array<[number, number]> = [[7, 2], [6, 4], [5, 6], [4, 8], [3, 10], [2, 12], [1, 14]];
+/** A stone-and-timber house: the hut's steep gable and
+ * door over grey stone walls instead of logs — what a
+ * bronze or iron tool builds (Milestone 6). Two variants:
+ * thatch roof on grey stone, or dark slate roof on
+ * darker stone. 16x17 logical px, anchored at the base
+ * centre, so it swaps in for a hut tile-for-tile. */
+function stoneHouseSprite(variant: number): Sprite {
+  const [c, ctx] = mkCanvas(16, 17);
+  // Variant 1: slate roof, darker stone. Variant 0: the
+  // hut's thatch over grey stone.
+  const slate = variant === 1;
+  const roof = slate ? '#4a5a6a' : '#c29a4a';
+  const ridge = slate ? '#38444f' : '#d8b25e';
+  const eave = slate ? '#38444f' : '#a8823a';
+  const stone = slate ? '#6b6b74' : '#8d8d94';
+  const stoneTop = slate ? '#7d7d84' : '#a9a9b0';
+  const mortar = slate ? '#55555c' : '#6e6e75';
+  const base = slate ? '#4a4a51' : '#5a5a60';
+  // Steep gable roof, like the hut's.
+  const rows: Array<[number, number]> = [[7, 2], [6, 4], [6, 4], [5, 6], [5, 6], [4, 8], [4, 8], [3, 10], [2, 12]];
   rows.forEach(([x, w], i) => {
-    px(ctx, x, i, w, 1, i === 0 ? '#d8b25e' : i === rows.length - 1 ? '#a8823a' : '#c29a4a');
+    px(ctx, x, i, w, 1, i === 0 ? ridge : i === rows.length - 1 ? eave : roof);
   });
   // Chimney on the roof's right slope.
-  px(ctx, 11, 2, 2, 3, '#8d8d94');
+  px(ctx, 11, 2, 2, 4, '#8d8d94');
   px(ctx, 11, 2, 2, 1, '#6e6e75');
   // Stone walls with mortar lines.
-  px(ctx, 3, 7, 10, 7, '#8d8d94');
-  px(ctx, 3, 7, 10, 1, '#a9a9b0');
-  px(ctx, 3, 9, 10, 1, '#6e6e75');
-  px(ctx, 3, 11, 10, 1, '#6e6e75');
-  px(ctx, 3, 13, 10, 1, '#5a5a60');
-  // Door, centred, with a lit window beside it.
-  px(ctx, 7, 10, 2, 4, '#3a2a18');
-  px(ctx, 4, 9, 2, 2, '#ffd97a');
-  px(ctx, 4, 9, 2, 1, '#e8b84a');
+  px(ctx, 3, 9, 10, 7, stone);
+  px(ctx, 3, 9, 10, 1, stoneTop);
+  px(ctx, 3, 11, 10, 1, mortar);
+  px(ctx, 3, 13, 10, 1, mortar);
+  px(ctx, 3, 15, 10, 1, base);
+  // Door, centred, with a mullioned lit window beside it.
+  px(ctx, 7, 12, 2, 4, '#3a2a18');
+  px(ctx, 4, 11, 1, 2, '#ffd97a');
+  px(ctx, 5, 11, 1, 2, '#3a2a18');
+  px(ctx, 6, 11, 1, 2, '#ffd97a');
+  px(ctx, 4, 11, 1, 1, '#e8b84a');
+  px(ctx, 6, 11, 1, 1, '#e8b84a');
   // Stone step at the door.
-  px(ctx, 6, 14, 4, 1, '#6e6e75');
-  return finish(c, 16, 15, 8, 15);
+  px(ctx, 6, 16, 4, 1, '#6e6e75');
+  return finish(c, 16, 17, 8, 17);
 }
 
 /** A sailing ship: dark hull, mast, white sail with a red
@@ -1049,34 +1108,43 @@ function shipSprite(): Sprite {
   return finish(c, 20, 16, 10, 15);
 }
 
-/** A timber house: dark log walls under a shingle roof, with
- * a chimney and a lit window — the hut's grown-up form.
- * 18x20 logical px, anchored at the base centre. */
-function timberHouseSprite(): Sprite {
+/** A timber house: dark log walls under a steep shingle
+ * roof, with a stone chimney and mullioned lit windows —
+ * the hut's grown-up form. Two variants: shingle tone and
+ * window sides vary. 18x20 logical px, anchored at the
+ * base centre. */
+function timberHouseSprite(variant: number): Sprite {
   const [c, ctx] = mkCanvas(18, 20);
-  // Shingle roof: steep rows, dark grey-brown.
-  const rows: Array<[number, number]> = [[8, 2], [7, 4], [6, 6], [5, 8], [4, 10], [3, 12], [2, 14], [1, 16]];
+  // Shingle roof: ten steep rows. Variant 1 is darker.
+  const shingle = variant === 1 ? '#4a3a2e' : '#5a4a3a';
+  const shingleAlt = variant === 1 ? '#5a4836' : '#6b5844';
+  const rows: Array<[number, number]> = [[8, 2], [7, 4], [7, 4], [6, 6], [6, 6], [5, 8], [5, 8], [4, 10], [3, 12], [2, 14]];
   rows.forEach(([x, w], i) => {
-    px(ctx, x, i, w, 1, i === 0 ? '#7a6a54' : i % 2 === 0 ? '#5a4a3a' : '#6b5844');
+    px(ctx, x, i, w, 1, i === 0 ? '#7a6a54' : i % 2 === 0 ? shingle : shingleAlt);
   });
   // Chimney on the roof's right slope.
   px(ctx, 13, 2, 2, 4, '#8d8d94');
   px(ctx, 13, 2, 2, 1, '#6e6e75');
   // Dark log walls with horizontal lines.
-  px(ctx, 3, 8, 12, 10, '#6b4a2b');
-  px(ctx, 3, 8, 12, 1, '#8a6a44');
-  px(ctx, 3, 10, 12, 1, '#54371f');
+  px(ctx, 3, 10, 12, 10, '#6b4a2b');
+  px(ctx, 3, 10, 12, 1, '#8a6a44');
   px(ctx, 3, 12, 12, 1, '#54371f');
   px(ctx, 3, 14, 12, 1, '#54371f');
-  px(ctx, 3, 16, 12, 1, '#4a2e1a');
-  // Door, centred, with a lit window beside it and a small
-  // upper window under the eaves.
-  px(ctx, 8, 13, 2, 5, '#2e2012');
-  px(ctx, 5, 12, 2, 2, '#ffd97a');
-  px(ctx, 5, 12, 2, 1, '#e8b84a');
-  px(ctx, 12, 9, 2, 2, '#ffd97a');
+  px(ctx, 3, 16, 12, 1, '#54371f');
+  px(ctx, 3, 19, 12, 1, '#4a2e1a');
+  // Door, centred. Mullioned lit windows — one low on the
+  // left, one high on the right (mirrored on variant 1).
+  px(ctx, 8, 14, 2, 5, '#2e2012');
+  const loX = variant === 1 ? 11 : 5;
+  const hiX = variant === 1 ? 5 : 11;
+  px(ctx, loX, 13, 1, 2, '#ffd97a');
+  px(ctx, loX + 1, 13, 1, 2, '#3a2a18');
+  px(ctx, loX + 2, 13, 1, 2, '#ffd97a');
+  px(ctx, hiX, 11, 1, 2, '#ffd97a');
+  px(ctx, hiX + 1, 11, 1, 2, '#3a2a18');
+  px(ctx, hiX + 2, 11, 1, 2, '#ffd97a');
   // Stone step at the door.
-  px(ctx, 7, 18, 4, 1, '#8d8d94');
+  px(ctx, 7, 19, 4, 1, '#8d8d94');
   return finish(c, 18, 20, 9, 20);
 }
 
@@ -1090,14 +1158,17 @@ const TOWN_ROOFS: Array<[string, string]> = [
 ];
 
 /** A half-timbered town house: white plaster, dark timber
- * frame, two storeys, chimney, two lit windows. 18x24
- * logical px, anchored at the base centre — taller than a
- * timber house, so a town reads as grown, not just bigger
- * huts. */
+ * frame, two storeys, a stone foundation course, chimney,
+ * two mullioned lit windows. 18x24 logical px, anchored
+ * at the base centre — taller than a timber house, so a
+ * town reads as grown, not just bigger huts. The plaster,
+ * timber and roof colours are the probe's V1 pin — kept
+ * exact; the gothic restyle is in the geometry (steeper
+ * gable, foundation, mullions), not the palette. */
 function townHouseSprite(roof: string, roofDark: string): Sprite {
   const [c, ctx] = mkCanvas(18, 24);
-  // Gabled roof: steep rows in the house's roof colour.
-  const rows: Array<[number, number]> = [[8, 2], [7, 4], [6, 6], [5, 8], [4, 10], [3, 12], [2, 14], [1, 16]];
+  // Steep gabled roof: ten rows in the house's roof colour.
+  const rows: Array<[number, number]> = [[8, 2], [7, 4], [7, 4], [6, 6], [6, 6], [5, 8], [5, 8], [4, 10], [3, 12], [2, 14]];
   rows.forEach(([x, w], i) => {
     px(ctx, x, i, w, 1, i === 0 ? roof : i % 2 === 0 ? roofDark : roof);
   });
@@ -1105,28 +1176,39 @@ function townHouseSprite(roof: string, roofDark: string): Sprite {
   px(ctx, 13, 2, 2, 4, '#8d8d94');
   px(ctx, 13, 2, 2, 1, '#6e6e75');
   // Plaster walls.
-  px(ctx, 3, 8, 12, 14, '#e8ddc4');
-  px(ctx, 3, 8, 12, 1, '#f2ead8');
+  px(ctx, 3, 10, 12, 14, '#e8ddc4');
+  px(ctx, 3, 10, 12, 1, '#f2ead8');
+  // Stone foundation course along the base.
+  px(ctx, 3, 22, 12, 2, '#8d8d94');
+  px(ctx, 3, 22, 12, 1, '#a9a9b0');
+  px(ctx, 3, 23, 12, 1, '#6e6e75');
   // Dark timber frame: verticals, horizontals, diagonals.
-  px(ctx, 3, 8, 1, 14, '#3a2a1c');
-  px(ctx, 14, 8, 1, 14, '#3a2a1c');
-  px(ctx, 8, 8, 1, 14, '#3a2a1c');
-  px(ctx, 3, 8, 12, 1, '#3a2a1c');
-  px(ctx, 3, 14, 12, 1, '#3a2a1c');
+  px(ctx, 3, 10, 1, 14, '#3a2a1c');
+  px(ctx, 14, 10, 1, 14, '#3a2a1c');
+  px(ctx, 8, 10, 1, 14, '#3a2a1c');
+  px(ctx, 3, 10, 12, 1, '#3a2a1c');
+  px(ctx, 3, 16, 12, 1, '#3a2a1c');
   px(ctx, 3, 21, 12, 1, '#3a2a1c');
-  px(ctx, 4, 9, 1, 1, '#3a2a1c');
-  px(ctx, 5, 10, 1, 1, '#3a2a1c');
-  px(ctx, 12, 9, 1, 1, '#3a2a1c');
-  px(ctx, 11, 10, 1, 1, '#3a2a1c');
-  px(ctx, 4, 15, 1, 1, '#3a2a1c');
-  px(ctx, 5, 16, 1, 1, '#3a2a1c');
-  px(ctx, 12, 15, 1, 1, '#3a2a1c');
-  px(ctx, 11, 16, 1, 1, '#3a2a1c');
-  // Two lit windows (one per storey) and a door with a step.
-  px(ctx, 5, 9, 2, 2, '#ffd97a');
-  px(ctx, 5, 9, 2, 1, '#e8b84a');
-  px(ctx, 11, 15, 2, 2, '#ffd97a');
-  px(ctx, 11, 15, 2, 1, '#e8b84a');
+  px(ctx, 4, 11, 1, 1, '#3a2a1c');
+  px(ctx, 5, 12, 1, 1, '#3a2a1c');
+  px(ctx, 12, 11, 1, 1, '#3a2a1c');
+  px(ctx, 11, 12, 1, 1, '#3a2a1c');
+  px(ctx, 4, 17, 1, 1, '#3a2a1c');
+  px(ctx, 5, 18, 1, 1, '#3a2a1c');
+  px(ctx, 12, 17, 1, 1, '#3a2a1c');
+  px(ctx, 11, 18, 1, 1, '#3a2a1c');
+  // Two mullioned lit windows (one per storey) and a door
+  // with a step.
+  px(ctx, 5, 11, 1, 2, '#ffd97a');
+  px(ctx, 6, 11, 1, 2, '#3a2a1c');
+  px(ctx, 7, 11, 1, 2, '#ffd97a');
+  px(ctx, 5, 11, 1, 1, '#e8b84a');
+  px(ctx, 7, 11, 1, 1, '#e8b84a');
+  px(ctx, 11, 17, 1, 2, '#ffd97a');
+  px(ctx, 12, 17, 1, 2, '#3a2a1c');
+  px(ctx, 13, 17, 1, 2, '#ffd97a');
+  px(ctx, 11, 17, 1, 1, '#e8b84a');
+  px(ctx, 13, 17, 1, 1, '#e8b84a');
   px(ctx, 7, 17, 2, 5, '#2e2012');
   px(ctx, 6, 22, 4, 1, '#8d8d94');
   return finish(c, 18, 24, 9, 24);

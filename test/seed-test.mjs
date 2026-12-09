@@ -2311,6 +2311,51 @@ const H = await import('/tmp/lr-hex-test.mjs');
     { terrainDiff: fracDiff(before.terrain, after.terrain) });
 }
 
+// — Riteborn art direction (src/sprites.ts): house kinds
+// follow settlement tier, and the variant (roof/walls/
+// windows/chimney) is deterministic per hut tile, so one
+// house keeps one face. The rendered pixel colours stay
+// pinned by the browser probe, not here — makeSprites needs
+// a canvas, so this section tests only the pure helpers. —
+const { build: buildSprites } = require('esbuild');
+await buildSprites({ entryPoints: ['src/sprites.ts'], bundle: true, format: 'esm', outfile: '/tmp/lr-sprites-test.mjs', logLevel: 'silent' });
+const SPR = await import('/tmp/lr-sprites-test.mjs');
+{
+  // 1. Tier -> house form, sturdy huts stay stone at tier 0/1.
+  const cases = [
+    [0, false, 'hut'], [0, true, 'stoneHouse'],
+    [1, false, 'timberHouse'], [1, true, 'stoneHouse'],
+    [2, false, 'townHouse'], [2, true, 'townHouse'],
+    [3, false, 'townHouse'],
+  ];
+  const bad = cases.filter(([tier, sturdy, want]) => SPR.houseKindFor(tier, sturdy) !== want);
+  check('riteborn: houseKindFor maps tier+sturdy to house form', bad.length === 0, { bad });
+  // 2. Variants deterministic per tile, always in range.
+  let rangeFail = 0;
+  let detFail = 0;
+  for (let y = -20; y < 20; y++) {
+    for (let x = -20; x < 20; x++) {
+      for (const count of [2, 3, 4]) {
+        const v = SPR.houseVariantFor(x, y, 42, count);
+        if (!Number.isInteger(v) || v < 0 || v >= count) rangeFail++;
+        if (SPR.houseVariantFor(x, y, 42, count) !== v) detFail++;
+      }
+    }
+  }
+  check('riteborn: houseVariantFor deterministic and in range', rangeFail === 0 && detFail === 0, { rangeFail, detFail });
+  // 3. Variants actually vary across tiles (houses are not clones).
+  const seen = new Set();
+  for (let y = -10; y < 10; y++) for (let x = -10; x < 10; x++) seen.add(SPR.houseVariantFor(x, y, 42, 3));
+  check('riteborn: house variants vary across tiles', seen.size >= 2, { variants: [...seen] });
+  // 4. A different seed picks different variants sometimes
+  // (same seed = same houses, different seed = different town).
+  let seedDiff = 0;
+  for (let y = -10; y < 10; y++) for (let x = -10; x < 10; x++) {
+    if (SPR.houseVariantFor(x, y, 42, 3) !== SPR.houseVariantFor(x, y, 7, 3)) seedDiff++;
+  }
+  check('riteborn: house variants differ across seeds', seedDiff > 20, { seedDiff });
+}
+
 const simFails = results.filter((r) => !r.ok).length;
 console.log(`\n${results.length - simFails}/${results.length} seed checks passed (incl. sim)`);
 process.exit(simFails ? 1 : 0);
