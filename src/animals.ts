@@ -120,6 +120,7 @@ export class Wildlife {
   private visuals = new Map<number, AnimalVisual>();
   private nextId = 1;
   private nextGroupId = 1;
+  private populatedRegions = new Set<string>();
   private lastDay = 0;
   private births = 0;
   private deaths = 0;
@@ -162,15 +163,17 @@ export class Wildlife {
     return ANIMAL_SPECIES[species].biomes.includes(biome);
   }
 
-  private populate(cx: number, cy: number): void {
-    // Wildlife is sparse and distributed across a broad region rather
-    // than carpeting the player's starting area. Each spawn is a
-    // small, same-species herd/flock/school.
-    const radius = 240;
+  /** Seed a 480-tile region once. Wildlife is generated from the
+   * world seed and region coordinates, so travelling far from the
+   * starting area reveals new local ecosystems without duplicates. */
+  private populateRegion(regionX: number, regionY: number): void {
+    const cx = regionX * 480;
+    const cy = regionY * 480;
+    const radius = 232;
     const spacing = 24;
-    const landCap = 18;
-    const fishCap = 8;
-    const insectCap = 8;
+    const landCap = 12;
+    const fishCap = 4;
+    const insectCap = 4;
     const speciesFor = (biome: string, r: number): AnimalSpecies | null => {
       if (biome === 'desert' || biome === 'beach') return r < 0.65 ? 'bird' : null;
       if (biome === 'snow' || biome === 'tundra') return r < 0.38 ? 'rabbit' : r < 0.68 ? 'wolf' : r < 0.9 ? 'deer' : null;
@@ -183,13 +186,13 @@ export class Wildlife {
     let landCount = 0;
     for (let gy = -radius; gy <= radius && landCount < landCap; gy += spacing) {
       for (let gx = -radius; gx <= radius && landCount < landCap; gx += spacing) {
-        const x = cx + gx + Math.floor(hash2(gx, gy, this.seed ^ 0x51a7) * 9) - 4;
-        const y = cy + gy + Math.floor(hash2(gx, gy, this.seed ^ 0x51a8) * 9) - 4;
-        if (hash2(gx, gy, this.seed ^ 0xa11a1) < 0.055) continue;
+        const x = cx + gx + Math.floor(hash2(gx, gy, this.seed ^ regionX ^ 0x51a7) * 9) - 4;
+        const y = cy + gy + Math.floor(hash2(gx, gy, this.seed ^ regionY ^ 0x51a8) * 9) - 4;
+        if (hash2(gx, gy, this.seed ^ regionX ^ regionY ^ 0xa11a1) < 0.055) continue;
         const biome = this.world.biomeAt(x, y);
-        const species = speciesFor(biome, hash2(gx, gy, this.seed ^ 0xa11a2));
+        const species = speciesFor(biome, hash2(gx, gy, this.seed ^ regionX ^ regionY ^ 0xa11a2));
         if (!species || !this.suitable(species, x, y)) continue;
-        const groupSize = 2 + Math.floor(hash2(gx, gy, this.seed ^ 0xa11a4) * 2);
+        const groupSize = 2 + Math.floor(hash2(gx, gy, this.seed ^ regionX ^ regionY ^ 0xa11a4) * 2);
         const groupId = this.nextGroupId++;
         for (let n = 0; n < groupSize && landCount < landCap; n++) {
           const ox = n === 0 ? 0 : Math.round((hash2(gx + n, gy, this.seed ^ 0xa11a5) - 0.5) * 7);
@@ -208,7 +211,7 @@ export class Wildlife {
       for (let gx = -radius; gx <= radius && fishCount < fishCap; gx += 30) {
         const x = cx + gx, y = cy + gy;
         const t = this.world.terrainAt(x, y);
-        if ((t !== 'water' && t !== 'shallow') || hash2(gx, gy, this.seed ^ 0xf15) < 0.9) continue;
+        if ((t !== 'water' && t !== 'shallow') || hash2(gx, gy, this.seed ^ regionX ^ regionY ^ 0xf15) < 0.9) continue;
         const groupId = this.nextGroupId++;
         const count = Math.min(2 + Math.floor(hash2(gx, gy, this.seed ^ 0xf16) * 2), fishCap - fishCount);
         for (let n = 0; n < count; n++) {
@@ -222,7 +225,7 @@ export class Wildlife {
     for (let gy = -radius; gy <= radius && insectCount < insectCap; gy += 32) {
       for (let gx = -radius; gx <= radius && insectCount < insectCap; gx += 32) {
         const x = cx + gx, y = cy + gy;
-        if (!this.suitable('insect', x, y) || hash2(gx, gy, this.seed ^ 0x1a5ec7) < 0.985) continue;
+        if (!this.suitable('insect', x, y) || hash2(gx, gy, this.seed ^ regionX ^ regionY ^ 0x1a5ec7) < 0.985) continue;
         const groupId = this.nextGroupId++;
         const count = Math.min(2, insectCap - insectCount);
         for (let n = 0; n < count; n++) {
@@ -231,6 +234,24 @@ export class Wildlife {
         }
       }
     }
+  }
+
+  /** Populate the current region and its neighbours as the camera explores.
+   * The infinite procedural world therefore has wildlife everywhere suitable
+   * habitats exist, not just within a fixed radius of the starting spawn. */
+  ensureRegion(x: number, y: number): void {
+    const rx = Math.floor(x / 480);
+    const ry = Math.floor(y / 480);
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+      const key = `${rx + dx},${ry + dy}`;
+      if (this.populatedRegions.has(key)) continue;
+      this.populatedRegions.add(key);
+      this.populateRegion(rx + dx, ry + dy);
+    }
+  }
+
+  private populate(cx: number, cy: number): void {
+    this.ensureRegion(cx, cy);
   }
 
   private nearbyWater(x: number, y: number): boolean {
