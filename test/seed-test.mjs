@@ -1961,6 +1961,25 @@ if (divOk && divSeedling) {
   gen2Detail = { child: child?.id, childTempShift: child?.tempShift, parentTempShift: divRec.tempShift, rootChildren: root?.children.map((c) => c.id) };
 }
 check('a variant branches again: second-generation variant with the first as parent, hardier still', gen2Ok, gen2Detail);
+// Timeline scrubbing reproduces past states: the World's
+// year clock, re-timed to a past year, reads exactly the
+// elevation the pure function reads for that year —
+// scrubbing is not a guess, it is the same past.
+const scrubW = new W.World(42);
+const flipTile = flips100.seaToLand[0] ?? flips100.landToSea[0];
+let scrubOk = false;
+let scrubDetail = { flipTile };
+if (flipTile) {
+  scrubW.setYears(100);
+  const elevAt100 = scrubW.elevation(flipTile.x, flipTile.y);
+  scrubW.setYears(10);
+  const elevAt10 = scrubW.elevation(flipTile.x, flipTile.y);
+  scrubOk = Math.abs(elevAt100 - W.elevationAt(flipTile.x, flipTile.y, 42, 100)) < 1e-9
+    && Math.abs(elevAt10 - W.elevationAt(flipTile.x, flipTile.y, 42, 10)) < 1e-9
+    && elevAt100 !== elevAt10;
+  scrubDetail = { ...scrubDetail, elevAt10: +elevAt10.toFixed(4), elevAt100: +elevAt100.toFixed(4) };
+}
+check('timeline scrubbing reproduces past states exactly', scrubOk, scrubDetail);
 
 // — 16. Emergent naming in People: settlements name
 // themselves as people settle, travellers name the land

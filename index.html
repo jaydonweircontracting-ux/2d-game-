@@ -212,6 +212,25 @@
       #library-study select { width:100%; min-width:0; padding:7px; border-radius:6px; color:#f8fafc; background:#26364a; border:1px solid #64748b; }
       #library-study button { width:100%; margin-top:8px; padding:8px; border-radius:7px; color:#fff; background:#354b61; border:1px solid #8095aa; }
       #library-study-status { margin:6px 0 0; color:#c8d7e8; }
+      /* Evolution (Specieon): the branching tree of plant
+         variants — right side, like the Library. */
+      #evolution-panel { position:fixed; right:10px; top:calc(max(8px,env(safe-area-inset-top)) + 54px); z-index:16; width:min(350px,calc(100vw - 20px)); max-height:70vh; overflow:auto; padding:12px; color:#f8fafc; background:rgba(18,27,39,.97); border:1px solid rgba(150,220,170,.55); border-radius:12px; box-shadow:0 8px 28px rgba(0,0,0,.45); font-size:12px; line-height:1.5; }
+      #evolution-panel[hidden] { display:none; }
+      #evolution-panel h3 { margin:0 0 8px; font-size:14px; color:#b8e6c3; }
+      #evolution-panel h4 { margin:10px 0 4px; font-size:13px; color:#b8e6c3; }
+      #evolution-panel p { margin:4px 0; }
+      #evolution-close { float:right; border:0; background:transparent; color:#fff; font-size:18px; padding:0 4px; }
+      /* Timeline (Specieon): scrub deep time — a bottom
+         bar, so the land stays visible above it. */
+      #timeline-panel { position:fixed; left:10px; right:10px; bottom:calc(max(8px,env(safe-area-inset-bottom)) + 8px); z-index:16; padding:12px; color:#f8fafc; background:rgba(18,27,39,.96); border:1px solid rgba(255,220,140,.55); border-radius:12px; box-shadow:0 8px 28px rgba(0,0,0,.45); font-size:12px; line-height:1.5; }
+      #timeline-panel[hidden] { display:none; }
+      #timeline-panel h3 { margin:0 0 8px; font-size:14px; color:#ffe2a3; }
+      #timeline-panel p { margin:4px 0; }
+      #timeline-close { float:right; border:0; background:transparent; color:#fff; font-size:18px; padding:0 4px; }
+      #timeline-slider { width:100%; }
+      #timeline-years { display:flex; justify-content:space-between; color:#c8d7e8; }
+      #timeline-return { margin-top:8px; padding:8px 12px; border-radius:7px; color:#fff; background:#354b61; border:1px solid #8095aa; }
+      #timeline-note { color:#c8d7e8; }
       #society-panel { position:fixed; left:10px; top:calc(max(8px,env(safe-area-inset-top)) + 54px); z-index:16; width:min(350px,calc(100vw - 20px)); max-height:58vh; overflow:auto; padding:12px; color:#f8fafc; background:rgba(18,27,39,.96); border:1px solid rgba(255,220,140,.55); border-radius:12px; box-shadow:0 8px 28px rgba(0,0,0,.45); white-space:pre-wrap; font-size:12px; line-height:1.5; }
       #society-panel[hidden] { display:none; }
       #society-panel h3 { margin:0 0 8px; font-size:14px; color:#ffe2a3; }
@@ -414,6 +433,8 @@
       <button id="library-btn">📚 Library</button>
       <button id="chronicle-btn">📖 Chronicle</button>
       <button id="society-btn">👑 Society</button>
+      <button id="evolution-btn">🌿 Evolution</button>
+      <button id="timeline-btn">⏳ Timeline</button>
       <button id="god-tools-btn">✨ God tools</button>
       <button id="options-btn">⚙️ Options</button>
     </nav>
@@ -473,6 +494,21 @@
       <pre id="library-rumours">No stories recorded.</pre>
       <h4>Chronicle</h4>
       <pre id="library-chronicle">No history recorded.</pre>
+    </section>
+    <section id="evolution-panel" hidden>
+      <button id="evolution-close" aria-label="Close">✕</button>
+      <h3>Evolution</h3>
+      <div id="evolution-readout">No plant has diverged yet…</div>
+    </section>
+    <section id="timeline-panel" hidden>
+      <button id="timeline-close" aria-label="Close">✕</button>
+      <h3>Timeline — deep time</h3>
+      <div id="timeline-readout">Year 1 — the present day.</div>
+      <label for="timeline-slider">Scrub the years</label>
+      <input id="timeline-slider" type="range" min="1" max="1" step="1" value="1">
+      <div id="timeline-years"><span>Year 1</span><span id="timeline-now">Now</span></div>
+      <button id="timeline-return">Return to the present</button>
+      <p id="timeline-note">Scrubbing shows the land as it was — coastlines, bridges and seas as the plates made them. The clock pauses while you look back.</p>
     </section>
     <section id="god-tools-panel" hidden>
       <h3>World powers</h3>

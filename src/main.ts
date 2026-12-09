@@ -104,6 +104,7 @@ import type { FaithId } from './people';
 import { SPECIAL_TRAITS, SPECIAL_TRAIT_IDS } from './specialTraits';
 import type { SpecialTraitId } from './specialTraits';
 import { Disasters, scheduleForDay, disasterWindDir } from './disasters';
+import { coastFlips, bridgeAndRiftEvents, asteroidsInRange, climateShift } from './deeptime';
 import { Wildlife, ANIMAL_SPECIES, gestationDays, animalScale } from './animals';
 import type { AnimalSpecies } from './animals';
 import type { DisasterEnv, DisasterKind, StormCell } from './disasters';
@@ -735,6 +736,90 @@ function renderChroniclePanel(): void {
   ].join('');
 }
 
+// — Evolution & Timeline (Specieon): the branching tree
+// of plant variants, and the deep-time scrubber. —
+const evolutionPanel = document.getElementById('evolution-panel') as HTMLElement | null;
+const evolutionReadout = document.getElementById('evolution-readout') as HTMLDivElement | null;
+document.getElementById('evolution-btn')?.addEventListener('click', () => {
+  if (evolutionPanel) evolutionPanel.hidden = !evolutionPanel.hidden;
+  renderEvolutionPanel();
+});
+document.getElementById('evolution-close')?.addEventListener('click', () => {
+  if (evolutionPanel) evolutionPanel.hidden = true;
+});
+function renderEvolutionPanel(): void {
+  if (!evolutionReadout) return;
+  const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const tree = sim.evolutionTree();
+  const counts = sim.variantCounts();
+  const total = Object.values(counts).reduce((n, c) => n + c, 0);
+  if (tree.length === 0) {
+    evolutionReadout.innerHTML = '<p>No plant has diverged yet.</p><p>When a tree is cut off from its own kind on a small island — colder than its species likes — it adapts over two years and seeds a new variant. The tree below grows here, branch by branch.</p>';
+    return;
+  }
+  const lines: string[] = [
+    `<p>${total} variant plant${total === 1 ? '' : 's'} growing across ${tree.length} species.</p>`,
+  ];
+  for (const { species, variants } of tree) {
+    lines.push(`<h4>${esc(species)}</h4>`);
+    const roots = variants.filter((v) => v.parentId === null);
+    const renderNode = (v: (typeof variants)[number], depth: number): void => {
+      const n = counts[v.id] ?? 0;
+      const shifts: string[] = [];
+      if (v.tempShift < -0.005) shifts.push(`cold floor ${v.tempShift.toFixed(3)}°C`);
+      if (v.droughtShift > 0.005) shifts.push(`drought line −${v.droughtShift.toFixed(3)}`);
+      lines.push(`<p>${'&nbsp;'.repeat(depth * 4)}${depth > 0 ? '↳ ' : ''}<b>${esc(v.label)}</b> — born Day ${v.bornDay} (Year ${Math.floor((v.bornDay - 1) / 120) + 1})${shifts.length ? ` · ${shifts.join(', ')}` : ''} · ${n} growing</p>`);
+      // Children are linked by parentId on the flat list —
+      // the tree renders to any depth.
+      for (const child of variants.filter((c) => c.parentId === v.id)) renderNode(child, depth + 1);
+    };
+    for (const r of roots) renderNode(r, 0);
+  }
+  // Settlement divergence, in one line: the dialects the
+  // cut-off settlements have grown (the Chronicle tells
+  // the full story).
+  const dialects = [...society.dialectsMap().entries()];
+  if (dialects.length > 0) {
+    lines.push('<h4>Settlements</h4>');
+    for (const [site, name] of dialects) {
+      const siteName = people.siteList()[site]?.name ?? `Settlement ${site + 1}`;
+      lines.push(`<p>${esc(siteName)} now speaks ${esc(name)}.</p>`);
+    }
+  }
+  evolutionReadout.innerHTML = lines.join('');
+}
+
+const timelinePanel = document.getElementById('timeline-panel') as HTMLElement | null;
+const timelineReadout = document.getElementById('timeline-readout') as HTMLDivElement | null;
+const timelineSlider = document.getElementById('timeline-slider') as HTMLInputElement | null;
+const timelineNow = document.getElementById('timeline-now') as HTMLSpanElement | null;
+document.getElementById('timeline-btn')?.addEventListener('click', () => {
+  if (timelinePanel) timelinePanel.hidden = !timelinePanel.hidden;
+  renderTimelinePanel();
+});
+document.getElementById('timeline-close')?.addEventListener('click', () => {
+  if (timelinePanel) timelinePanel.hidden = true;
+});
+document.getElementById('timeline-return')?.addEventListener('click', () => {
+  timelineReturn();
+});
+timelineSlider?.addEventListener('input', () => {
+  timelineScrub(Number(timelineSlider.value));
+});
+function renderTimelinePanel(): void {
+  const info = timelineInfo();
+  if (timelineSlider) {
+    timelineSlider.max = String(Math.max(1, info.liveYear));
+    timelineSlider.value = String(info.year);
+  }
+  if (timelineNow) timelineNow.textContent = `Now: Year ${info.liveYear}`;
+  if (timelineReadout) {
+    timelineReadout.textContent = info.scrubYear === null
+      ? `Year ${info.liveYear} — the present day.`
+      : `Year ${info.scrubYear} — the land as it was, ${info.liveYear - info.scrubYear} year${info.liveYear - info.scrubYear === 1 ? '' : 's'} ago.`;
+  }
+}
+
 // — Society save/load (Valdrin V2): families, kingdoms,
 // life records and chronicle events persist per seed in
 // localStorage, and come back when the same seed loads.
@@ -1007,6 +1092,7 @@ function updateClock(dt: number): void {
   // The plates drift with the years: a year boundary re-times
   // the elevation field (setYears is a no-op in between).
   world.setYears(yearOfDay(day));
+  noteYearChange();
 }
 
 /** The top calendar bar — the one HUD readout for time, all
@@ -5494,6 +5580,93 @@ window.addEventListener('pagehide', () => { saveSocietyState(); saveClockState()
 }
 requestAnimationFrame(frame);
 
+// — Specieon: deep time —
+// The plates drift with the years, so a year boundary can
+// raise a land bridge or open a sea. The scan runs once
+// per year change (not per day): it compares the coastlines
+// of the last scanned year with the new one, around the
+// camera and every settlement, and chronicles at most 3
+// events — the land's story, written as it happens.
+let lastDriftScanYear = 1;
+function scanDrift(fromYear: number, toYear: number): void {
+  if (toYear <= fromYear) return;
+  const regions: Array<[number, number, number, number]> = [
+    [camera.x - 96, camera.y - 96, camera.x + 96, camera.y + 96],
+  ];
+  for (const s of people.siteList()) regions.push([s.x - 48, s.y - 48, s.x + 48, s.y + 48]);
+  const seen = new Set<string>();
+  let recorded = 0;
+  for (const [x0, y0, x1, y1] of regions) {
+    if (recorded >= 3) break;
+    for (const ev of bridgeAndRiftEvents(world.seed, fromYear, toYear, x0, y0, x1, y1, 6)) {
+      if (recorded >= 3) break;
+      const k = `${ev.x},${ev.y}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      if (ev.kind === 'bridge') {
+        society.recordKingdomEvent(day, 'bridge', 'A land bridge rises',
+          `Where sea divided the land, the plates have pushed a bridge of new ground at (${ev.x}, ${ev.y}) — the continents are joining.`);
+      } else {
+        society.recordKingdomEvent(day, 'rift', 'The sea opens between lands',
+          `The ground has split at (${ev.x}, ${ev.y}) — where land stood, the sea is opening a new strait.`);
+      }
+      recorded++;
+    }
+  }
+}
+/** After any real year change (frame clock, advanceDays,
+ * setDay): scan the drift since the last scanned year.
+ * Timeline scrubbing does NOT call this — looking back
+ * must not rewrite the chronicle. */
+function noteYearChange(): void {
+  const y = yearOfDay(day);
+  if (y === lastDriftScanYear) return;
+  const from = lastDriftScanYear;
+  lastDriftScanYear = y;
+  scanDrift(from, y);
+}
+
+// — Specieon: timeline scrubbing —
+// The scrub is a view, not time travel: it re-times the
+// elevation field to a past year and re-bakes the ground,
+// while the clock pauses — so no day ticks, no disaster
+// and no sim step can write into the past. Returning
+// restores the live year and the speed you had.
+let timelineScrubYear: number | null = null;
+let timelineSavedSpeedIdx = 0;
+function timelineScrub(year: number): number {
+  const liveYear = yearOfDay(day);
+  const y = Math.max(1, Math.min(liveYear, Math.floor(year)));
+  if (timelineScrubYear === null) {
+    timelineSavedSpeedIdx = timeSpeedIdx;
+    timeSpeedIdx = TIME_SPEEDS.indexOf(0);
+    timeBtn.textContent = '⏸ Paused';
+  }
+  timelineScrubYear = y;
+  world.setYears(y);
+  ground.clear();
+  planetCache = null;
+  globeHexCache = null;
+  renderTimelinePanel();
+  return y;
+}
+function timelineReturn(): void {
+  if (timelineScrubYear === null) return;
+  timelineScrubYear = null;
+  world.setYears(yearOfDay(day));
+  ground.clear();
+  planetCache = null;
+  globeHexCache = null;
+  timeSpeedIdx = timelineSavedSpeedIdx;
+  const multiplier = TIME_MULTIPLIERS[timeSpeedIdx];
+  timeBtn.textContent = multiplier === 0 ? '⏸ Paused' : `⏱ ${multiplier}×`;
+  renderTimelinePanel();
+}
+function timelineInfo(): { liveYear: number; scrubYear: number | null; year: number } {
+  const liveYear = yearOfDay(day);
+  return { liveYear, scrubYear: timelineScrubYear, year: timelineScrubYear ?? liveYear };
+}
+
 // Advance the clock by whole days and bring the sim fully up
 // to date, synchronously — for tests and the probe, which need
 // the sim caught up before they read it. Seasons roll over the
@@ -5507,6 +5680,7 @@ function advanceDays(n: number): void {
     }
   }
   world.setYears(yearOfDay(day));
+  noteYearChange();
   sim.advanceToDay(day, camera.x, camera.y);
   // People track the day too: lastDay (scars, site tiers,
   // trail decay) only moves inside people.update, so a day
@@ -5699,6 +5873,7 @@ function societySitesNow(): SocietySettlement[] {
     // every hook (a manual season tap does not survive a jump).
     setSeasonValue(seasonOfDay(day));
     world.setYears(yearOfDay(day));
+    noteYearChange();
     wildlife.advanceToDay(day);
     disasters.update(day, minutesOfDay);
     updateClockText();
@@ -6203,4 +6378,30 @@ function societySitesNow(): SocietySettlement[] {
   forceFire: (x: number, y: number) => disasters.forceFire(x, y),
   forceMudslide: (x: number, y: number) => disasters.forceMudslide(x, y),
   forceQuake: (x: number, y: number) => disasters.forceQuake(x, y),
+  // — Specieon: deep time, divergence, evolution, timeline. —
+  evolutionTree: () => sim.evolutionTree(),
+  variantCounts: () => sim.variantCounts(),
+  findIsolatedTree: (x0: number, y0: number, x1: number, y1: number) => sim.findIsolatedTree(x0, y0, x1, y1, day),
+  driftFlips: (fromYear: number, toYear: number, x0: number, y0: number, x1: number, y1: number) =>
+    coastFlips(world.seed, fromYear, toYear, x0, y0, x1, y1),
+  bridgeAndRiftEvents: (fromYear: number, toYear: number, x0: number, y0: number, x1: number, y1: number) =>
+    bridgeAndRiftEvents(world.seed, fromYear, toYear, x0, y0, x1, y1),
+  climateShift: (fromYear: number, toYear: number, x0: number, y0: number, x1: number, y1: number) =>
+    climateShift(world.seed, fromYear, toYear, x0, y0, x1, y1),
+  asteroidsInRange: (fromDay: number, toDay: number) => asteroidsInRange(world.seed, fromDay, toDay),
+  asteroidImpacts: () => disasters.impacts(),
+  forceAsteroid: (x: number, y: number) => disasters.forceAsteroid(x, y),
+  timelineScrub: (year: number) => timelineScrub(year),
+  timelineReturn: () => timelineReturn(),
+  timelineInfo: () => timelineInfo(),
+  settlementDivergence: () => {
+    const sites = people.siteList();
+    const pairs: Array<{ a: number; b: number; divergence: number; knowledgeDivergence: number }> = [];
+    for (let a = 0; a < sites.length; a++) {
+      for (let b = a + 1; b < sites.length; b++) {
+        pairs.push({ a, b, divergence: society.divergence(a, b, day), knowledgeDivergence: society.knowledgeDivergence(a, b) });
+      }
+    }
+    return { dialects: [...society.dialectsMap().entries()], pairs };
+  },
 };
