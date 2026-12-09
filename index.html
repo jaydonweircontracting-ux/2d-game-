@@ -80,13 +80,6 @@
       #zoom-in:active, #zoom-out:active { background: rgba(255, 255, 255, 0.3); }
       #zoom-in { bottom: max(120px, calc(env(safe-area-inset-bottom) + 108px)); }
       #zoom-out { bottom: max(172px, calc(env(safe-area-inset-bottom) + 160px)); }
-      #hex-btn {
-        position: fixed; right: 10px; bottom: max(224px, calc(env(safe-area-inset-bottom) + 212px));
-        padding: 0 12px; height: 44px; font-size: 15px; font-weight: 700; color: #fff;
-        background: rgba(0, 0, 0, 0.5); border: 2px solid rgba(255, 255, 255, 0.45);
-        border-radius: 10px; cursor: pointer; z-index: 10;
-      }
-      #hex-btn:active { background: rgba(255, 255, 255, 0.3); }
       #hex-panel {
         position: fixed; right: 10px; bottom: max(276px, calc(env(safe-area-inset-bottom) + 264px));
         z-index: 12; background: rgba(20, 26, 20, 0.94); border: 1px solid rgba(255, 255, 255, 0.35);
@@ -335,7 +328,6 @@
     </section>
     <button id="zoom-in" aria-label="Zoom in">＋</button>
     <button id="zoom-out" aria-label="Zoom out">−</button>
-    <button id="hex-btn" title="Hexagonal isometric view">⬡ Hex</button>
     <section id="hex-panel" hidden>
       <div class="hex-row"><button id="hex-rotate-left" aria-label="Rotate left">⟲</button><span id="hex-rot">0°</span><button id="hex-rotate-right" aria-label="Rotate right">⟳</button><button id="hex-layer-btn">Layer: <span id="hex-layer">Terrain</span></button></div>
       <div class="hex-row"><button id="hex-grid-btn">▦ Grid ✓</button><button id="hex-routes-btn">🛤️ Routes ✓</button><button id="hex-tour-btn"><span id="hex-tour-label">▶ Tour</span></button></div>
