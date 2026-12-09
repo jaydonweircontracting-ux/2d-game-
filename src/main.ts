@@ -4664,7 +4664,7 @@ function showPersonCard(id: number): void {
   personMindEl.textContent = mind
     ? `🧠 Thought: ${mind.thought} Next: ${mind.nextStep}${mind.blockedReason?` Blocked: ${mind.blockedReason}`:''} Friends: ${mind.friends.join(', ')||'none yet'}. Mood: ${mind.mood}. Current focus: ${focusLabels[d.state] ?? d.state}. ${d.goal ? `Long-term goal: ${d.goal.label} — ${d.goal.detail}. ` : ''}${strongestWant ? `Strongest want: ${strongestWant.reason} (${Math.round(strongestWant.urgency)}%). ` : ''}Other wants: ${mind.wants.slice(1, 5).map(w => `${w.name}: ${w.reason} (${Math.round(w.urgency)}%)`).join(' · ')}. Stress ${mind.stress}/100 · Daily attitude: ${mind.attitude}. Feelings: ${mind.emotions.slice(0, 5).map(e => `${e.name} ${e.strength}%`).join(' · ')}. Stories heard: ${mind.knownStories}.`
     : `Current focus: ${focusLabels[d.state] ?? d.state}. Their emotional profile is forming.`;
-  personKnowEl.textContent = `${know} — ${skills}`;
+  personKnowEl.textContent = `${know} — ${skills} · Learning growth ${Math.round(d.learningXp)}/100 toward greater intelligence`;
   // Life summary (Valdrin V2): born, jobs, discoveries,
   // partner and children, death — the record the chronicle
   // keeps even after the person is gone.
