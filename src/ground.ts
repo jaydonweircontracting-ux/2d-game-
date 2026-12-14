@@ -406,10 +406,13 @@ export class GroundCache {
         else if (hf < 0.09) f = 0.88;
         else if (hf > 0.96) f = 1.15;
         else if (hf > 0.92) f = 1.08;
-        // Snow and water dither gently: full-contrast speckle
-        // on near-white reads as TV static at zoom 2, and on
-        // flat water the 8px tone patches read as a quilt.
-        if (detail === 3 || detail === 4) f = 1 + (f - 1) * 0.35;
+        // Sand, snow and water need restrained sub-cell dither.
+        // At normal mobile zoom the full 8px sand patches read as
+        // bright square tiles laid over the terrain, not natural
+        // grain. Keep grass/rock contrast, but soften pale surfaces.
+        if (detail === 2 || detail === 3 || detail === 4) {
+          f = 1 + (f - 1) * (detail === 2 ? 0.22 : 0.35);
+        }
         for (let py = 0; py < SUB_PX; py++) {
           for (let px = 0; px < SUB_PX; px++) {
             const i = ((py0 + py) * CHUNK_PX + px0 + px) * 4;
@@ -417,7 +420,7 @@ export class GroundCache {
             if (detail === 2 && (py0 + py) % 6 === 0) {
               // Sand ripples: faint horizontal bands.
               const h = hash2(px0 + px, py0 + py, seed ^ 0xde71);
-              if (h < 0.6) f2 = f * 1.07;
+              if (h < 0.6) f2 = f * 1.015;
             }
             data[i] = Math.min(255, rr * f2);
             data[i + 1] = Math.min(255, gg * f2);
