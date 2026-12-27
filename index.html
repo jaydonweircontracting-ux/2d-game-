@@ -41,3 +41,31 @@ if(prev){const s=JSON.parse(prev);
  document.getElementById('session').textContent='Last session: '+s.mins+
   ' min, started '+new Date(s.start).toLocaleString()}
 </script>
+<div class=card><b>Sections</b><br>
+Agent Headquarters · Project Management · World Observation · Idea Generation ·
+Development Roadmap · Code Workshop · Research Laboratory · Testing Laboratory ·
+Experimentation Center · Performance Monitoring · Development History · Settings
+</div>
+<div class=card><b>Task Queue</b><div id=tasks></div>
+<input id=newTask placeholder="Add task" style="padding:9px;border-radius:8px;width:65%">
+<button onclick="addTask()">Add</button></div>
+<div class=card><b>Activity</b><div id=activity></div></div>
+<script>
+let tasks=JSON.parse(localStorage.getItem('studio-tasks')||'[]');
+let acts=JSON.parse(localStorage.getItem('studio-acts')||'[]');
+function render(){document.getElementById('tasks').innerHTML=
+ tasks.map((t,i)=>'<p>'+(t.done?'✅':'⬜')+' '+t.text+
+ ' <button onclick="doneTask('+i+')">Done</button></p>').join('')||'<small>Empty</small>';
+ document.getElementById('activity').innerHTML=
+ acts.slice(-10).reverse().map(a=>'<p><small>'+a+'</small></p>').join('')}
+function log(a){acts.push(new Date().toLocaleString()+' — '+a);
+ localStorage.setItem('studio-acts',JSON.stringify(acts))}
+function addTask(){const v=document.getElementById('newTask').value.trim();
+ if(!v)return;tasks.push({text:v,done:false});
+ localStorage.setItem('studio-tasks',JSON.stringify(tasks));
+ log('Task added: '+v);render()}
+function doneTask(i){tasks[i].done=true;
+ localStorage.setItem('studio-tasks',JSON.stringify(tasks));
+ log('Task done: '+tasks[i].text);render()}
+render();
+</script>
