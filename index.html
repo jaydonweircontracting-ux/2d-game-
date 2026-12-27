@@ -1,0 +1,71 @@
+<!doctype html><meta charset=utf-8>
+<meta name=viewport content="width=device-width,initial-scale=1">
+<title>AI Development Studio</title>
+<style>body{font-family:system-ui;background:#0d1117;color:#e6edf3;margin:0;padding:16px}
+h1{font-size:22px}.card{background:#161b22;border:1px solid #30363d;border-radius:12px;padding:14px;margin:10px 0}
+.bar{height:14px;background:#30363d;border-radius:7px;overflow:hidden}
+.fill{height:100%;background:#3fb950}button{background:#238636;color:#fff;border:0;
+border-radius:8px;padding:10px 14px;font-size:15px;margin:4px}
+.agent{display:inline-block;background:#21262d;border-radius:8px;padding:6px 10px;margin:3px}
+small{color:#8b949e}</style>
+<h1>🤖 AI Development Studio</h1>
+<p><small>Director: Jaydon · Observing NPC Behavior V2 + Adventure ·
+Long Run snapshot preserved 2026-12-27 (41MB tarball, repo history untouched)</small></p>
+<div class=card><b>Workforce</b><br>
+<span class=agent>Lead Architect</span><span class=agent>World Scientist</span>
+<span class=agent>NPC Intelligence</span><span class=agent>Civilization Designer</span>
+<span class=agent>Gameplay Designer</span><span class=agent>Lead Programmer</span>
+<span class=agent>QA Tester</span><span class=agent>Performance Engineer</span>
+<span class=agent>Research Scientist</span></div>
+<div class=card><b>Development Board</b>
+<p>NPC Behavior V2 port <div class=bar><div class=fill style="width:100%"></div></div></p>
+<p>Character overhaul <div class=bar><div class=fill style="width:100%"></div></div></p>
+<p>Town board <div class=bar><div class=fill style="width:100%"></div></div></p>
+<p>AI Development Studio <div class=bar><div class=fill style="width:20%"></div></div></p></div>
+<div class=card><b>Autonomous Work Authorization</b><br>
+<button onclick="auth(30)">30 min</button><button onclick="auth(60)">1 hr</button>
+<button onclick="auth(240)">4 hr</button><button onclick="auth(480)">8 hr</button>
+<button onclick="auth(600)">10 hr</button>
+<p id=session><small>No active session. Level 1 autonomous · Level 2 controlled
+(deploy/spend) · Level 3 restricted (destructive).</small></p></div>
+<div class=card><b>Projects</b><br>
+<a style=color:#58a6ff href="https://jaydonweircontracting-ux.github.io/npc-behavior-v2-/">NPC Behavior V2</a> ·
+<a style=color:#58a6ff href="https://jaydonweircontracting-ux.github.io/Adventure-game-/">Adventure</a></div>
+<script>
+function auth(m){const s={mins:m,start:Date.now()};
+ localStorage.setItem('studio-session',JSON.stringify(s));
+ document.getElementById('session').textContent=
+  'Session authorized: '+m+' minutes from '+new Date().toLocaleTimeString()}
+const prev=localStorage.getItem('studio-session');
+if(prev){const s=JSON.parse(prev);
+ document.getElementById('session').textContent='Last session: '+s.mins+
+  ' min, started '+new Date(s.start).toLocaleString()}
+</script>
+<div class=card><b>Sections</b><br>
+Agent Headquarters · Project Management · World Observation · Idea Generation ·
+Development Roadmap · Code Workshop · Research Laboratory · Testing Laboratory ·
+Experimentation Center · Performance Monitoring · Development History · Settings
+</div>
+<div class=card><b>Task Queue</b><div id=tasks></div>
+<input id=newTask placeholder="Add task" style="padding:9px;border-radius:8px;width:65%">
+<button onclick="addTask()">Add</button></div>
+<div class=card><b>Activity</b><div id=activity></div></div>
+<script>
+let tasks=JSON.parse(localStorage.getItem('studio-tasks')||'[]');
+let acts=JSON.parse(localStorage.getItem('studio-acts')||'[]');
+function render(){document.getElementById('tasks').innerHTML=
+ tasks.map((t,i)=>'<p>'+(t.done?'✅':'⬜')+' '+t.text+
+ ' <button onclick="doneTask('+i+')">Done</button></p>').join('')||'<small>Empty</small>';
+ document.getElementById('activity').innerHTML=
+ acts.slice(-10).reverse().map(a=>'<p><small>'+a+'</small></p>').join('')}
+function log(a){acts.push(new Date().toLocaleString()+' — '+a);
+ localStorage.setItem('studio-acts',JSON.stringify(acts))}
+function addTask(){const v=document.getElementById('newTask').value.trim();
+ if(!v)return;tasks.push({text:v,done:false});
+ localStorage.setItem('studio-tasks',JSON.stringify(tasks));
+ log('Task added: '+v);render()}
+function doneTask(i){tasks[i].done=true;
+ localStorage.setItem('studio-tasks',JSON.stringify(tasks));
+ log('Task done: '+tasks[i].text);render()}
+render();
+</script>
